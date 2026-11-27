@@ -1,0 +1,138 @@
+"""Local HTTP server: JSON API + the prebuilt web UI + the agent endpoint."""
+from __future__ import annotations
+
+import json
+import threading
+from importlib import resources
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from pydantic import BaseModel
+
+from trigpoint import __version__, config, graph
+from trigpoint.agent import Agent, AgentUnavailable
+from trigpoint.indexer import IndexStore, index_repository
+from trigpoint.indexer.python_ast import file_signature
+
+WEB_DIST = Path(str(resources.files("trigpoint"))) / "web" / "dist"
+
+NOT_BUILT = """<!doctype html><meta charset=utf-8><title>Trigpoint</title>
+<body style="font:15px system-ui;padding:40px;max-width:640px">
+<h2>Trigpoint 服务已启动，但前端没有打包</h2>
+<p>你装的是没有前端产物的源码版本。在仓库里运行 <code>cd web && npm install && npm run build</code>
+后重启即可。API 已可用：<a href="/api/status">/api/status</a></p></body>"""
+
+
+class Ask(BaseModel):
+    question: str
+    focus: str | None = None
+
+
+class Project:
+    """One analysed repository: its index and the agent over it."""
+
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+        self.store = IndexStore(config.project_dir(self.root) / "index.db")
+        self.agent = Agent(self.store, self.root)
+        self._reindex_lock = threading.Lock()
+
+    def ensure_index(self, force: bool = False, progress=None) -> bool:
+        """Re-index when any .py file changed. Returns True if it re-indexed."""
+        with self._reindex_lock:
+            if not force and self.store.is_fresh(file_signature(self.root)):
+                return False
+            self.store.replace(index_repository(self.root, progress=progress))
+            return True
+
+
+def _require_local_header(request: Request) -> None:
+    # A custom header forces a CORS preflight, which this server never grants,
+    # so other web pages in the browser can't trigger POSTs (e.g. agent calls).
+    if request.headers.get("x-trigpoint") != "1":
+        raise HTTPException(403, "missing X-Trigpoint header")
+
+
+def create_app(project: Project) -> FastAPI:
+    app = FastAPI(title="Trigpoint", version=__version__, docs_url=None, redoc_url=None)
+    # Only answer to localhost names (guards against DNS rebinding).
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
+
+    @app.get("/api/status")
+    def status():
+        return {"version": __version__, "root": str(project.root), "name": project.root.name,
+                "summary": project.store.summary(), "agent": project.agent.status()}
+
+    @app.get("/api/overview")
+    def overview():
+        return graph.overview(project.store)
+
+    @app.get("/api/module/{module}")
+    def module(module: str):
+        view = graph.module_view(project.store, module)
+        if view is None:
+            raise HTTPException(404, f"unknown module {module}")
+        return view
+
+    @app.get("/api/symbol/{sid}")
+    def symbol(sid: str):
+        d = graph.symbol_detail(project.store, project.root, sid)
+        if d is None:
+            raise HTTPException(404, f"unknown symbol {sid}")
+        return d
+
+    @app.get("/api/search")
+    def search(q: str = ""):
+        return graph.search(project.store, q)
+
+    @app.post("/api/reindex")
+    def reindex(request: Request):
+        _require_local_header(request)
+        changed = project.ensure_index()
+        return {"reindexed": changed, "summary": project.store.summary()}
+
+    @app.post("/api/agent/consent")
+    def consent(request: Request):
+        _require_local_header(request)
+        config.grant_consent(project.root)
+        return project.agent.status()
+
+    @app.post("/api/agent/ask")
+    def ask(body: Ask, request: Request):
+        _require_local_header(request)
+        try:
+            events = project.agent.ask(body.question, body.focus)
+            first = next(events)  # surface setup errors as HTTP errors
+        except AgentUnavailable as e:
+            raise HTTPException(409, str(e)) from e
+        except StopIteration:
+            first, events = None, iter(())
+
+        def stream():
+            if first is not None:
+                yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
+            try:
+                for ev in events:
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            except Exception as e:  # keep the stream well-formed for the UI
+                yield f"data: {json.dumps({'type': 'error', 'message': repr(e)})}\n\n"
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
+
+    # -- web UI ------------------------------------------------------------------
+    @app.get("/{path:path}", include_in_schema=False)
+    def web(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404)
+        index = WEB_DIST / "index.html"
+        if not index.exists():
+            return HTMLResponse(NOT_BUILT)
+        candidate = (WEB_DIST / path).resolve()
+        if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(index)
+
+    return app
