@@ -1,3 +1,102 @@
 # Trigpoint
 
-Turn a Python repository into an interactive, zoomable code map.
+把一个 Python 仓库变成可交互、可缩放的代码地图。原则是**规则搭骨架，AI 做解释**：地图上的边来自静态分析，AI 只负责解释（以及将来明确标出的推断边）。
+
+## 一键启动
+
+```bash
+pip install trigpoint        # 发布到 PyPI 之前，用下面的源码安装
+cd 你的仓库
+trigpoint
+```
+
+`trigpoint` 会依次：
+
+1. 用 `ast` 解析仓库里的 `.py` 文件，把索引存进 `~/.trigpoint/projects/<仓库>/index.db`（不往你的仓库写任何文件；文件没变就直接用缓存）；
+2. 在 `127.0.0.1` 上启动本地服务（默认端口 7420，被占用就顺延），同时挂上 agent；
+3. 打开浏览器进入地图。
+
+在同一个仓库里再次输入 `trigpoint`，会直接打开已经在运行的那个实例，不会重复启动。按 Ctrl+C 停止。
+
+```
+trigpoint [PATH] [--port N] [--no-open] [--reindex]
+trigpoint index [PATH] [--json]   # 只建索引
+trigpoint set-key                 # 保存你自己的 Anthropic API key（问答用）
+trigpoint setup-agent             # 提前装好 Node.js + pi（不装也行，开启问答时会自动装）
+trigpoint doctor                  # 检查环境
+```
+
+`trig` 是 `trigpoint` 的短别名。
+
+## 地图怎么读
+
+- **总览**：每个方块是一个模块，外框是包（目录）。方块底部的细条是该模块的调用边解析率。
+- **放大**：双击模块（或点“放大进入这个模块”）进入模块内部，看到类、函数、方法和它们之间的调用，左右两侧是模块外的调用方和被调用方。
+- **边分三级**：
+  - 实线 **已解析**：作用域、import、`self`/`super()` 规则能唯一确定的调用；
+  - 虚线 **多候选**：只能按名字匹配到仓库里 1–5 个同名函数，全部保留并标出，可能不准（默认隐藏，可在图例里打开）；
+  - 点线 **AI 推断**：预留给 AI 推断的边，永远单独标出，不会和静态边混在一起。
+- **解析率** = 已解析调用点 /（已解析 + 多候选 + 未解析）。调用内置函数或第三方库的调用点不计入。
+
+## 问答（agent）
+
+右侧“问答”页由 [pi](https://pi.dev) 驱动。Trigpoint 在后台启动一个 `pi --mode rpc` 子进程，同一个对话里可以连续追问，“新对话”会清空上下文。
+
+**Node.js 怎么来的。** pi 是 Node 程序（需要 Node ≥ 22.19）。为了保持 `trigpoint` 一条命令就能用，Node 和 pi 都不需要手动安装：
+
+1. 先找系统里的 Node（或 `TRIGPOINT_NODE` 指定的），版本够就直接用；
+2. 不够或没有，就从 nodejs.org 下载官方便携版 Node 24 LTS，按官方 SHASUMS256 校验后解压到 `~/.trigpoint/runtime`；
+3. 用包内自带的 lockfile 执行 `npm ci --ignore-scripts` 安装锁定版本的 pi（目前 1.7.0），所有人装到的依赖完全一致。
+
+这些只在你第一次点“开启问答”时发生（约 200 MB，网络正常时十几秒），之后启动直接可用；不开问答就不会下载任何东西。也可以用 `trigpoint setup-agent` 提前装好。地图本身完全不依赖 Node。
+
+**模型和 key。** 默认模型 `anthropic/claude-opus-5-5`，key 来自 `ANTHROPIC_API_KEY` 或 `trigpoint set-key`。想换服务商，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`），并设置对应的 key 环境变量。pi 的配置目录默认隔离在 `~/.trigpoint/pi-agent`；想复用 `pi auth login` 的登录，把 `TRIGPOINT_PI_AGENT_DIR` 设为 `~/.pi/agent`。
+
+**发送什么。** 第一次在某个仓库里使用前，页面会说明会发送什么，确认后才开启。pi 被限制为只能使用 Trigpoint 的只读工具：`tp_search_symbols`、`tp_get_symbol`、`tp_read_file`（只能读仓库内文件，每次最多 400 行）、`tp_grep`、`tp_module_dependencies`。pi 自带的 bash/edit/write/read、扩展、MCP、skills、`AGENTS.md` 等上下文文件，以及被分析仓库里的 `.pi/` 配置都被关闭。每次工具调用都按顺序显示在回答里。
+
+## 开发
+
+```bash
+# Python
+uv venv && . .venv/bin/activate
+uv pip install -e ".[dev]"
+pytest
+# 含真实 pi 的端到端测试（模拟模型服务，不花钱）：
+TRIGPOINT_HOME=/tmp/tp-e2e trigpoint setup-agent && TRIGPOINT_E2E_HOME=/tmp/tp-e2e pytest
+
+# 前端（React + React Flow + ELK.js），产物输出到 src/trigpoint/web/dist
+cd web && npm install && npm run build
+npm run dev   # 开发模式，把 /api 代理到 127.0.0.1:7420（另开终端运行 trigpoint --no-open）
+
+# 打包：构建 wheel 时如果前端没构建，会自动调用 npm 构建
+uv build
+```
+
+发布到 PyPI 的 wheel 自带构建好的前端，最终用户不需要 Node.js。
+
+## 结构
+
+```
+src/trigpoint/
+  cli.py              trigpoint 命令：索引 → 服务 → 打开浏览器；单实例检测
+  indexer/python_ast.py   ast 解析，调用点分级（已解析/多候选/未解析/外部）
+  indexer/store.py        SQLite 索引
+  graph.py            总览 / 模块 / 符号视图的数据
+  server.py           FastAPI：JSON API、agent 流式接口、前端静态文件
+  agent.py            pi RPC 子进程管理 + 只读工具实现
+  runtime.py          自动准备 Node.js 和 pi
+  pi_ext/             pi 扩展：把只读工具注册给 pi，回调本地服务
+  pi_runtime/         锁定的 pi 版本（package.json + package-lock.json）
+web/                  前端源码
+tests/                pytest，tests/fixtures/sample 是一个小样例仓库
+```
+
+## 路线
+
+当前是骨架：端到端能跑通，分析能力先薄后厚。下一步：
+
+- 接入 scip-python（需要 Node）提升解析率，`ast` 结果作为兜底；
+- Leiden 聚类替换目录分组，并保证缩放层级和提交之间布局稳定；
+- 框架适配器（Flask / FastAPI / Django / Celery / ORM）；
+- AI 聚类命名、模块摘要、推断边（单独标出）；
+- reviewer 切片：git diff 加 1–2 跳邻居。

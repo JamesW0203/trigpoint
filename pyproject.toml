@@ -1,0 +1,37 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trigpoint"
+version = "0.1.0.dev0"
+description = "Turn a Python repository into an interactive, zoomable code map."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx"]
+
+[project.scripts]
+trigpoint = "trigpoint.cli:main"
+trig = "trigpoint.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/trigpoint"]
+# The built frontend is gitignored, so list it explicitly.
+artifacts = ["src/trigpoint/web/dist/**"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/trigpoint", "web", "hatch_build.py", "README.md"]
+exclude = ["web/node_modules"]
+artifacts = ["src/trigpoint/web/dist/**"]
+
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

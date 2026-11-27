@@ -1,0 +1,63 @@
+"""End-to-end through the real pi binary, against a scripted Anthropic API.
+
+Needs Node + pi installed (`trigpoint setup-agent`). Runs when
+TRIGPOINT_E2E_HOME points at a Trigpoint home that has them; CI sets it.
+"""
+import json
+import os
+import socket
+import threading
+import time
+
+import pytest
+
+E2E_HOME = os.environ.get("TRIGPOINT_E2E_HOME")
+pytestmark = pytest.mark.skipif(not E2E_HOME, reason="set TRIGPOINT_E2E_HOME to a home with pi installed")
+
+
+def test_pi_answers_with_codemap_tools(sample_root, tmp_path, monkeypatch):
+    import uvicorn
+
+    from tests import mock_anthropic
+    from trigpoint import config
+    from trigpoint.server import Project, create_app
+
+    monkeypatch.setenv("TRIGPOINT_HOME", E2E_HOME)
+    mock = mock_anthropic.serve()
+    agent_dir = tmp_path / "pi-agent"
+    agent_dir.mkdir()
+    (agent_dir / "models.json").write_text(json.dumps(
+        {"providers": {"anthropic": {"baseUrl": f"http://127.0.0.1:{mock.server_port}"}}}))
+    monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(agent_dir))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("PI_OFFLINE", "1")
+
+    project = Project(sample_root)
+    project.ensure_index()
+    assert project.agent.runtime.state == "ready", project.agent.runtime.snapshot()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    project.agent.base_url = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(create_app(project), host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    while not server.started:
+        time.sleep(0.05)
+    try:
+        config.grant_consent(project.root)
+        events = list(project.agent.ask("charge 做了什么？"))
+    finally:
+        project.agent.shutdown()
+        server.should_exit = True
+        mock.shutdown()
+
+    assert [e["name"] for e in events if e["type"] == "tool"] == ["tp_search_symbols", "tp_get_symbol"]
+    assert "shop.payments.gateway.charge" in "".join(e.get("delta", "") for e in events)
+    assert events[-1]["type"] == "done"
+    # the model only ever saw Trigpoint's read-only tools, and their real results
+    declared = {t["name"] for t in mock_anthropic.LOG[0]["tools"]}
+    assert {"tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep"} <= declared
+    assert not declared & {"bash", "edit", "write", "read"}
+    results = [c for m in mock_anthropic.LOG[-1]["messages"] if isinstance(m["content"], list)
+               for c in m["content"] if c.get("type") == "tool_result"]
+    assert any("def charge" in json.dumps(r) for r in results)
