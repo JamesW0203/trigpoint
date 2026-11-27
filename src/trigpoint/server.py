@@ -35,6 +35,10 @@ class Ask(BaseModel):
     focus: str | None = None
 
 
+class KeyBody(BaseModel):
+    key: str | None = None  # None forgets the saved key
+
+
 class Project:
     """One analysed repository: its index and the agent over it."""
 
@@ -106,6 +110,18 @@ def create_app(project: Project) -> FastAPI:
         _require_local_header(request)
         config.grant_consent(project.root)
         project.agent.runtime.prepare_async()  # fetch Node/pi in the background if needed
+        return project.agent.status()
+
+    @app.post("/api/agent/key")
+    def save_key(body: KeyBody, request: Request):
+        _require_local_header(request)
+        if body.key is None:
+            project.agent.set_key(None)
+        else:
+            try:
+                project.agent.set_key(config.check_api_key(body.key))
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from e
         return project.agent.status()
 
     @app.post("/api/agent/new")

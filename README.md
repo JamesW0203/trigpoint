@@ -21,7 +21,7 @@ trigpoint
 ```
 trigpoint [PATH] [--port N] [--no-open] [--reindex]
 trigpoint index [PATH] [--json]   # 只建索引
-trigpoint set-key                 # 保存你自己的 Anthropic API key（问答用）
+trigpoint set-key                 # 保存你自己的 Anthropic API key（问答用，也可以直接在页面里填；--clear 删除）
 trigpoint setup-agent             # 提前装好 Node.js + pi（不装也行，开启问答时会自动装）
 trigpoint doctor                  # 检查环境
 ```
@@ -64,7 +64,7 @@ JS/TS 前端用 tree-sitter 找出定义、import/export 和所有调用点（�
 
 这些只在你第一次点“开启问答”时发生（约 200 MB，网络正常时十几秒），之后启动直接可用；不开问答就不会下载任何东西。也可以用 `trigpoint setup-agent` 提前装好。地图本身完全不依赖 Node。
 
-**模型和 key。** 默认模型 `anthropic/claude-opus-5-5`，key 来自 `ANTHROPIC_API_KEY` 或 `trigpoint set-key`。想换服务商，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`），并设置对应的 key 环境变量。pi 的配置目录默认隔离在 `~/.trigpoint/pi-agent`；想复用 `pi auth login` 的登录，把 `TRIGPOINT_PI_AGENT_DIR` 设为 `~/.pi/agent`。
+**模型和 key。** 默认模型 `anthropic/claude-opus-5-5`。key 只需要填一次：第一次打开“问答”时页面会让你粘贴，或者在终端运行 `trigpoint set-key`。它保存在 `~/.trigpoint/config.json`（权限 600，仅当前用户可读），以后每次启动自动使用；页面底部的“key …xxxx”可以更换或删除。设置了环境变量 `ANTHROPIC_API_KEY` 时以环境变量为准。想换服务商，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`），并设置对应的 key 环境变量。pi 的配置目录默认隔离在 `~/.trigpoint/pi-agent`；想复用 `pi auth login` 的登录，把 `TRIGPOINT_PI_AGENT_DIR` 设为 `~/.pi/agent`。
 
 **发送什么。** 第一次在某个仓库里使用前，页面会说明会发送什么，确认后才开启。pi 被限制为只能使用 Trigpoint 的只读工具：`tp_search_symbols`、`tp_get_symbol`、`tp_read_file`（只能读仓库内文件，每次最多 400 行）、`tp_grep`、`tp_module_dependencies`。pi 自带的 bash/edit/write/read、扩展、MCP、skills、`AGENTS.md` 等上下文文件，以及被分析仓库里的 `.pi/` 配置都被关闭。每次工具调用都按顺序显示在回答里。
 

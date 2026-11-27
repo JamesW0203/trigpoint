@@ -27,6 +27,8 @@ export interface AgentRuntime {
 export interface AgentStatus {
   backend: string;
   has_key: boolean;
+  key_source: "env" | "saved" | null;
+  key_hint: string | null;
   consented: boolean;
   model: string;
   runtime: AgentRuntime;
@@ -155,9 +157,21 @@ export type AgentEvent =
   | { type: "done"; aborted?: boolean }
   | { type: "error"; message: string };
 
+async function fail(r: Response): Promise<never> {
+  const text = await r.text();
+  let msg = text;
+  try {
+    const d = JSON.parse(text).detail;
+    if (typeof d === "string") msg = d;
+  } catch {
+    /* not JSON */
+  }
+  throw new Error(`${r.status} ${msg}`);
+}
+
 async function get<T>(url: string): Promise<T> {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) return fail(r);
   return r.json() as Promise<T>;
 }
 
@@ -167,7 +181,7 @@ async function post<T>(url: string, body?: unknown): Promise<T> {
     headers: { "Content-Type": "application/json", "X-Trigpoint": "1" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) return fail(r);
   return r.json() as Promise<T>;
 }
 
@@ -181,6 +195,7 @@ export const api = {
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}`),
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),
   consent: () => post<AgentStatus>("/api/agent/consent"),
+  saveKey: (key: string | null) => post<AgentStatus>("/api/agent/key", { key }),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
 
   /** Stream agent events (server-sent events over a POST). */
