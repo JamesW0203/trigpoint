@@ -1,82 +1,30 @@
 """Static analysis of a Python repository with the standard-library ``ast``.
 
 Rules build the skeleton: every edge here comes from the source text, never
-from a model. Each call site is classified into one tier:
-
-* ``resolved``  – exactly one target, proven by scope/import/self rules
-* ``ambiguous`` – a handful of same-named candidates in the repo (all kept)
-* ``unresolved`` – could be repo code, but too many candidates to say
-* ``external``  – cannot be repo code (builtin, third-party import, or no repo
-  symbol carries that name); not drawn and not counted against coverage
-
-AI-inferred edges (tier ``inferred``) are a separate, later pass and are never
-produced here.
+from a model. Call sites are classified into the tiers described in
+:mod:`trigpoint.indexer.model`.
 """
 from __future__ import annotations
 
 import ast
 import builtins
-import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-MAX_CANDIDATES = 5
-
-SKIP_DIRS = {
-    ".git", ".hg", ".svn", ".venv", "venv", "env", ".env", "node_modules",
-    "__pycache__", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-    "build", "dist", "site-packages", ".eggs", ".idea", ".vscode", ".trigpoint",
-}
+from trigpoint.indexer.discover import (  # noqa: F401 (re-export)
+    file_signature,
+    iter_source_files,
+)
+from trigpoint.indexer.model import (
+    Edge,
+    IndexResult,
+    ModuleStats,
+    Symbol,
+    fallback_tier,
+)
 
 BUILTIN_NAMES = set(dir(builtins))
-
-
-@dataclass
-class Symbol:
-    id: str
-    kind: str  # module | class | function | method
-    name: str
-    module: str
-    parent: str | None
-    file: str
-    line: int
-    end_line: int
-    doc: str = ""
-    signature: str = ""
-    bases: list[str] = field(default_factory=list)  # raw base expressions (classes)
-
-    @property
-    def loc(self) -> int:
-        return max(0, self.end_line - self.line + 1)
-
-
-@dataclass
-class Edge:
-    src: str
-    dst: str
-    kind: str  # contains | imports | calls | inherits
-    tier: str  # resolved | ambiguous | inferred
-    count: int = 1
-    line: int = 0
-
-
-@dataclass
-class ModuleStats:
-    resolved: int = 0
-    ambiguous: int = 0
-    unresolved: int = 0
-    external: int = 0
-    parse_error: str = ""
-
-
-@dataclass
-class IndexResult:
-    root: Path
-    symbols: dict[str, Symbol]
-    edges: list[Edge]
-    stats: dict[str, ModuleStats]
-    files: dict[str, tuple[int, int]]  # relpath -> (size, mtime_ns)
 
 
 # --------------------------------------------------------------------------- #
@@ -84,14 +32,8 @@ class IndexResult:
 # --------------------------------------------------------------------------- #
 
 def iter_python_files(root: Path):
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if d not in SKIP_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
-        )
-        for name in sorted(filenames):
-            if name.endswith(".py"):
-                yield Path(dirpath) / name
+    for p, _ in iter_source_files(root, {"python"}):
+        yield p
 
 
 def module_name_for(path: Path, root: Path) -> str:
@@ -104,17 +46,6 @@ def module_name_for(path: Path, root: Path) -> str:
     if not parts:  # a root-level __init__.py
         parts = [root.name]
     return ".".join(parts)
-
-
-def file_signature(root: Path) -> dict[str, tuple[int, int]]:
-    out = {}
-    for p in iter_python_files(root):
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        out[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
-    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -393,12 +324,7 @@ class Resolver:
     def _by_name_fallback(self, name: str, kinds: tuple[str, ...]) -> tuple[str, list[str]]:
         if name.startswith("__") and name.endswith("__"):
             return "external", []
-        cands = self.name_candidates(name, kinds)
-        if not cands:
-            return "external", []
-        if len(cands) <= MAX_CANDIDATES:
-            return "ambiguous", cands
-        return "unresolved", []
+        return fallback_tier(self.name_candidates(name, kinds))
 
 
 def _dotted(node: ast.expr) -> str | None:
@@ -477,7 +403,7 @@ class _CallCollector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call):
         tier, targets = self.r.classify(node.func, self.mod, self.class_stack[-1], self.locals_stack[-1])
-        setattr(self.stats, tier, getattr(self.stats, tier) + 1)
+        self.stats.add(tier)
         src = self.stack[-1]
         for t in targets:
             if t != src:
@@ -489,14 +415,15 @@ class _CallCollector(ast.NodeVisitor):
 # entry point
 # --------------------------------------------------------------------------- #
 
-def index_repository(root: Path, progress=None) -> IndexResult:
+def index_python(root: Path, paths: list[Path] | None = None, progress=None) -> IndexResult:
     root = root.resolve()
     modules: dict[str, ModuleInfo] = {}
     symbols: dict[str, Symbol] = {}
     stats: dict[str, ModuleStats] = {}
     files: dict[str, tuple[int, int]] = {}
 
-    paths = list(iter_python_files(root))
+    if paths is None:
+        paths = list(iter_python_files(root))
     for i, path in enumerate(paths):
         rel = path.relative_to(root).as_posix()
         try:

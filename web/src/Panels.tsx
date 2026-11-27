@@ -76,7 +76,7 @@ export function SymbolPanel({ id, onPick }: { id: string; onPick: (id: string) =
   }, [id]);
   if (err) return <div className="detail error">{err}</div>;
   if (!d) return <div className="detail muted">加载中…</div>;
-  const kindLabel = { module: "模块", class: "类", function: "函数", method: "方法" }[d.kind] ?? d.kind;
+  const kindLabel = { module: "模块", class: "类", object: "对象", function: "函数", method: "方法" }[d.kind] ?? d.kind;
   return (
     <div className="detail">
       <div className="kind">{kindLabel}</div>

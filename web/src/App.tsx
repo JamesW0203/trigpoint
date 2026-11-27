@@ -6,6 +6,8 @@ import { AskPanel, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
 
 type Tab = "detail" | "ask";
 
+const LANG_NAME: Record<string, string> = { python: "Python", typescript: "TypeScript", javascript: "JavaScript" };
+
 export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -127,8 +129,19 @@ export function App() {
           )}
         </div>
         {s && (
-          <div className="stats" title="调用边解析率 = 已解析调用点 /（已解析 + 多候选 + 未解析）。外部库和内置函数的调用不计入。">
-            {s.counts.module ?? 0} 模块 · 解析率 {cov == null ? "—" : `${(cov * 100).toFixed(0)}%`}
+          <div
+            className="stats"
+            title={[
+              "调用边解析率 = 已解析调用点 /（已解析 + 多候选 + 未解析）。外部库和内置函数的调用不计入。",
+              ...(s.languages ?? []).map(
+                (l) => `${LANG_NAME[l.lang] ?? l.lang}：${l.modules} 个文件，解析率 ${l.coverage == null ? "—" : `${(l.coverage * 100).toFixed(0)}%`}`,
+              ),
+            ].join("\n")}
+          >
+            {(s.languages ?? []).length > 1
+              ? (s.languages ?? []).map((l) => `${LANG_NAME[l.lang] ?? l.lang} ${l.modules}`).join(" · ")
+              : `${s.counts.module ?? 0} 模块`}{" "}
+            · 解析率 {cov == null ? "—" : `${(cov * 100).toFixed(0)}%`}
           </div>
         )}
       </header>
