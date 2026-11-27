@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+*.egg-info/
+web/node_modules/
+src/trigpoint/web/dist/
+.pytest_cache/
+.trigpoint/
