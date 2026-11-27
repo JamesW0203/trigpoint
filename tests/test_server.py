@@ -16,6 +16,7 @@ def test_status_and_overview(sample_root):
     s = c.get("/api/status").json()
     assert s["name"] == "sample"
     assert s["agent"]["has_key"] is False
+    assert s["agent"]["backend"] == "pi" and s["agent"]["runtime"]["state"] in ("idle", "ready")
     ov = c.get("/api/overview").json()
     ids = {n["id"] for n in ov["nodes"]}
     assert "shop.payments.gateway" in ids
@@ -51,12 +52,26 @@ def test_rejects_foreign_host(sample_root):
 def test_agent_tools_read_index(sample_root):
     project = Project(sample_root)
     project.ensure_index()
-    tools = {t.name: t for t in project.agent._tools()}
-    found = json.loads(tools["search_symbols"].call({"query": "charge"}))
+    call = project.agent.tools.call
+    found = json.loads(call("tp_search_symbols", {"query": "charge"}))
     assert found[0]["id"] == "shop.payments.gateway.charge"
-    sym = json.loads(tools["get_symbol"].call({"qualname": "shop.models.Order"}))
+    sym = json.loads(call("tp_get_symbol", {"qualname": "shop.models.Order"}))
     assert "class Order" in sym["code"]
-    part = json.loads(tools["read_file"].call({"path": "shop/api.py", "start_line": 1, "end_line": 2}))
+    part = json.loads(call("tp_read_file", {"path": "shop/api.py", "start_line": 1, "end_line": 2}))
     assert part["text"].startswith("from shop import Order")
-    escape = json.loads(tools["read_file"].call({"path": "../../conftest.py"}))
-    assert "error" in escape
+    assert "error" in json.loads(call("tp_read_file", {"path": "../../conftest.py"}))
+    grep = json.loads(call("tp_grep", {"pattern": r"def (charge|record)\("}))
+    assert {(m["path"], m["line"]) for m in grep["matches"]} >= {("shop/payments/gateway.py", 7)}
+    deps = json.loads(call("tp_module_dependencies", {"module": "shop.api"}))
+    assert any(e["target"] == "shop.payments.gateway" for e in deps["depends_on"])
+    assert "error" in json.loads(call("bash", {"command": "ls"}))
+
+
+def test_tool_endpoint_requires_token(sample_root):
+    project = Project(sample_root)
+    project.ensure_index()
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    assert c.post("/api/agent/tool/tp_grep", json={"pattern": "x"}).status_code == 403
+    r = c.post("/api/agent/tool/tp_grep", json={"pattern": "def charge"},
+               headers={"X-Trigpoint-Token": project.agent.token})
+    assert r.status_code == 200 and "gateway.py" in r.text

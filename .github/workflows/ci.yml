@@ -20,10 +20,16 @@ jobs:
           python-version: "3.12"
       - name: Build web UI
         run: cd web && npm ci && npm run build
-      - name: Test
+      - name: Install
         # setup-uv with python-version already creates and activates .venv
-        run: |
-          uv pip install -e ".[dev]"
-          uv run pytest -q
+        run: uv pip install -e ".[dev]"
+      - name: Install the agent runtime (Node.js + pi)
+        run: uv run trigpoint setup-agent
+        env:
+          TRIGPOINT_HOME: ${{ runner.temp }}/trigpoint-home
+      - name: Test (including pi end-to-end against a mock model API)
+        run: uv run pytest -q
+        env:
+          TRIGPOINT_E2E_HOME: ${{ runner.temp }}/trigpoint-home
       - name: Build wheel
         run: uv build

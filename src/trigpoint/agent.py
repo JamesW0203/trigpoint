@@ -1,181 +1,365 @@
-"""The code-reading agent: Claude with read-only tools over the local index.
+"""The code-reading agent: pi (https://pi.dev) driven over its RPC mode.
 
-The agent never sees the whole repository. It only receives what its tools
-return (symbol names, call edges, and the source of the symbols or line ranges
-it asks for), and the UI shows every tool call so the user sees what was sent.
-
-The backend is behind ``Agent.ask`` so another runtime (for example the pi
-coding agent over its RPC mode) can be swapped in later without touching the
-server or the UI.
+Trigpoint starts one long-lived ``pi --mode rpc`` child per server. pi gets
+*only* Trigpoint's read-only tools (search, symbol source, file ranges inside
+the repo, grep, module dependencies) through a small pi extension that calls
+back into this server. pi's own tools (bash, edit, write, read) are disabled,
+as are its context files, skills, MCP servers and project-local config, so
+what reaches the model is exactly: the question, our system prompt, and what
+those tools return. The UI lists every tool call.
 """
 from __future__ import annotations
 
 import json
+import os
+import queue
+import re
+import secrets
+import subprocess
+import tempfile
+import threading
+import time
 from collections.abc import Iterator
+from importlib import resources
 from pathlib import Path
 
-import anthropic
-from anthropic import beta_tool
-
 from trigpoint import config, graph
+from trigpoint.indexer.python_ast import iter_python_files
 from trigpoint.indexer.store import IndexStore
+from trigpoint.runtime import Runtime
 
 MAX_SOURCE_LINES = 400
+RUN_TIMEOUT = 15 * 60
 
 WHAT_IS_SENT = (
-    "Trigpoint 的 agent 使用你自己的 Anthropic API key，会把以下内容发送给 Anthropic API："
-    "你的问题；agent 通过工具读取的内容（符号名、调用关系、它主动打开的函数/类源码或文件片段，"
-    "每次最多 400 行）。不会整体上传仓库，每次工具调用都会在界面上列出。"
+    "问答由 pi agent 驱动，使用你自己的模型 API key，会把以下内容发给模型服务商："
+    "你的问题；agent 通过只读工具读取的内容（符号名、调用关系、它主动打开的函数/类源码、"
+    "仓库内文件片段和搜索结果，每次最多 400 行）。不会整体上传仓库，agent 不能执行命令或改文件，"
+    "每次工具调用都会在界面上列出。"
+)
+
+RUNTIME_NOTE = (
+    "pi 需要 Node.js ≥ 22.19。如果电脑上没有合适的 Node，Trigpoint 会从 nodejs.org 下载官方便携版"
+    "（校验 SHA256），并按锁定版本安装 pi，全部放在 ~/.trigpoint/runtime，约 200 MB，只需一次。"
 )
 
 SYSTEM = """You are Trigpoint's code-reading agent. You help a developer understand one Python \
-repository through a code map. Rules:
-- Ground every claim in what your tools return. Use the tools before answering.
+repository through a code map. You can only read; you cannot run commands or change files.
+- Use the tp_* tools before answering, and ground every claim in what they return.
 - Edges have tiers. "resolved" edges are proven by static analysis; "ambiguous" edges are \
 name-matched candidates and may be wrong. Say which tier a relationship comes from. If you \
 conclude something the static edges do not show, label it clearly as your inference.
-- Refer to code by its qualified name (e.g. pkg.module.Class.method) so the UI can link it.
+- Refer to code by its qualified name in backticks (e.g. `pkg.module.Class.method`) so the UI \
+can link it.
 - Be concise. Answer in the language the user writes in.
 
 Repository overview:
 {overview}"""
+
+TOOL_NAMES = ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies"]
 
 
 class AgentUnavailable(RuntimeError):
     pass
 
 
-class Agent:
+# --------------------------------------------------------------------------- #
+# tools (executed here, called by the pi extension over HTTP)
+# --------------------------------------------------------------------------- #
+
+class Tools:
     def __init__(self, store: IndexStore, root: Path):
         self.store = store
         self.root = root
 
-    # -- status ------------------------------------------------------------------
-    def status(self) -> dict:
-        return {
-            "has_key": bool(config.api_key()),
-            "consented": config.has_consent(self.root),
-            "model": config.model(),
-            "what_is_sent": WHAT_IS_SENT,
-        }
+    def call(self, name: str, args: dict) -> str:
+        fn = getattr(self, name.removeprefix("tp_"), None)
+        if name not in TOOL_NAMES or fn is None:
+            return json.dumps({"error": f"unknown tool {name}"})
+        try:
+            return fn(**args)
+        except TypeError as e:
+            return json.dumps({"error": f"bad arguments: {e}"})
 
-    # -- tools -------------------------------------------------------------------
-    def _tools(self):
-        store, root = self.store, self.root
+    def search_symbols(self, query: str, limit: int = 20) -> str:
+        return json.dumps(graph.search(self.store, query, limit=min(int(limit), 50)), ensure_ascii=False)
 
-        @beta_tool
-        def search_symbols(query: str, limit: int = 20) -> str:
-            """Find modules, classes, functions and methods whose name or qualified name contains the query.
+    def get_symbol(self, qualname: str) -> str:
+        d = graph.symbol_detail(self.store, self.root, qualname)
+        if d is None:
+            return json.dumps({"error": f"no symbol named {qualname}; try tp_search_symbols"})
+        lines = d["code"].splitlines()
+        if len(lines) > MAX_SOURCE_LINES:
+            d["code"] = "\n".join(lines[:MAX_SOURCE_LINES])
+            d["code_note"] = (f"source truncated to the first {MAX_SOURCE_LINES} of {len(lines)} lines; "
+                              "use tp_read_file for the rest")
+        return json.dumps(d, ensure_ascii=False)
 
-            Args:
-                query: Substring to look for, e.g. "session" or "app.Flask".
-                limit: Maximum results (default 20).
-            """
-            rows = graph.search(store, query, limit=min(limit, 50))
-            return json.dumps(rows, ensure_ascii=False)
+    def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
+        path = path.lstrip("@")
+        start_line = max(1, int(start_line))
+        end_line = int(end_line) if end_line else start_line + 199
+        end_line = min(end_line, start_line + MAX_SOURCE_LINES - 1)
+        try:
+            text = graph.read_source(self.root, path, start_line, end_line)
+        except (OSError, ValueError) as e:
+            return json.dumps({"error": str(e)})
+        return json.dumps({"path": path, "start_line": start_line, "end_line": end_line, "text": text},
+                          ensure_ascii=False)
 
-        @beta_tool
-        def get_symbol(qualname: str) -> str:
-            """Get a symbol's signature, docstring, source code, callers and callees (with edge tiers).
-
-            Args:
-                qualname: Fully qualified name, e.g. "pkg.module.Class.method".
-            """
-            d = graph.symbol_detail(store, root, qualname)
-            if d is None:
-                return json.dumps({"error": f"no symbol named {qualname}; try search_symbols"})
-            code_lines = d["code"].splitlines()
-            if len(code_lines) > MAX_SOURCE_LINES:
-                d["code"] = "\n".join(code_lines[:MAX_SOURCE_LINES])
-                d["code_note"] = (f"source truncated to the first {MAX_SOURCE_LINES} of {len(code_lines)} lines; "
-                                  "use read_file for the rest")
-            return json.dumps(d, ensure_ascii=False)
-
-        @beta_tool
-        def read_file(path: str, start_line: int = 1, end_line: int = 200) -> str:
-            """Read a line range of a file in the repository (at most 400 lines per call).
-
-            Args:
-                path: Path relative to the repository root, as shown in symbol results.
-                start_line: First line, 1-based.
-                end_line: Last line, inclusive.
-            """
-            end_line = min(end_line, start_line + MAX_SOURCE_LINES - 1)
+    def grep(self, pattern: str, limit: int = 50) -> str:
+        limit = min(int(limit), 200)
+        try:
+            rx = re.compile(pattern)
+        except re.error:
+            rx = re.compile(re.escape(pattern))
+        hits = []
+        for p in iter_python_files(self.root):
             try:
-                text = graph.read_source(root, path, start_line, end_line)
-            except (OSError, ValueError) as e:
-                return json.dumps({"error": str(e)})
-            return json.dumps({"path": path, "start_line": start_line, "end_line": end_line, "text": text},
-                              ensure_ascii=False)
+                text = p.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for i, line in enumerate(text.splitlines(), 1):
+                if rx.search(line):
+                    hits.append({"path": p.relative_to(self.root).as_posix(), "line": i, "text": line.strip()[:300]})
+                    if len(hits) >= limit:
+                        return json.dumps({"matches": hits, "truncated": True}, ensure_ascii=False)
+        return json.dumps({"matches": hits, "truncated": False}, ensure_ascii=False)
 
-        @beta_tool
-        def module_dependencies(module: str) -> str:
-            """List which repo modules a module depends on and which depend on it (aggregated edges with tiers).
+    def module_dependencies(self, module: str) -> str:
+        ov = graph.overview(self.store)
+        return json.dumps({"depends_on": [e for e in ov["edges"] if e["source"] == module],
+                           "used_by": [e for e in ov["edges"] if e["target"] == module]}, ensure_ascii=False)
 
-            Args:
-                module: Dotted module name, e.g. "pkg.module".
-            """
-            ov = graph.overview(store)
-            out = [e for e in ov["edges"] if e["source"] == module]
-            inc = [e for e in ov["edges"] if e["target"] == module]
-            return json.dumps({"depends_on": out, "used_by": inc}, ensure_ascii=False)
-
-        return [search_symbols, get_symbol, read_file, module_dependencies]
-
-    def _overview_text(self) -> str:
+    def overview_text(self) -> str:
         s = self.store.summary()
         mods = self.store.query("SELECT id, doc FROM symbols WHERE kind='module' ORDER BY id LIMIT 300")
         lines = [f"counts: {s['counts']}, call-edge coverage (resolved share): {s['coverage']}"]
         lines += [f"- {m['id']}" + (f": {m['doc']}" if m["doc"] else "") for m in mods]
         return "\n".join(lines)
 
+
+# --------------------------------------------------------------------------- #
+# pi RPC child
+# --------------------------------------------------------------------------- #
+
+class PiProcess:
+    """One ``pi --mode rpc`` child: JSONL commands on stdin, records on stdout."""
+
+    def __init__(self, argv: list[str], cwd: Path, env: dict):
+        self.proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.events: queue.Queue = queue.Queue()
+        self.responses: dict[str, dict] = {}
+        self._cv = threading.Condition()
+        self.stderr_tail: list[str] = []
+        threading.Thread(target=self._read_stdout, daemon=True).start()
+        threading.Thread(target=self._read_stderr, daemon=True).start()
+
+    def _read_stdout(self):
+        assert self.proc.stdout
+        # readline() on a binary pipe splits on b"\n" only, as pi's framing requires.
+        for raw in iter(self.proc.stdout.readline, b""):
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            if rec.get("type") == "response" and rec.get("id"):
+                with self._cv:
+                    self.responses[rec["id"]] = rec
+                    self._cv.notify_all()
+            else:
+                self.events.put(rec)
+        self.events.put({"type": "_exit"})
+
+    def _read_stderr(self):
+        assert self.proc.stderr
+        for raw in iter(self.proc.stderr.readline, b""):
+            self.stderr_tail = (self.stderr_tail + [raw.decode("utf-8", "replace").rstrip()])[-20:]
+
+    @property
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+    def send(self, cmd: dict, timeout: float = 30) -> dict:
+        cid = cmd.setdefault("id", secrets.token_hex(6))
+        assert self.proc.stdin
+        self.proc.stdin.write(json.dumps(cmd, ensure_ascii=False).encode() + b"\n")
+        self.proc.stdin.flush()
+        deadline = time.time() + timeout
+        with self._cv:
+            while cid not in self.responses:
+                if not self.alive:
+                    raise AgentUnavailable("pi 进程退出了：" + " / ".join(self.stderr_tail[-3:]))
+                left = deadline - time.time()
+                if left <= 0:
+                    raise AgentUnavailable(f"pi 没有响应 {cmd['type']}")
+                self._cv.wait(min(left, 0.5))
+            return self.responses.pop(cid)
+
+    def close(self):
+        if self.alive:
+            try:
+                self.proc.stdin.close()  # orderly shutdown
+                self.proc.wait(5)
+            except Exception:
+                self.proc.terminate()
+
+
+class Agent:
+    def __init__(self, store: IndexStore, root: Path, runtime: Runtime | None = None):
+        self.store = store
+        self.root = root
+        self.tools = Tools(store, root)
+        self.runtime = runtime or Runtime()
+        self.token = secrets.token_urlsafe(24)
+        self.base_url: str | None = None  # set by the server once it knows its port
+        self._pi: PiProcess | None = None
+        self._run_lock = threading.Lock()
+        self._auth_cache: tuple[float, bool] | None = None
+
+    # -- status ------------------------------------------------------------------
+    def _pi_env(self) -> dict:
+        env = {**os.environ, "PI_SKIP_VERSION_CHECK": "1",
+               "TRIGPOINT_URL": self.base_url or "", "TRIGPOINT_TOKEN": self.token}
+        key = config.api_key()
+        if key:
+            env["ANTHROPIC_API_KEY"] = key
+        if self.runtime.node:
+            env["PATH"] = f"{Path(self.runtime.node).parent}{os.pathsep}{env.get('PATH', '')}"
+        return env
+
+    def _agent_dir(self) -> Path:
+        # pi's own config/credentials dir. Isolated by default so the user's
+        # global pi extensions never load here; point it at ~/.pi/agent to
+        # reuse `pi auth login` credentials.
+        d = Path(os.environ.get("TRIGPOINT_PI_AGENT_DIR") or config.home() / "pi-agent")
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def has_credentials(self) -> bool:
+        if config.api_key():
+            return True
+        if self.runtime.state != "ready":
+            return False
+        if self._auth_cache and time.time() - self._auth_cache[0] < 30:
+            return self._auth_cache[1]
+        try:
+            r = subprocess.run([str(self.runtime.node), str(self.runtime.cli), "--agent-dir", str(self._agent_dir()),
+                                "auth", "check", "--model", config.model(), "--json"],
+                               capture_output=True, text=True, timeout=20, env=self._pi_env())
+            ok = r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        self._auth_cache = (time.time(), ok)
+        return ok
+
+    def status(self) -> dict:
+        return {
+            "backend": "pi",
+            "consented": config.has_consent(self.root),
+            "runtime": self.runtime.snapshot(),
+            "has_key": self.has_credentials(),
+            "model": config.model(),
+            "what_is_sent": WHAT_IS_SENT,
+            "runtime_note": RUNTIME_NOTE,
+        }
+
+    # -- process -----------------------------------------------------------------
+    def _argv(self) -> list[str]:
+        ext = Path(str(resources.files("trigpoint").joinpath("pi_ext/trigpoint_tools.js")))
+        prompt_file = Path(tempfile.mkdtemp(prefix="trigpoint-")) / "system.md"
+        prompt_file.write_text(SYSTEM.format(overview=self.tools.overview_text()), encoding="utf-8")
+        return [
+            str(self.runtime.node), str(self.runtime.cli),
+            "--mode", "rpc", "--no-session",
+            "--agent-dir", str(self._agent_dir()),
+            "--model", config.model(), "--thinking", "medium",
+            "--no-extensions", "--extension", str(ext), "--no-mcp",
+            "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files",
+            "--no-approve",  # ignore any .pi/ config shipped inside the analysed repo
+            "--tools", ",".join(TOOL_NAMES),
+            "--append-system-prompt", str(prompt_file),
+        ]
+
+    def _ensure_pi(self) -> PiProcess:
+        if self._pi is None or not self._pi.alive:
+            if self._pi is not None:
+                self._pi.close()
+            self._pi = PiProcess(self._argv(), self.root, self._pi_env())
+            self._pi.send({"type": "get_state"}, timeout=60)  # waits until pi is up
+        return self._pi
+
+    def new_conversation(self) -> None:
+        with self._run_lock:
+            if self._pi and self._pi.alive:
+                self._pi.send({"type": "new_session"})
+
+    def shutdown(self) -> None:
+        if self._pi:
+            self._pi.close()
+
     # -- run -------------------------------------------------------------------
     def ask(self, question: str, focus: str | None = None) -> Iterator[dict]:
-        """Run one question; yield UI events: tool / text / done / error."""
-        key = config.api_key()
-        if not key:
-            raise AgentUnavailable("no API key: set ANTHROPIC_API_KEY or run `trigpoint set-key`")
+        """Send one message in the current conversation; yield UI events."""
         if not config.has_consent(self.root):
-            raise AgentUnavailable("consent required before sending code to the API")
-
-        client = anthropic.Anthropic(api_key=key)
-        prompt = question if not focus else f"(The user is looking at `{focus}` on the map.)\n\n{question}"
-        runner = client.beta.messages.tool_runner(
-            model=config.model(),
-            max_tokens=16000,
-            system=SYSTEM.format(overview=self._overview_text()),
-            tools=self._tools(),
-            messages=[{"role": "user", "content": prompt}],
-            output_config={"effort": "medium"},
-            # On a policy decline, let the API retry on a fallback model in the same call.
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            max_iterations=20,
-        )
-        last = None
+            raise AgentUnavailable("consent required before sending code to a model")
+        if self.runtime.state != "ready":
+            self.runtime.prepare_async()
+            raise AgentUnavailable(f"agent 运行环境还没准备好：{self.runtime.detail or self.runtime.state}")
+        if not self.has_credentials():
+            raise AgentUnavailable("没有模型 API key：运行 trigpoint set-key 或设置 ANTHROPIC_API_KEY")
+        if not self._run_lock.acquire(blocking=False):
+            raise AgentUnavailable("上一个问题还在回答中")
         try:
-            for message in runner:
-                last = message
-                for block in message.content:
-                    if block.type == "tool_use":
-                        yield {"type": "tool", "name": block.name, "input": block.input}
-                    elif block.type == "text" and block.text.strip() and message.stop_reason != "tool_use":
-                        yield {"type": "text", "text": block.text}
-        except anthropic.AuthenticationError:
-            yield {"type": "error", "message": "API key 无效（401）。请检查 ANTHROPIC_API_KEY 或重新运行 trigpoint set-key。"}
-            return
-        except anthropic.RateLimitError:
-            yield {"type": "error", "message": "触发了 API 限流（429），请稍后再试。"}
-            return
-        except anthropic.APIStatusError as e:
-            yield {"type": "error", "message": f"API 错误 {e.status_code}: {e.message}"}
-            return
-        except anthropic.APIConnectionError:
-            yield {"type": "error", "message": "连不上 Anthropic API，请检查网络或代理。"}
-            return
-        if last is not None and last.stop_reason == "refusal":
-            yield {"type": "error", "message": "模型拒绝回答这个问题。"}
-            return
-        usage = getattr(last, "usage", None)
-        yield {"type": "done", "usage": {"input_tokens": getattr(usage, "input_tokens", None),
-                                         "output_tokens": getattr(usage, "output_tokens", None)}}
+            pi = self._ensure_pi()
+            while not pi.events.empty():  # drop leftovers from an earlier run
+                pi.events.get_nowait()
+            message = question if not focus else f"(The user is looking at `{focus}` on the map.)\n\n{question}"
+            resp = pi.send({"type": "prompt", "message": message})
+            if not resp.get("success"):
+                yield {"type": "error", "message": resp.get("error", "pi 拒绝了这个请求")}
+                return
+            if (resp.get("data") or {}).get("disposition") == "handled":
+                yield {"type": "done"}
+                return
+            yield from self._stream(pi)
+        except AgentUnavailable as e:
+            yield {"type": "error", "message": str(e)}
+        finally:
+            self._run_lock.release()
+
+    def _stream(self, pi: PiProcess) -> Iterator[dict]:
+        deadline = time.time() + RUN_TIMEOUT
+        last_error = None  # pi retries some failures itself; report only the final one
+        while True:
+            try:
+                ev = pi.events.get(timeout=1)
+            except queue.Empty:
+                if time.time() > deadline:
+                    pi.send({"type": "abort"})
+                    yield {"type": "error", "message": "回答超时，已中止"}
+                    return
+                continue
+            t = ev.get("type")
+            if t == "_exit":
+                yield {"type": "error", "message": "pi 进程意外退出：" + " / ".join(pi.stderr_tail[-3:])}
+                return
+            if t == "message_update":
+                a = ev.get("assistantMessageEvent") or {}
+                if a.get("type") == "text_delta":
+                    last_error = None
+                    yield {"type": "text_delta", "delta": a.get("delta", "")}
+            elif t == "tool_execution_start":
+                yield {"type": "tool", "name": ev.get("toolName"), "input": ev.get("args") or {}}
+            elif t == "message_end":
+                m = ev.get("message") or {}
+                if m.get("role") == "assistant" and m.get("stopReason") == "error":
+                    last_error = m.get("errorMessage") or "模型调用出错"
+            elif t == "auto_retry_start":
+                yield {"type": "status", "text": f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('maxAttempts')}）"}
+            elif t == "agent_settled":
+                if last_error:
+                    yield {"type": "error", "message": last_error}
+                yield {"type": "done", "aborted": bool(ev.get("aborted"))}
+                return

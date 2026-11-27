@@ -22,6 +22,7 @@ trigpoint
 trigpoint [PATH] [--port N] [--no-open] [--reindex]
 trigpoint index [PATH] [--json]   # 只建索引
 trigpoint set-key                 # 保存你自己的 Anthropic API key（问答用）
+trigpoint setup-agent             # 提前装好 Node.js + pi（不装也行，开启问答时会自动装）
 trigpoint doctor                  # 检查环境
 ```
 
@@ -39,9 +40,19 @@ trigpoint doctor                  # 检查环境
 
 ## 问答（agent）
 
-右侧“问答”页里的 agent 使用你自己的 Anthropic API key（`ANTHROPIC_API_KEY` 或 `trigpoint set-key`），默认模型 `claude-opus-5-5`（可用 `TRIGPOINT_MODEL` 覆盖）。
+右侧“问答”页由 [pi](https://pi.dev) 驱动。Trigpoint 在后台启动一个 `pi --mode rpc` 子进程，同一个对话里可以连续追问，“新对话”会清空上下文。
 
-第一次在某个仓库里使用前，页面会说明会发送什么：你的问题，以及 agent 通过工具主动读取的内容（符号名、调用关系、它打开的源码片段，每次最多 400 行）。仓库不会整体上传，每次工具调用都列在回答上方。agent 只有只读工具：`search_symbols`、`get_symbol`、`read_file`、`module_dependencies`。
+**Node.js 怎么来的。** pi 是 Node 程序（需要 Node ≥ 22.19）。为了保持 `trigpoint` 一条命令就能用，Node 和 pi 都不需要手动安装：
+
+1. 先找系统里的 Node（或 `TRIGPOINT_NODE` 指定的），版本够就直接用；
+2. 不够或没有，就从 nodejs.org 下载官方便携版 Node 24 LTS，按官方 SHASUMS256 校验后解压到 `~/.trigpoint/runtime`；
+3. 用包内自带的 lockfile 执行 `npm ci --ignore-scripts` 安装锁定版本的 pi（目前 1.7.0），所有人装到的依赖完全一致。
+
+这些只在你第一次点“开启问答”时发生（约 200 MB，网络正常时十几秒），之后启动直接可用；不开问答就不会下载任何东西。也可以用 `trigpoint setup-agent` 提前装好。地图本身完全不依赖 Node。
+
+**模型和 key。** 默认模型 `anthropic/claude-opus-5-5`，key 来自 `ANTHROPIC_API_KEY` 或 `trigpoint set-key`。想换服务商，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`），并设置对应的 key 环境变量。pi 的配置目录默认隔离在 `~/.trigpoint/pi-agent`；想复用 `pi auth login` 的登录，把 `TRIGPOINT_PI_AGENT_DIR` 设为 `~/.pi/agent`。
+
+**发送什么。** 第一次在某个仓库里使用前，页面会说明会发送什么，确认后才开启。pi 被限制为只能使用 Trigpoint 的只读工具：`tp_search_symbols`、`tp_get_symbol`、`tp_read_file`（只能读仓库内文件，每次最多 400 行）、`tp_grep`、`tp_module_dependencies`。pi 自带的 bash/edit/write/read、扩展、MCP、skills、`AGENTS.md` 等上下文文件，以及被分析仓库里的 `.pi/` 配置都被关闭。每次工具调用都按顺序显示在回答里。
 
 ## 开发
 
@@ -50,6 +61,8 @@ trigpoint doctor                  # 检查环境
 uv venv && . .venv/bin/activate
 uv pip install -e ".[dev]"
 pytest
+# 含真实 pi 的端到端测试（模拟模型服务，不花钱）：
+TRIGPOINT_HOME=/tmp/tp-e2e trigpoint setup-agent && TRIGPOINT_E2E_HOME=/tmp/tp-e2e pytest
 
 # 前端（React + React Flow + ELK.js），产物输出到 src/trigpoint/web/dist
 cd web && npm install && npm run build
@@ -70,7 +83,10 @@ src/trigpoint/
   indexer/store.py        SQLite 索引
   graph.py            总览 / 模块 / 符号视图的数据
   server.py           FastAPI：JSON API、agent 流式接口、前端静态文件
-  agent.py            Claude + 只读工具（之后可替换成其他 agent 运行时）
+  agent.py            pi RPC 子进程管理 + 只读工具实现
+  runtime.py          自动准备 Node.js 和 pi
+  pi_ext/             pi 扩展：把只读工具注册给 pi，回调本地服务
+  pi_runtime/         锁定的 pi 版本（package.json + package-lock.json）
 web/                  前端源码
 tests/                pytest，tests/fixtures/sample 是一个小样例仓库
 ```

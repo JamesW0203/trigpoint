@@ -8,8 +8,9 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from trigpoint import __version__, config, graph
 from trigpoint.agent import Agent, AgentUnavailable
@@ -37,6 +38,8 @@ class Project:
         self.root = root.resolve()
         self.store = IndexStore(config.project_dir(self.root) / "index.db")
         self.agent = Agent(self.store, self.root)
+        if config.has_consent(self.root):
+            self.agent.runtime.prepare_async()  # no-op once Node + pi are installed
         self._reindex_lock = threading.Lock()
 
     def ensure_index(self, force: bool = False, progress=None) -> bool:
@@ -57,6 +60,7 @@ def _require_local_header(request: Request) -> None:
 
 def create_app(project: Project) -> FastAPI:
     app = FastAPI(title="Trigpoint", version=__version__, docs_url=None, redoc_url=None)
+    app.router.on_shutdown.append(project.agent.shutdown)
     # Only answer to localhost names (guards against DNS rebinding).
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
@@ -97,7 +101,23 @@ def create_app(project: Project) -> FastAPI:
     def consent(request: Request):
         _require_local_header(request)
         config.grant_consent(project.root)
+        project.agent.runtime.prepare_async()  # fetch Node/pi in the background if needed
         return project.agent.status()
+
+    @app.post("/api/agent/new")
+    def new_conversation(request: Request):
+        _require_local_header(request)
+        project.agent.new_conversation()
+        return {"ok": True}
+
+    @app.post("/api/agent/tool/{name}")
+    async def agent_tool(name: str, request: Request):
+        # Called by the pi extension, not the browser.
+        if request.headers.get("x-trigpoint-token") != project.agent.token:
+            raise HTTPException(403, "bad token")
+        args = await request.json()
+        result = await run_in_threadpool(project.agent.tools.call, name, args if isinstance(args, dict) else {})
+        return PlainTextResponse(result)
 
     @app.post("/api/agent/ask")
     def ask(body: Ask, request: Request):

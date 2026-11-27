@@ -16,11 +16,21 @@ export interface Summary {
   parse_errors: { module: string; parse_error: string }[];
 }
 
+export interface AgentRuntime {
+  state: "idle" | "preparing" | "ready" | "error";
+  detail: string;
+  node: string | null;
+  pi_version: string;
+}
+
 export interface AgentStatus {
+  backend: string;
   has_key: boolean;
   consented: boolean;
   model: string;
+  runtime: AgentRuntime;
   what_is_sent: string;
+  runtime_note: string;
 }
 
 export interface Status {
@@ -138,8 +148,9 @@ export interface SearchHit {
 
 export type AgentEvent =
   | { type: "tool"; name: string; input: Record<string, unknown> }
-  | { type: "text"; text: string }
-  | { type: "done"; usage: { input_tokens: number | null; output_tokens: number | null } }
+  | { type: "text_delta"; delta: string }
+  | { type: "status"; text: string }
+  | { type: "done"; aborted?: boolean }
   | { type: "error"; message: string };
 
 async function get<T>(url: string): Promise<T> {
@@ -168,6 +179,7 @@ export const api = {
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}`),
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),
   consent: () => post<AgentStatus>("/api/agent/consent"),
+  newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
 
   /** Stream agent events (server-sent events over a POST). */
   async ask(question: string, focus: string | null, onEvent: (e: AgentEvent) => void): Promise<void> {

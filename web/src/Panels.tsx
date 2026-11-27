@@ -110,25 +110,48 @@ export function SymbolPanel({ id, onPick }: { id: string; onPick: (id: string) =
 /* agent                                                                      */
 /* ------------------------------------------------------------------------- */
 
+type Segment =
+  | { kind: "tool"; name: string; input: Record<string, unknown> }
+  | { kind: "text"; text: string }
+  | { kind: "status"; text: string }
+  | { kind: "error"; text: string };
+
 interface Turn {
   question: string;
   focus: string | null;
-  events: AgentEvent[];
+  segments: Segment[];
   running: boolean;
 }
 
 const TOOL_LABEL: Record<string, string> = {
-  search_symbols: "搜索符号",
-  get_symbol: "读取符号源码",
-  read_file: "读取文件片段",
-  module_dependencies: "查看模块依赖",
+  tp_search_symbols: "搜索符号",
+  tp_get_symbol: "读取符号源码",
+  tp_read_file: "读取文件片段",
+  tp_grep: "搜索代码",
+  tp_module_dependencies: "查看模块依赖",
 };
 
-function toolSummary(e: Extract<AgentEvent, { type: "tool" }>) {
-  const v = e.input;
-  const arg = (v.qualname ?? v.query ?? v.module ?? v.path ?? "") as string;
-  const range = e.name === "read_file" ? ` ${v.start_line ?? 1}-${v.end_line ?? ""}` : "";
-  return `${TOOL_LABEL[e.name] ?? e.name} ${arg}${range}`;
+function toolSummary(name: string, v: Record<string, unknown>) {
+  const arg = (v.qualname ?? v.query ?? v.module ?? v.path ?? v.pattern ?? "") as string;
+  const range = name === "tp_read_file" ? ` ${v.start_line ?? 1}-${v.end_line ?? ""}` : "";
+  return `${TOOL_LABEL[name] ?? name} ${arg}${range}`;
+}
+
+function applyEvent(segs: Segment[], e: AgentEvent): Segment[] {
+  const last = segs[segs.length - 1];
+  switch (e.type) {
+    case "text_delta":
+      if (last?.kind === "text") return [...segs.slice(0, -1), { kind: "text", text: last.text + e.delta }];
+      return [...segs.filter((x) => x.kind !== "status"), { kind: "text", text: e.delta }];
+    case "tool":
+      return [...segs.filter((x) => x.kind !== "status"), { kind: "tool", name: e.name, input: e.input }];
+    case "status":
+      return [...segs.filter((x) => x.kind !== "status"), { kind: "status", text: e.text }];
+    case "error":
+      return [...segs.filter((x) => x.kind !== "status"), { kind: "error", text: e.message }];
+    case "done":
+      return segs.filter((x) => x.kind !== "status");
+  }
 }
 
 /** Render `qualified.names` in backticks as links into the map. */
@@ -137,7 +160,7 @@ function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => vo
   return (
     <div className="answer">
       {parts.map((p, i) => {
-        if (p.startsWith("`") && p.endsWith("`")) {
+        if (p.startsWith("`") && p.endsWith("`") && p.length > 1) {
           const inner = p.slice(1, -1);
           if (/^[A-Za-z_][\w]*(\.[A-Za-z_]\w*)+$/.test(inner)) {
             return (
@@ -150,6 +173,36 @@ function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => vo
         }
         return <Fragment key={i}>{p}</Fragment>;
       })}
+    </div>
+  );
+}
+
+function RuntimeGate({ status, onStatus }: { status: AgentStatus; onStatus: (s: AgentStatus) => void }) {
+  // Poll while Node.js / pi are being prepared in the background.
+  const preparing = status.runtime.state === "preparing" || status.runtime.state === "idle";
+  useEffect(() => {
+    if (!preparing) return;
+    const t = setInterval(() => api.status().then((s) => onStatus(s.agent), () => undefined), 1500);
+    return () => clearInterval(t);
+  }, [preparing, onStatus]);
+
+  if (status.runtime.state === "error") {
+    return (
+      <div className="detail">
+        <h3>agent 运行环境准备失败</h3>
+        <p className="error">{status.runtime.detail}</p>
+        <p className="muted">可以点重试，或在终端运行 trigpoint setup-agent 查看详细输出。已经装了 Node ≥ 22.19 的话，也可以用环境变量 TRIGPOINT_NODE 指定它。</p>
+        <button className="primary" onClick={() => api.consent().then(onStatus)}>
+          重试
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="detail">
+      <h3>正在准备 agent</h3>
+      <p className="thinking">{status.runtime.detail || "准备中…"}</p>
+      <p className="muted small">只在第一次需要，之后启动 trigpoint 会直接可用。地图可以照常使用。</p>
     </div>
   );
 }
@@ -168,27 +221,38 @@ export function AskPanel({
   const [turns, setTurns] = useState<Turn[]>([]);
   const [q, setQ] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
-  useEffect(() => endRef.current?.scrollIntoView({ block: "end" }), [turns]);
+  useEffect(() => {
+    // braces matter: newer browsers return a Promise from scrollIntoView,
+    // which React would then try to call as the cleanup function.
+    endRef.current?.scrollIntoView({ block: "end" });
+  }, [turns]);
 
-  if (!status.has_key) {
-    return (
-      <div className="detail">
-        <h3>还没有配置 API key</h3>
-        <p>代码地图不需要 key 就能用。问答使用你自己的 Anthropic API key，在终端里运行：</p>
-        <pre className="sig">trigpoint set-key</pre>
-        <p className="muted">或者设置环境变量 ANTHROPIC_API_KEY，然后重启 trigpoint。</p>
-      </div>
-    );
-  }
   if (!status.consented) {
     return (
       <div className="detail">
         <h3>使用问答前请确认</h3>
         <p>{status.what_is_sent}</p>
-        <p className="muted">模型：{status.model}。这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。</p>
+        <p className="muted">{status.runtime_note}</p>
+        <p className="muted">
+          agent：pi {status.runtime.pi_version} · 模型 {status.model}。这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。
+        </p>
         <button className="primary" onClick={() => api.consent().then(onStatus)}>
           我知道了，开启问答
         </button>
+      </div>
+    );
+  }
+  if (status.runtime.state !== "ready") return <RuntimeGate status={status} onStatus={onStatus} />;
+  if (!status.has_key) {
+    return (
+      <div className="detail">
+        <h3>还差一个模型 API key</h3>
+        <p>agent 已就绪。问答使用你自己的 key，在终端里运行：</p>
+        <pre className="sig">trigpoint set-key</pre>
+        <p className="muted">
+          或者设置环境变量 ANTHROPIC_API_KEY 后重启 trigpoint。想用其他模型服务商，可以设置 TRIGPOINT_MODEL（例如 openai/gpt-5）和对应的 key。
+        </p>
+        <button onClick={() => api.status().then((s) => onStatus(s.agent))}>我已经设置好了</button>
       </div>
     );
   }
@@ -199,9 +263,9 @@ export function AskPanel({
     if (!question || running) return;
     setQ("");
     const idx = turns.length;
-    setTurns((ts) => [...ts, { question, focus, events: [], running: true }]);
+    setTurns((ts) => [...ts, { question, focus, segments: [], running: true }]);
     const push = (e: AgentEvent) =>
-      setTurns((ts) => ts.map((t, i) => (i === idx ? { ...t, events: [...t.events, e] } : t)));
+      setTurns((ts) => ts.map((t, i) => (i === idx ? { ...t, segments: applyEvent(t.segments, e) } : t)));
     try {
       await api.ask(question, focus, push);
     } catch (e) {
@@ -209,13 +273,17 @@ export function AskPanel({
     }
     setTurns((ts) => ts.map((t, i) => (i === idx ? { ...t, running: false } : t)));
   };
+  const reset = async () => {
+    await api.newConversation();
+    setTurns([]);
+  };
 
   return (
     <div className="ask">
       <div className="turns">
         {turns.length === 0 && (
           <div className="muted empty">
-            问一个关于这个仓库的问题，比如“请求是怎么从入口走到数据库的？”。agent 每次读取的代码都会列在回答上方。
+            问一个关于这个仓库的问题，比如“请求是怎么从入口走到数据库的？”。agent 读取的每一段代码都会按顺序列在回答里。
           </div>
         )}
         {turns.map((t, i) => (
@@ -224,23 +292,22 @@ export function AskPanel({
               {t.question}
               {t.focus && <div className="muted small">关注：{t.focus}</div>}
             </div>
-            <div className="tools">
-              {t.events
-                .filter((e) => e.type === "tool")
-                .map((e, j) => (
-                  <div className="tool" key={j} title={JSON.stringify((e as { input: unknown }).input)}>
-                    ↳ {toolSummary(e as Extract<AgentEvent, { type: "tool" }>)}
-                  </div>
-                ))}
-            </div>
-            {t.events.map((e, j) =>
-              e.type === "text" ? (
-                <AnswerText key={j} text={e.text} onPick={onPick} />
-              ) : e.type === "error" ? (
-                <div key={j} className="error">
-                  {e.message}
+            {t.segments.map((s, j) =>
+              s.kind === "tool" ? (
+                <div className="tool" key={j} title={JSON.stringify(s.input)}>
+                  ↳ {toolSummary(s.name, s.input)}
                 </div>
-              ) : null,
+              ) : s.kind === "text" ? (
+                <AnswerText key={j} text={s.text} onPick={onPick} />
+              ) : s.kind === "status" ? (
+                <div key={j} className="muted small">
+                  {s.text}
+                </div>
+              ) : (
+                <div key={j} className="error">
+                  {s.text}
+                </div>
+              ),
             )}
             {t.running && <div className="muted small thinking">思考中…</div>}
           </div>
@@ -248,7 +315,14 @@ export function AskPanel({
         <div ref={endRef} />
       </div>
       <div className="composer">
-        {focus && <div className="muted small">将带上当前选中：{focus}</div>}
+        <div className="composer-bar">
+          <span className="muted small">{focus ? `将带上当前选中：${focus}` : `pi · ${status.model}`}</span>
+          {turns.length > 0 && (
+            <button className="link small" disabled={running} onClick={reset}>
+              新对话
+            </button>
+          )}
+        </div>
         <textarea
           value={q}
           placeholder="问点什么（Enter 发送，Shift+Enter 换行）"

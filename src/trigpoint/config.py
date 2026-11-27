@@ -49,7 +49,8 @@ def api_key() -> str | None:
 
 
 def model() -> str:
-    return os.environ.get("TRIGPOINT_MODEL") or load_config().get("model") or "claude-opus-5-5"
+    """A pi model pattern (``provider/id``), e.g. ``openai/gpt-5`` to use another provider."""
+    return os.environ.get("TRIGPOINT_MODEL") or load_config().get("model") or "anthropic/claude-opus-5-5"
 
 
 def has_consent(root: Path) -> bool:

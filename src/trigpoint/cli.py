@@ -3,6 +3,7 @@
     trigpoint [PATH]          index + serve + open browser (the default)
     trigpoint index [PATH]    only (re)build the index and print a summary
     trigpoint set-key         store your Anthropic API key for the agent
+    trigpoint setup-agent     download/install Node.js + pi now instead of on first use
     trigpoint doctor          check the environment
 """
 from __future__ import annotations
@@ -11,7 +12,6 @@ import argparse
 import getpass
 import json
 import os
-import shutil
 import socket
 import sys
 import threading
@@ -23,7 +23,7 @@ from pathlib import Path
 from trigpoint import __version__, config
 
 DEFAULT_PORT = 7420
-SUBCOMMANDS = {"index", "set-key", "doctor", "serve"}
+SUBCOMMANDS = {"index", "set-key", "doctor", "serve", "setup-agent"}
 
 
 # --------------------------------------------------------------------------- #
@@ -133,6 +133,7 @@ def cmd_serve(args) -> int:
     port = _free_port(args.port)
     url = f"http://127.0.0.1:{port}"
     info_path = config.project_dir(root) / "server.json"
+    project.agent.base_url = url  # where the pi extension calls back for tools
     app = create_app(project)
     # Runs on Ctrl+C and SIGTERM (uvicorn re-raises the signal after shutdown,
     # so a `finally` below would not run on SIGTERM).
@@ -140,12 +141,17 @@ def cmd_serve(args) -> int:
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
                                            log_level="warning", access_log=False))
     agent = project.agent.status()
-    if not agent["has_key"]:
-        agent_txt = _c("33", "未配置 API key，地图可用；问答需要先运行 trigpoint set-key 或设置 ANTHROPIC_API_KEY")
-    elif not agent["consented"]:
-        agent_txt = f"{agent['model']}（首次提问前会在页面里告知会发送哪些代码）"
+    rt = agent["runtime"]["state"]
+    if not agent["consented"]:
+        agent_txt = f"pi · {agent['model']}（在页面“问答”里开启，首次会说明发送什么）"
+    elif rt == "preparing":
+        agent_txt = f"pi · {agent['model']}（正在后台准备 Node.js 和 pi）"
+    elif rt == "error":
+        agent_txt = _c("33", f"pi 运行环境准备失败：{agent['runtime']['detail']}（trigpoint setup-agent 重试）")
+    elif not agent["has_key"]:
+        agent_txt = _c("33", "pi 已就绪，但没有模型 API key：运行 trigpoint set-key 或设置 ANTHROPIC_API_KEY")
     else:
-        agent_txt = f"{agent['model']} 已就绪"
+        agent_txt = f"pi · {agent['model']} 已就绪"
     print(f"  地图   {_c('36', url)}")
     print(f"  Agent  {agent_txt}")
     print(_c("2", "  按 Ctrl+C 停止"))
@@ -202,17 +208,48 @@ def cmd_doctor(args) -> int:
     print(f"  {ok if built else bad} 前端{'已打包' if built else '未打包（源码安装需 npm run build）'}")
     print(f"  {ok if config.api_key() else bad} API key {'已配置' if config.api_key() else '未配置（trigpoint set-key）'}")
     print(f"    模型 {config.model()}")
-    node = shutil.which("node")
-    print(f"  {ok if node else bad} Node.js {'可用' if node else '未找到'}（后续 scip-python 精确解析需要，当前可选）")
+    from trigpoint import runtime
+    node = runtime.find_node()
+    nv = ".".join(map(str, runtime.node_version(node) or ())) if node else ""
+    print(f"  {ok if node else bad} Node.js {f'{nv} ({node})' if node else '未找到合适版本（开启问答时会自动下载便携版）'}")
+    pi_ok = runtime.pi_installed()
+    print(f"  {ok if pi_ok else bad} pi {runtime.pi_version()} {'已安装' if pi_ok else '未安装（开启问答时自动安装，或运行 trigpoint setup-agent）'}")
     print(f"  {ok} 数据目录 {config.home()}")
     return 0
+
+
+def cmd_setup_agent(args) -> int:
+    from trigpoint.runtime import Runtime
+    rt = Runtime()
+    if rt.state == "ready":
+        print(f"pi 已就绪（Node: {rt.node}）")
+        return 0
+    last = ""
+
+    def watch():
+        nonlocal last
+        while rt.state in ("idle", "preparing"):
+            if rt.detail != last:
+                last = rt.detail
+                print(f"  {last}")
+            time.sleep(0.2)
+
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    rt.prepare()
+    t.join(1)
+    if rt.state == "ready":
+        print(f"pi 已就绪（Node: {rt.node}）")
+        return 0
+    print(f"失败：{rt.detail}")
+    return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="trigpoint",
         description="把当前 Python 仓库变成可交互、可缩放的代码地图。",
-        epilog="子命令：index（只建索引）、set-key（保存 API key）、doctor（检查环境）",
+        epilog="子命令：index（只建索引）、set-key（保存 API key）、setup-agent（预装 Node.js + pi）、doctor（检查环境）",
     )
     p.add_argument("--version", action="version", version=f"trigpoint {__version__}")
     return p
@@ -234,7 +271,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        return {"serve": cmd_serve, "index": cmd_index, "set-key": cmd_set_key, "doctor": cmd_doctor}[cmd](args)
+        return {"serve": cmd_serve, "index": cmd_index, "set-key": cmd_set_key, "doctor": cmd_doctor,
+                "setup-agent": cmd_setup_agent}[cmd](args)
     except KeyboardInterrupt:
         return 130
 

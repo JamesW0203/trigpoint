@@ -190,3 +190,7 @@ aside {
 }
 .composer .primary { align-self: flex-end; }
 .react-flow__edge { pointer-events: none; }
+.composer-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.composer-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool { margin: 2px 0; }
+.detail > button:not(.primary) { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; }

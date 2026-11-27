@@ -19,6 +19,11 @@ export function App() {
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [error, setError] = useState<string | null>(null);
 
+  const setAgentStatus = useCallback(
+    (a: Status["agent"]) => setStatus((st) => (st ? { ...st, agent: a } : st)),
+    [],
+  );
+
   const load = useCallback(() => {
     api.status().then(setStatus, (e) => setError(String(e)));
     api.overview().then(setOverview, (e) => setError(String(e)));
@@ -192,7 +197,7 @@ export function App() {
               <AskPanel
                 status={status.agent}
                 focus={selected}
-                onStatus={(a) => setStatus({ ...status, agent: a })}
+                onStatus={setAgentStatus}
                 onPick={pick}
               />
             )}
