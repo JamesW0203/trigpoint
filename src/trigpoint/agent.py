@@ -24,7 +24,7 @@ from importlib import resources
 from pathlib import Path
 
 from trigpoint import config, graph
-from trigpoint.indexer.python_ast import iter_python_files
+from trigpoint.indexer.discover import iter_source_files
 from trigpoint.indexer.store import IndexStore
 from trigpoint.runtime import Runtime
 
@@ -43,14 +43,14 @@ RUNTIME_NOTE = (
     "（校验 SHA256），并按锁定版本安装 pi，全部放在 ~/.trigpoint/runtime，约 200 MB，只需一次。"
 )
 
-SYSTEM = """You are Trigpoint's code-reading agent. You help a developer understand one Python \
-repository through a code map. You can only read; you cannot run commands or change files.
+SYSTEM = """You are Trigpoint's code-reading agent. You help a developer understand one \
+repository (Python, JavaScript and/or TypeScript) through a code map. You can only read; you cannot run commands or change files.
 - Use the tp_* tools before answering, and ground every claim in what they return.
 - Edges have tiers. "resolved" edges are proven by static analysis; "ambiguous" edges are \
 name-matched candidates and may be wrong. Say which tier a relationship comes from. If you \
 conclude something the static edges do not show, label it clearly as your inference.
-- Refer to code by its qualified name in backticks (e.g. `pkg.module.Class.method`) so the UI \
-can link it.
+- Refer to code by its symbol id in backticks so the UI can link it: Python ids are dotted \
+(`pkg.module.Class.method`); JS/TS ids are the file path plus `#` (`src/api/client.ts#Client.get`).
 - Be concise. Answer in the language the user writes in.
 
 Repository overview:
@@ -114,7 +114,7 @@ class Tools:
         except re.error:
             rx = re.compile(re.escape(pattern))
         hits = []
-        for p in iter_python_files(self.root):
+        for p, _ in iter_source_files(self.root):
             try:
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:

@@ -15,8 +15,12 @@ import {
 import type { ModuleNode, ModuleView, Overview, Tier } from "./api";
 import { layoutGraph } from "./layout";
 
+const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
+// Python ids are dotted (pkg.tests.test_x); JS/TS ids are paths (src/__tests__/a.test.ts)
 const isTestModule = (id: string) =>
-  id.split(".").some((p) => p === "tests" || p === "test" || p.startsWith("test_") || p.endsWith("_test") || p === "conftest");
+  id.split(/[./#]/).some((p) => TEST_PARTS.has(p) || p.startsWith("test_") || p.endsWith("_test"));
+
+export const LANG_SHORT: Record<string, string> = { python: "py", typescript: "ts", javascript: "js" };
 
 /* ------------------------------------------------------------------------- */
 /* node renderers                                                             */
@@ -39,6 +43,7 @@ function ModuleCard({ data, selected }: NodeProps<Node<ModuleData>>) {
       <Handle type="target" position={Position.Left} />
       <div className="mod-name">{data.label}</div>
       <div className="mod-meta">
+        <span className={`lang lang-${LANG_SHORT[data.lang] ?? data.lang}`}>{LANG_SHORT[data.lang] ?? data.lang}</span>
         {data.classes > 0 && <span>{data.classes} 类</span>}
         <span>{data.functions} 函数</span>
         <span>{data.loc} 行</span>
@@ -59,7 +64,7 @@ function GroupBox({ data }: NodeProps<Node<{ label: string; full: string }>>) {
 
 type SymData = { label: string; kind: string; signature?: string; dim?: boolean; direction?: string };
 
-const KIND_BADGE: Record<string, string> = { class: "C", function: "f", method: "m", external: "↗" };
+const KIND_BADGE: Record<string, string> = { class: "C", object: "O", function: "f", method: "m", external: "↗" };
 
 function SymbolCard({ data, selected }: NodeProps<Node<SymData>>) {
   return (
@@ -259,7 +264,8 @@ async function layoutModule(mvIn: ModuleView, showAmbiguous: boolean, hideTests:
   );
   const linked = new Set(edgesKept.flatMap((e) => [e.source, e.target]));
   const mv = { ...mvIn, edges: edgesKept, external: mvIn.external.filter((x) => linked.has(x.id)) };
-  const classes = mv.nodes.filter((n) => n.kind === "class");
+  // classes and object literals with methods (`export const api = { get() {} }`) are containers
+  const classes = mv.nodes.filter((n) => n.kind === "class" || n.kind === "object");
   const classIds = new Set(classes.map((c) => c.id));
   // a class becomes a group when it has methods; otherwise a plain node
   const classWithMembers = new Set(mv.nodes.filter((n) => n.parent && classIds.has(n.parent)).map((n) => n.parent!));
@@ -293,7 +299,7 @@ async function layoutModule(mvIn: ModuleView, showAmbiguous: boolean, hideTests:
       position: { x: b.x, y: b.y },
       style: { width: b.width, height: b.height },
       parentId: parentOf.get(gid) ?? undefined,
-      data: { label: `class ${s.label}`, full: s.signature },
+      data: { label: `${s.kind === "object" ? "object" : "class"} ${s.label}`, full: s.signature },
       className: "classgroup",
       zIndex: -1,
     });

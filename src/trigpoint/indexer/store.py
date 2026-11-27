@@ -7,16 +7,17 @@ import threading
 import time
 from pathlib import Path
 
-from trigpoint.indexer.python_ast import IndexResult
+from trigpoint.indexer.model import IndexResult
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER);
 CREATE TABLE IF NOT EXISTS symbols (
   id TEXT PRIMARY KEY, kind TEXT, name TEXT, module TEXT, parent TEXT,
-  file TEXT, line INTEGER, end_line INTEGER, loc INTEGER, doc TEXT, signature TEXT
+  file TEXT, line INTEGER, end_line INTEGER, loc INTEGER, doc TEXT, signature TEXT,
+  lang TEXT DEFAULT 'python'
 );
 CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name);
 CREATE INDEX IF NOT EXISTS symbols_module ON symbols(module);
@@ -28,7 +29,7 @@ CREATE INDEX IF NOT EXISTS edges_src ON edges(src);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst);
 CREATE TABLE IF NOT EXISTS module_stats (
   module TEXT PRIMARY KEY, resolved INTEGER, ambiguous INTEGER,
-  unresolved INTEGER, external INTEGER, parse_error TEXT
+  unresolved INTEGER, external INTEGER, parse_error TEXT, lang TEXT DEFAULT 'python'
 );
 """
 
@@ -68,17 +69,17 @@ class IndexStore:
             c.executemany("INSERT INTO files VALUES (?,?,?)",
                           [(p, s, m) for p, (s, m) in result.files.items()])
             c.executemany(
-                "INSERT INTO symbols VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO symbols VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 [(s.id, s.kind, s.name, s.module, s.parent, s.file, s.line, s.end_line,
-                  s.loc, s.doc, s.signature) for s in result.symbols.values()],
+                  s.loc, s.doc, s.signature, s.lang) for s in result.symbols.values()],
             )
             c.executemany(
                 "INSERT INTO edges (src,dst,kind,tier,source,count,line) VALUES (?,?,?,?, 'static', ?,?)",
                 [(e.src, e.dst, e.kind, e.tier, e.count, e.line) for e in result.edges],
             )
             c.executemany(
-                "INSERT INTO module_stats VALUES (?,?,?,?,?,?)",
-                [(m, s.resolved, s.ambiguous, s.unresolved, s.external, s.parse_error)
+                "INSERT INTO module_stats VALUES (?,?,?,?,?,?,?)",
+                [(m, s.resolved, s.ambiguous, s.unresolved, s.external, s.parse_error, s.lang)
                  for m, s in result.stats.items()],
             )
             c.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
@@ -103,6 +104,18 @@ class IndexStore:
         tiers = {k: v or 0 for k, v in tiers.items()}
         internal = tiers["resolved"] + tiers["ambiguous"] + tiers["unresolved"]
         errors = self.query("SELECT module, parse_error FROM module_stats WHERE parse_error != ''")
+        languages = []
+        for r in self.query(
+            "SELECT lang, COUNT(*) modules, SUM(resolved) resolved, SUM(ambiguous) ambiguous, "
+            "SUM(unresolved) unresolved, SUM(external) external FROM module_stats GROUP BY lang "
+            "ORDER BY COUNT(*) DESC"
+        ):
+            inside = (r["resolved"] or 0) + (r["ambiguous"] or 0) + (r["unresolved"] or 0)
+            languages.append({
+                "lang": r["lang"], "modules": r["modules"],
+                "call_sites": {k: r[k] or 0 for k in ("resolved", "ambiguous", "unresolved", "external")},
+                "coverage": round((r["resolved"] or 0) / inside, 3) if inside else None,
+            })
         return {
             "root": self.get_meta("root"),
             "indexed_at": float(self.get_meta("indexed_at") or 0),
@@ -110,6 +123,7 @@ class IndexStore:
             "call_sites": tiers,
             "coverage": round(tiers["resolved"] / internal, 3) if internal else None,
             "parse_errors": errors,
+            "languages": languages,
         }
 
     def to_json(self) -> str:  # handy for debugging: `trigpoint index --json`

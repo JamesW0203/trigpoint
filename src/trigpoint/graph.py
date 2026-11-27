@@ -2,18 +2,33 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from trigpoint.indexer.store import IndexStore
 
 TIER_RANK = {"resolved": 0, "ambiguous": 1, "inferred": 2}
 
 
-def _package_of(module: str, is_package: bool) -> str | None:
-    if is_package:
-        return module
-    head, _, _ = module.rpartition(".")
-    return head or None
+def _dir_of(file: str) -> str | None:
+    head = PurePosixPath(file).parent.as_posix()
+    return None if head in (".", "") else head
+
+
+def _compact_groups(groups: dict[str, dict], nodes: list[dict]) -> None:
+    """Fold directories that hold nothing but one subdirectory (``src`` → ``src/app``)."""
+    while True:
+        has_modules = {n["group"] for n in nodes if n["group"]}
+        children: dict[str | None, list[str]] = defaultdict(list)
+        for gid, g in groups.items():
+            children[g["parent"]].append(gid)
+        victim = next((gid for gid in groups
+                       if gid not in has_modules and len(children.get(gid, [])) == 1), None)
+        if victim is None:
+            return
+        child = groups[children[victim][0]]
+        child["label"] = f"{groups[victim]['label']}/{child['label']}"
+        child["parent"] = groups[victim]["parent"]
+        del groups[victim]
 
 
 def _coverage(stats: dict) -> float | None:
@@ -22,7 +37,7 @@ def _coverage(stats: dict) -> float | None:
 
 
 def overview(store: IndexStore) -> dict:
-    """Modules as nodes, packages (directories) as nested groups.
+    """Modules (files) as nodes, directories as nested groups — for every language.
 
     Clustering is directory-based for now; Leiden clustering will replace the
     groups without changing this payload's shape.
@@ -37,13 +52,13 @@ def overview(store: IndexStore) -> dict:
     nodes = []
     for m in modules:
         is_pkg = m["file"].endswith("__init__.py")
-        pkg = _package_of(m["id"], is_pkg)
-        # make sure every ancestor package exists as a group
+        pkg = _dir_of(m["file"])
+        # make sure every ancestor directory exists as a group
         p = pkg
-        while p and p not in groups:
-            parent = p.rpartition(".")[0] or None
-            groups[p] = {"id": f"pkg:{p}", "label": p.rpartition(".")[2], "full": p,
-                         "parent": f"pkg:{parent}" if parent else None}
+        while p and f"pkg:{p}" not in groups:
+            parent = _dir_of(p)
+            groups[f"pkg:{p}"] = {"id": f"pkg:{p}", "label": PurePosixPath(p).name, "full": p,
+                                  "parent": f"pkg:{parent}" if parent else None}
             p = parent
         st = stats.get(m["id"], {"resolved": 0, "ambiguous": 0, "unresolved": 0, "external": 0, "parse_error": ""})
         nodes.append({
@@ -58,11 +73,9 @@ def overview(store: IndexStore) -> dict:
             "call_sites": {k: st[k] for k in ("resolved", "ambiguous", "unresolved", "external")},
             "coverage": _coverage(st),
             "parse_error": st["parse_error"],
+            "lang": m.get("lang") or "python",
         })
-    # drop parents that don't exist (e.g. namespace roots) to keep the tree valid
-    for g in groups.values():
-        if g["parent"] and g["parent"][4:] not in groups:
-            g["parent"] = None
+    _compact_groups(groups, nodes)
 
     mod_of = {r["id"]: r["module"] for r in store.query("SELECT id, module FROM symbols")}
     agg: dict[tuple[str, str], dict] = {}
@@ -93,6 +106,14 @@ def overview(store: IndexStore) -> dict:
     return {"groups": list(groups.values()), "nodes": nodes, "edges": edges, "summary": store.summary()}
 
 
+def _external_label(sym: dict) -> str:
+    if sym["kind"] == "module":
+        return sym["id"]
+    if (sym.get("lang") or "python") == "python":
+        return f"{sym['module']}.{sym['name']}"
+    return f"{PurePosixPath(sym['module']).name}#{sym['name']}"
+
+
 def module_view(store: IndexStore, module: str) -> dict | None:
     mod = store.symbol(module)
     if not mod or mod["kind"] != "module":
@@ -118,8 +139,7 @@ def module_view(store: IndexStore, module: str) -> dict | None:
             if sid not in ids and sid not in external:
                 other = store.symbol(sid)
                 if other:
-                    external[sid] = {"id": sid, "label": f"{other['module']}.{other['name']}"
-                                     if other["kind"] != "module" else other["id"],
+                    external[sid] = {"id": sid, "label": _external_label(other),
                                      "kind": "external", "module": other["module"],
                                      "direction": "in" if end == "src" else "out"}
         edges.append({"id": f"{r['src']}->{r['dst']}:{r['kind']}:{r['tier']}", "source": r["src"],

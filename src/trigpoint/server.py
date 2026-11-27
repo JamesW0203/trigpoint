@@ -8,14 +8,18 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from trigpoint import __version__, config, graph
 from trigpoint.agent import Agent, AgentUnavailable
-from trigpoint.indexer import IndexStore, index_repository
-from trigpoint.indexer.python_ast import file_signature
+from trigpoint.indexer import IndexStore, file_signature, index_repository
 
 WEB_DIST = Path(str(resources.files("trigpoint"))) / "web" / "dist"
 
@@ -73,14 +77,14 @@ def create_app(project: Project) -> FastAPI:
     def overview():
         return graph.overview(project.store)
 
-    @app.get("/api/module/{module}")
+    @app.get("/api/module/{module:path}")
     def module(module: str):
         view = graph.module_view(project.store, module)
         if view is None:
             raise HTTPException(404, f"unknown module {module}")
         return view
 
-    @app.get("/api/symbol/{sid}")
+    @app.get("/api/symbol/{sid:path}")
     def symbol(sid: str):
         d = graph.symbol_detail(project.store, project.root, sid)
         if d is None:

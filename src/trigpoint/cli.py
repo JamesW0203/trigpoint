@@ -51,7 +51,19 @@ def _summary_line(summary: dict) -> str:
     n_sym = sum(v for k, v in c.items() if k != "module")
     cov = summary["coverage"]
     cov_txt = f"{cov * 100:.0f}%" if cov is not None else "—"
-    return f"{c.get('module', 0)} 个模块 · {n_sym} 个符号 · 调用边解析率 {cov_txt}"
+    from trigpoint.indexer.discover import LANG_LABEL
+
+    langs = summary.get("languages") or []
+    lang_txt = ""
+    if len(langs) > 1:
+        parts = []
+        for lg in langs:
+            c_ = lg["coverage"]
+            parts.append(f"{LANG_LABEL.get(lg['lang'], lg['lang'])} {lg['modules']} 个文件"
+                         f"（{c_ * 100:.0f}%）" if c_ is not None else
+                         f"{LANG_LABEL.get(lg['lang'], lg['lang'])} {lg['modules']} 个文件")
+        lang_txt = " · " + "，".join(parts)
+    return f"{c.get('module', 0)} 个模块 · {n_sym} 个符号 · 调用边解析率 {cov_txt}{lang_txt}"
 
 
 # --------------------------------------------------------------------------- #
@@ -101,9 +113,9 @@ def _resolve_root(path: str | None) -> Path:
     return root
 
 
-def _has_python(root: Path) -> bool:
-    from trigpoint.indexer.python_ast import iter_python_files
-    return next(iter_python_files(root), None) is not None
+def _has_source(root: Path) -> bool:
+    from trigpoint.indexer.discover import iter_source_files
+    return next(iter_source_files(root), None) is not None
 
 
 def cmd_serve(args) -> int:
@@ -114,8 +126,8 @@ def cmd_serve(args) -> int:
         if not args.no_open:
             webbrowser.open(url)
         return 0
-    if not _has_python(root):
-        print(f"trigpoint: {root} 下没有找到 .py 文件。MVP 目前只支持 Python 仓库。")
+    if not _has_source(root):
+        print(f"trigpoint: {root} 下没有找到支持的源文件。目前支持 Python、JavaScript、TypeScript。")
         return 1
 
     # Imported here so `trigpoint --help` stays instant.

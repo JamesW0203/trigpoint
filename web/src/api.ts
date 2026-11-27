@@ -14,6 +14,7 @@ export interface Summary {
   call_sites: CallSites;
   coverage: number | null;
   parse_errors: { module: string; parse_error: string }[];
+  languages: { lang: string; modules: number; coverage: number | null; call_sites: CallSites }[];
 }
 
 export interface AgentRuntime {
@@ -60,6 +61,7 @@ export interface ModuleNode {
   call_sites: CallSites;
   coverage: number | null;
   parse_error: string;
+  lang: string;
 }
 
 export interface OverviewEdge {

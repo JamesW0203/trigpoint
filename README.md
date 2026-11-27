@@ -1,6 +1,6 @@
 # Trigpoint
 
-把一个 Python 仓库变成可交互、可缩放的代码地图。原则是**规则搭骨架，AI 做解释**：地图上的边来自静态分析，AI 只负责解释（以及将来明确标出的推断边）。
+把一个代码仓库变成可交互、可缩放的代码地图。目前支持 **Python、JavaScript、TypeScript**（含 JSX/TSX，同一个仓库里可以混着用），C/C++ 等语言在路线里。原则是**规则搭骨架，AI 做解释**：地图上的边来自静态分析，AI 只负责解释（以及将来明确标出的推断边）。
 
 ## 一键启动
 
@@ -12,7 +12,7 @@ trigpoint
 
 `trigpoint` 会依次：
 
-1. 用 `ast` 解析仓库里的 `.py` 文件，把索引存进 `~/.trigpoint/projects/<仓库>/index.db`（不往你的仓库写任何文件；文件没变就直接用缓存）；
+1. 解析仓库里的源文件（Python 用标准库 `ast`，JS/TS 用 tree-sitter），把索引存进 `~/.trigpoint/projects/<仓库>/index.db`（不往你的仓库写任何文件；文件没变就直接用缓存）；
 2. 在 `127.0.0.1` 上启动本地服务（默认端口 7420，被占用就顺延），同时挂上 agent；
 3. 打开浏览器进入地图。
 
@@ -30,13 +30,27 @@ trigpoint doctor                  # 检查环境
 
 ## 地图怎么读
 
-- **总览**：每个方块是一个模块，外框是包（目录）。方块底部的细条是该模块的调用边解析率。
+- **总览**：每个方块是一个模块（一个源文件），外框是目录；只套着一个子目录的目录会合并显示成 `src/app` 这样的路径。方块上的 `py`/`ts`/`js` 标出语言，底部的细条是该模块的调用边解析率。
 - **放大**：双击模块（或点“放大进入这个模块”）进入模块内部，看到类、函数、方法和它们之间的调用，左右两侧是模块外的调用方和被调用方。
 - **边分三级**：
-  - 实线 **已解析**：作用域、import、`self`/`super()` 规则能唯一确定的调用；
+  - 实线 **已解析**：作用域、import、`self`/`super()`（JS/TS 里是 `this`/`super`）规则能唯一确定的调用；
   - 虚线 **多候选**：只能按名字匹配到仓库里 1–5 个同名函数，全部保留并标出，可能不准（默认隐藏，可在图例里打开）；
   - 点线 **AI 推断**：预留给 AI 推断的边，永远单独标出，不会和静态边混在一起。
-- **解析率** = 已解析调用点 /（已解析 + 多候选 + 未解析）。调用内置函数或第三方库的调用点不计入。
+- **解析率** = 已解析调用点 /（已解析 + 多候选 + 未解析）。调用内置函数或第三方库的调用点不计入。页面右上角按语言分别给出文件数和解析率（鼠标悬停看明细）。
+
+## 多语言是怎么做的
+
+每种语言一个“前端”，都产出同一套与语言无关的索引（符号、调用点、边、每个文件的统计），数据库、地图和问答只认这一套。符号 id：Python 是点分名（`shop.models.Order.total`），JS/TS 是文件路径加 `#`（`src/api/client.ts#Client.get`）。
+
+JS/TS 前端用 tree-sitter 找出定义、import/export 和所有调用点（包括 JSX 里的 `<Button />`），再按 Node/TypeScript 的规则解析：
+
+- 相对路径补扩展名和 `index`（`./x` → `x.ts`、`x/index.tsx`；TS ESM 写的 `./x.js` → `x.ts`）；
+- `tsconfig.json`/`jsconfig.json` 的 `baseUrl` 和 `paths` 别名（如 `@/components/Button`），支持相对路径的 `extends`；
+- 仓库里的 workspace 包按 `package.json` 的 `name` 解析，`main` 指向 `dist/` 时回到 `src/`；
+- ES 模块的具名、默认、命名空间导入和 `export * from` 桶文件，以及 CommonJS 的 `require`、`module.exports`、`exports.x`；
+- `this.x()`、`super.x()`、`new Client().get()`、`const c = new Client(); c.get()`、带类型注解的参数 `(c: Client) => c.get()`。
+
+其余 `obj.method()` 只能按名字匹配，归为多候选；链在第三方库调用后面的（`fetch(u).then()`）算外部。tree-sitter 能容错解析，只有大面积语法错误的文件才会标红。`.d.ts`、`*.min.js` 和 `node_modules`、`dist`、`.next` 等目录不解析。
 
 ## 问答（agent）
 
@@ -79,7 +93,10 @@ uv build
 ```
 src/trigpoint/
   cli.py              trigpoint 命令：索引 → 服务 → 打开浏览器；单实例检测
-  indexer/python_ast.py   ast 解析，调用点分级（已解析/多候选/未解析/外部）
+  indexer/model.py        与语言无关的索引数据模型（符号、边、每个文件的统计）
+  indexer/discover.py     按扩展名找各语言的源文件
+  indexer/python_ast.py   Python：ast 解析，调用点分级（已解析/多候选/未解析/外部）
+  indexer/js_ts.py        JS/TS：tree-sitter 解析 + import/tsconfig/workspace 规则解析
   indexer/store.py        SQLite 索引
   graph.py            总览 / 模块 / 符号视图的数据
   server.py           FastAPI：JSON API、agent 流式接口、前端静态文件
@@ -88,14 +105,15 @@ src/trigpoint/
   pi_ext/             pi 扩展：把只读工具注册给 pi，回调本地服务
   pi_runtime/         锁定的 pi 版本（package.json + package-lock.json）
 web/                  前端源码
-tests/                pytest，tests/fixtures/sample 是一个小样例仓库
+tests/                pytest；tests/fixtures/sample 是 Python 样例仓库，tests/fixtures/webapp 是 JS/TS 样例仓库
 ```
 
 ## 路线
 
 当前是骨架：端到端能跑通，分析能力先薄后厚。下一步：
 
-- 接入 scip-python（需要 Node）提升解析率，`ast` 结果作为兜底；
+- SCIP 精确层：scip-python、scip-typescript（和问答共用自动安装的 Node）在后台把多候选边升级成已解析，tree-sitter/ast 的结果作为兜底和解析率的分母；
+- C/C++：tree-sitter 骨架加 `#include` 图，有 `compile_commands.json` 时跑 scip-clang；之后是 Go、Java、Rust 等；
 - Leiden 聚类替换目录分组，并保证缩放层级和提交之间布局稳定；
 - 框架适配器（Flask / FastAPI / Django / Celery / ORM）；
 - AI 聚类命名、模块摘要、推断边（单独标出）；

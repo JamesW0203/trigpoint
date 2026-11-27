@@ -145,6 +145,11 @@ aside {
   font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent);
 }
 .kind-class .badge { background: #f3e8d4; color: #9a6400; }
+.kind-object .badge { background: #e4eef7; color: #2d5f8a; }
+.lang { font-family: ui-monospace, monospace; font-size: 10px; padding: 0 4px; border-radius: 3px; background: var(--chip, #eee); }
+.lang-py { background: #e8eef8; color: #36598f; }
+.lang-ts { background: #e3effa; color: #1f5f99; }
+.lang-js { background: #fbf3d6; color: #7a6000; }
 .kind-external { border-style: dashed; color: var(--muted); }
 .kind-external .badge { background: transparent; color: var(--muted); }
 
@@ -194,3 +199,10 @@ aside {
 .composer-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tool { margin: 2px 0; }
 .detail > button:not(.primary) { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; }
+
+@media (prefers-color-scheme: dark) {
+  .kind-object .badge { background: #1f3247; color: #8fbbe6; }
+  .lang-py { background: #22304a; color: #9db8e8; }
+  .lang-ts { background: #1d3550; color: #8cc0ef; }
+  .lang-js { background: #3a3318; color: #e5cc6a; }
+}

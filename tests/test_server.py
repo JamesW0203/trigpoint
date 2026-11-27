@@ -20,7 +20,7 @@ def test_status_and_overview(sample_root):
     ov = c.get("/api/overview").json()
     ids = {n["id"] for n in ov["nodes"]}
     assert "shop.payments.gateway" in ids
-    assert any(g["id"] == "pkg:shop.payments" and g["parent"] == "pkg:shop" for g in ov["groups"])
+    assert any(g["id"] == "pkg:shop/payments" and g["parent"] == "pkg:shop" for g in ov["groups"])
     edge = next(e for e in ov["edges"] if e["source"] == "shop.api" and e["target"] == "shop.payments.gateway")
     assert edge["tier"] == "resolved"
 
