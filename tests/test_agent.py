@@ -52,3 +52,14 @@ def test_argv_locks_pi_down(project):
     assert "--no-extensions" in argv and "--no-context-files" in argv and "--no-approve" in argv
     tools = argv[argv.index("--tools") + 1].split(",")
     assert tools and all(t.startswith("tp_") for t in tools)
+
+
+def test_new_key_restarts_pi(project, monkeypatch):
+    config.grant_consent(project.root)
+    list(project.agent.ask("hi"))
+    pid = project.agent._pi.proc.pid
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    project.agent.set_key("sk-ant-a-different-key-0000")
+    list(project.agent.ask("again"))
+    assert project.agent._pi.proc.pid != pid  # restarted with the new key in its env
+    assert project.agent._pi_key == "sk-ant-a-different-key-0000"

@@ -2,7 +2,7 @@
 
     trigpoint [PATH]          index + serve + open browser (the default)
     trigpoint index [PATH]    only (re)build the index and print a summary
-    trigpoint set-key         store your Anthropic API key for the agent
+    trigpoint set-key         save your Anthropic API key once (--clear forgets it)
     trigpoint setup-agent     download/install Node.js + pi now instead of on first use
     trigpoint doctor          check the environment
 """
@@ -149,9 +149,10 @@ def cmd_serve(args) -> int:
     elif rt == "error":
         agent_txt = _c("33", f"pi 运行环境准备失败：{agent['runtime']['detail']}（trigpoint setup-agent 重试）")
     elif not agent["has_key"]:
-        agent_txt = _c("33", "pi 已就绪，但没有模型 API key：运行 trigpoint set-key 或设置 ANTHROPIC_API_KEY")
+        agent_txt = _c("33", "pi 已就绪，还没有模型 API key：在页面“问答”里填一次即可，之后自动保存")
     else:
-        agent_txt = f"pi · {agent['model']} 已就绪"
+        src = "环境变量" if agent["key_source"] == "env" else "已保存的 key"
+        agent_txt = f"pi · {agent['model']} 已就绪（{src} {agent['key_hint']}）"
     print(f"  地图   {_c('36', url)}")
     print(f"  Agent  {agent_txt}")
     print(_c("2", "  按 Ctrl+C 停止"))
@@ -187,14 +188,23 @@ def cmd_index(args) -> int:
 
 
 def cmd_set_key(args) -> int:
-    key = getpass.getpass("Anthropic API key（输入不回显）: ").strip()
-    if not key:
+    if args.clear:
+        config.save_api_key(None)
+        print("已删除保存的 key。")
+        return 0
+    raw = getpass.getpass("Anthropic API key（输入不回显）: ")
+    if not raw.strip():
         print("未输入，已取消。")
         return 1
-    cfg = config.load_config()
-    cfg["anthropic_api_key"] = key
-    config.save_config(cfg)
-    print(f"已保存到 {config.home() / 'config.json'}（仅本用户可读）。环境变量 ANTHROPIC_API_KEY 优先。")
+    try:
+        key = config.check_api_key(raw)
+    except ValueError as e:
+        print(f"没有保存：{e}")
+        return 1
+    config.save_api_key(key)
+    print(f"已保存到 {config.home() / 'config.json'}（仅本用户可读），以后启动都会自动使用，不用再输入。")
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        print("注意：当前终端设置了 ANTHROPIC_API_KEY，它会优先于保存的 key。")
     return 0
 
 
@@ -206,7 +216,9 @@ def cmd_doctor(args) -> int:
     from trigpoint.server import WEB_DIST
     built = (WEB_DIST / "index.html").exists()
     print(f"  {ok if built else bad} 前端{'已打包' if built else '未打包（源码安装需 npm run build）'}")
-    print(f"  {ok if config.api_key() else bad} API key {'已配置' if config.api_key() else '未配置（trigpoint set-key）'}")
+    src = {"env": "来自环境变量 ANTHROPIC_API_KEY", "saved": f"已保存在 {config.home() / 'config.json'}"}
+    ks = config.key_source()
+    print(f"  {ok if ks else bad} API key {f'{config.key_hint()}，{src[ks]}' if ks else '未配置（在页面里填写，或 trigpoint set-key）'}")
     print(f"    模型 {config.model()}")
     from trigpoint import runtime
     node = runtime.find_node()
@@ -266,6 +278,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"端口（默认 {DEFAULT_PORT}，被占用就顺延）")
         parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
         parser.add_argument("--reindex", action="store_true", help="忽略缓存，重建索引")
+    if cmd == "set-key":
+        parser.add_argument("--clear", action="store_true", help="删除已保存的 key")
     if cmd == "index":
         parser.add_argument("--json", action="store_true", help="输出 JSON 摘要")
     args = parser.parse_args(argv)
