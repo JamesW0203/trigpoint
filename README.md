@@ -23,6 +23,7 @@ trigpoint [PATH] [--port N] [--no-open] [--reindex]
 trigpoint index [PATH] [--json]   # 只建索引
 trigpoint set-key                 # 保存你自己的 Anthropic API key（问答用，也可以直接在页面里填；--clear 删除）
 trigpoint setup-agent             # 提前装好 Node.js + pi（不装也行，开启问答时会自动装）
+trigpoint precise [PATH]          # 开启 SCIP 精确解析并立即跑一次（之后每次启动自动在后台跑）
 trigpoint doctor                  # 检查环境
 ```
 
@@ -51,6 +52,23 @@ JS/TS 前端用 tree-sitter 找出定义、import/export 和所有调用点（�
 - `this.x()`、`super.x()`、`new Client().get()`、`const c = new Client(); c.get()`、带类型注解的参数 `(c: Client) => c.get()`。
 
 其余 `obj.method()` 只能按名字匹配，归为多候选；链在第三方库调用后面的（`fetch(u).then()`）算外部。tree-sitter 能容错解析，只有大面积语法错误的文件才会标红。`.d.ts`、`*.min.js` 和 `node_modules`、`dist`、`.next` 等目录不解析。
+
+## 精确解析（SCIP）
+
+规则解析几秒内给出地图；开启精确解析后，Trigpoint 会在后台用 [SCIP](https://github.com/scip-code/scip) 索引器再分析一遍，把只能按名字猜的边升级：
+
+- **scip-typescript**（基于 TypeScript 编译器）分析 TS/JS。沿用你的每个 `tsconfig.json`（保留 `paths` 别名），不属于任何 tsconfig 的 JS 文件再单独补一遍；
+- **scip-python**（基于 pyright）分析 Python。
+
+开启方式：页面右上角点“开启精确解析”，或运行 `trigpoint precise`。两个索引器按包内 lockfile 锁定版本，首次安装到 `~/.trigpoint/runtime`（约 80 MB），和问答共用 Node（需要 Node ≥ 22.23.4，没有就下载便携版）。中间结果放在 `~/.trigpoint/projects/<仓库>/`，**不会往你的仓库写文件**，代码也不会离开本机。完成后页面自动刷新，右上角显示“已精确解析”，悬停可看升级了多少调用点。
+
+对应规则：tree-sitter / ast 先记下每一个调用点（解析率的分母），SCIP 的每个引用按“文件 + 行 + 被调用的名字”对上调用点：
+
+- 指向仓库里我们索引的符号 → **已解析**；
+- 指向依赖或标准库（仓库里没有定义）→ **外部**，不再计入解析率；
+- 指向局部变量、接口成员等我们不画的符号，或者对不上 → 保持规则结果。规则已经确定的边不会被推翻。
+
+实测（规则 → 精确）：excalidraw 的 TypeScript 76% → 94%（约 25 秒），Trigpoint 自己的 Python 84% → 98%。文件改动后会重建索引并重新精确解析。
 
 ## 问答（agent）
 
@@ -97,7 +115,9 @@ src/trigpoint/
   indexer/discover.py     按扩展名找各语言的源文件
   indexer/python_ast.py   Python：ast 解析，调用点分级（已解析/多候选/未解析/外部）
   indexer/js_ts.py        JS/TS：tree-sitter 解析 + import/tsconfig/workspace 规则解析
-  indexer/store.py        SQLite 索引
+  indexer/store.py        SQLite 索引（含每个调用点，供精确解析改写）
+  precise/            SCIP 精确解析：安装、运行 scip-typescript / scip-python、对齐调用点
+  precise/scip_reader.py  不依赖 protobuf 的 SCIP 文件读取器
   graph.py            总览 / 模块 / 符号视图的数据
   server.py           FastAPI：JSON API、agent 流式接口、前端静态文件
   agent.py            pi RPC 子进程管理 + 只读工具实现
@@ -112,7 +132,7 @@ tests/                pytest；tests/fixtures/sample 是 Python 样例仓库，t
 
 当前是骨架：端到端能跑通，分析能力先薄后厚。下一步：
 
-- SCIP 精确层：scip-python、scip-typescript（和问答共用自动安装的 Node）在后台把多候选边升级成已解析，tree-sitter/ast 的结果作为兜底和解析率的分母；
+- 精确解析的增量更新（只重跑改动的项目），以及用 SCIP 的实现关系把接口方法调用展开成多候选；
 - C/C++：tree-sitter 骨架加 `#include` 图，有 `compile_commands.json` 时跑 scip-clang；之后是 Go、Java、Rust 等；
 - Leiden 聚类替换目录分组，并保证缩放层级和提交之间布局稳定；
 - 框架适配器（Flask / FastAPI / Django / Celery / ORM）；

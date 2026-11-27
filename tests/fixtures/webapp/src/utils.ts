@@ -11,3 +11,7 @@ export class Store {
     return localStorage.getItem(key);
   }
 }
+
+export function getStore(): Store {
+  return new Store();
+}

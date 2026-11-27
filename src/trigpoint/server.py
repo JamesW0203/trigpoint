@@ -18,8 +18,10 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from trigpoint import __version__, config, graph
+from trigpoint import precise
 from trigpoint.agent import Agent, AgentUnavailable
 from trigpoint.indexer import IndexStore, file_signature, index_repository
+from trigpoint.precise import Precise
 
 WEB_DIST = Path(str(resources.files("trigpoint"))) / "web" / "dist"
 
@@ -46,17 +48,24 @@ class Project:
         self.root = root.resolve()
         self.store = IndexStore(config.project_dir(self.root) / "index.db")
         self.agent = Agent(self.store, self.root)
+        self.precise = Precise(self.root, self.store, config.project_dir(self.root))
         if config.has_consent(self.root):
             self.agent.runtime.prepare_async()  # no-op once Node + pi are installed
         self._reindex_lock = threading.Lock()
 
     def ensure_index(self, force: bool = False, progress=None) -> bool:
-        """Re-index when any .py file changed. Returns True if it re-indexed."""
+        """Re-index when any source file changed. Returns True if it re-indexed."""
         with self._reindex_lock:
             if not force and self.store.is_fresh(file_signature(self.root)):
                 return False
             self.store.replace(index_repository(self.root, progress=progress))
+            self.precise.state = "idle"
             return True
+
+    def start_precise(self) -> None:
+        """Run the SCIP pass in the background if the user turned it on."""
+        if precise.enabled():
+            self.precise.start()
 
 
 def _require_local_header(request: Request) -> None:
@@ -75,7 +84,8 @@ def create_app(project: Project) -> FastAPI:
     @app.get("/api/status")
     def status():
         return {"version": __version__, "root": str(project.root), "name": project.root.name,
-                "summary": project.store.summary(), "agent": project.agent.status()}
+                "summary": project.store.summary(), "agent": project.agent.status(),
+                "precise": project.precise.status()}
 
     @app.get("/api/overview")
     def overview():
@@ -103,7 +113,15 @@ def create_app(project: Project) -> FastAPI:
     def reindex(request: Request):
         _require_local_header(request)
         changed = project.ensure_index()
+        project.start_precise()
         return {"reindexed": changed, "summary": project.store.summary()}
+
+    @app.post("/api/precise/enable")
+    def precise_enable(request: Request):
+        _require_local_header(request)
+        precise.set_enabled(True)
+        project.precise.start(force=True)
+        return project.precise.status()
 
     @app.post("/api/agent/consent")
     def consent(request: Request):

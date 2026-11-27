@@ -1,0 +1,1 @@
+{ "name": "trigpoint-scip-runtime", "private": true, "dependencies": { "@sourcegraph/scip-python": "0.6.8", "@sourcegraph/scip-typescript": "0.6.2" } }

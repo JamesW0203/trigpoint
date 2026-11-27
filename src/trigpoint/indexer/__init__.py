@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from trigpoint.indexer.discover import file_signature, iter_source_files
-from trigpoint.indexer.model import IndexResult
+from trigpoint.indexer.model import IndexResult, finalize_calls
 from trigpoint.indexer.store import IndexStore
 
 
@@ -22,6 +22,7 @@ def index_repository(root: Path, progress=None) -> IndexResult:
         from trigpoint.indexer.js_ts import index_js_ts
         js.sort()
         result.merge(index_js_ts(root, js, progress=progress))
+    finalize_calls(result)
     return result
 
 

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
-import { api, type ModuleView, type Overview, type SearchHit, type Status } from "./api";
+import { api, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
 import { MapView } from "./MapView";
 import { AskPanel, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
 
@@ -31,6 +31,25 @@ export function App() {
     api.overview().then(setOverview, (e) => setError(String(e)));
   }, []);
   useEffect(load, [load]);
+
+  // While the SCIP pass runs, poll; when it finishes, reload the map with the upgraded edges.
+  const preciseState = status?.precise?.state;
+  const prevPrecise = useRef(preciseState);
+  useEffect(() => {
+    const was = prevPrecise.current;
+    prevPrecise.current = preciseState;
+    if ((was === "running" || was === "installing") && preciseState === "done") load();
+    if (preciseState !== "running" && preciseState !== "installing") return;
+    const t = setInterval(() => api.status().then(setStatus, () => undefined), 2000);
+    return () => clearInterval(t);
+  }, [preciseState, load]);
+
+  const enablePrecise = useCallback(() => {
+    api.enablePrecise().then(
+      (p) => setStatus((st) => (st ? { ...st, precise: p } : st)),
+      (e) => setError(String(e)),
+    );
+  }, []);
 
   useEffect(() => {
     if (!moduleId) {
@@ -144,6 +163,7 @@ export function App() {
             · 解析率 {cov == null ? "—" : `${(cov * 100).toFixed(0)}%`}
           </div>
         )}
+        {status?.precise && <PreciseChip p={status.precise} onEnable={enablePrecise} />}
       </header>
 
       <main>
@@ -218,5 +238,57 @@ export function App() {
         </aside>
       </main>
     </div>
+  );
+}
+
+const INDEXER_NOTE =
+  "精确解析用 scip-typescript（TypeScript 编译器）和 scip-python（pyright）在本机后台分析，" +
+  "把只能按名字猜的多候选边升级成已解析。代码不会离开你的电脑。";
+
+function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }) {
+  if (p.state === "installing" || p.state === "running") {
+    return (
+      <span className="precise busy" title={INDEXER_NOTE}>
+        <i className="spinner" />
+        {p.detail || "精确解析中"}
+      </span>
+    );
+  }
+  if (p.state === "error") {
+    return (
+      <button className="precise err" title={`${p.detail}\n\n点击重试`} onClick={onEnable}>
+        精确解析失败
+      </button>
+    );
+  }
+  if (p.state === "done" && p.result) {
+    const r = p.result;
+    const errs = Object.entries(r.errors ?? {});
+    const lines = [
+      `已用 ${r.indexers.join("、") || "SCIP"} 精确解析（${r.seconds}s）`,
+      `${r.upgraded} 个调用点升级为已解析，${r.to_external} 个确认是外部调用`,
+      ...errs.map(([k, v]) => `${k} 出错：${v}`),
+      "",
+      INDEXER_NOTE,
+    ];
+    return (
+      <span className={`precise ok ${errs.length ? "warn" : ""}`} title={lines.join("\n")}>
+        已精确解析
+      </span>
+    );
+  }
+  if (p.enabled) return null; // about to start
+  return (
+    <button
+      className="precise off"
+      onClick={onEnable}
+      title={
+        INDEXER_NOTE +
+        `\n\n首次开启会下载约 80 MB 的索引器${p.installed ? "（已安装）" : ""}；电脑上没有 Node.js 22.23 以上时，` +
+        "还会下载便携版 Node（和问答共用）。之后每次启动自动运行。"
+      }
+    >
+      开启精确解析
+    </button>
   );
 }

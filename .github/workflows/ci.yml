@@ -27,7 +27,11 @@ jobs:
         run: uv run trigpoint setup-agent
         env:
           TRIGPOINT_HOME: ${{ runner.temp }}/trigpoint-home
-      - name: Test (including pi end-to-end against a mock model API)
+      - name: Install the SCIP indexers (scip-typescript, scip-python)
+        run: uv run python -c "from trigpoint import precise; precise.install(print)"
+        env:
+          TRIGPOINT_HOME: ${{ runner.temp }}/trigpoint-home
+      - name: Test (including pi end-to-end against a mock model API, and real SCIP runs)
         run: uv run pytest -q
         env:
           TRIGPOINT_E2E_HOME: ${{ runner.temp }}/trigpoint-home
