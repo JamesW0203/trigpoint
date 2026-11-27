@@ -217,6 +217,7 @@ class Agent:
         self._pi: PiProcess | None = None
         self._run_lock = threading.Lock()
         self._auth_cache: tuple[float, bool] | None = None
+        self._pi_key: str | None = None  # the key the running pi process was started with
 
     # -- status ------------------------------------------------------------------
     def _pi_env(self) -> dict:
@@ -260,6 +261,8 @@ class Agent:
             "consented": config.has_consent(self.root),
             "runtime": self.runtime.snapshot(),
             "has_key": self.has_credentials(),
+            "key_source": config.key_source(),
+            "key_hint": config.key_hint(),
             "model": config.model(),
             "what_is_sent": WHAT_IS_SENT,
             "runtime_note": RUNTIME_NOTE,
@@ -282,10 +285,20 @@ class Agent:
             "--append-system-prompt", str(prompt_file),
         ]
 
+    def set_key(self, key: str | None) -> None:
+        """Save (or forget) the key; the next question starts pi with it."""
+        config.save_api_key(key)
+        self._auth_cache = None
+
     def _ensure_pi(self) -> PiProcess:
+        key = config.api_key()
+        if self._pi is not None and self._pi.alive and key != self._pi_key:
+            self._pi.close()  # key changed (page or `trigpoint set-key`): restart with the new one
+            self._pi = None
         if self._pi is None or not self._pi.alive:
             if self._pi is not None:
                 self._pi.close()
+            self._pi_key = key
             self._pi = PiProcess(self._argv(), self.root, self._pi_env())
             self._pi.send({"type": "get_state"}, timeout=60)  # waits until pi is up
         return self._pi
@@ -308,7 +321,7 @@ class Agent:
             self.runtime.prepare_async()
             raise AgentUnavailable(f"agent 运行环境还没准备好：{self.runtime.detail or self.runtime.state}")
         if not self.has_credentials():
-            raise AgentUnavailable("没有模型 API key：运行 trigpoint set-key 或设置 ANTHROPIC_API_KEY")
+            raise AgentUnavailable("没有模型 API key：在页面“问答”里填写，或运行 trigpoint set-key")
         if not self._run_lock.acquire(blocking=False):
             raise AgentUnavailable("上一个问题还在回答中")
         try:
