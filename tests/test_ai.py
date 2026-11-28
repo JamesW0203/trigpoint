@@ -593,3 +593,15 @@ def test_links_in_a_javascript_repo(tmp_path, claude):
     explain(p)
     rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
     assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("ops.js#run", "calc.js#addNumbers", 4)]
+
+
+def test_a_damaged_cache_does_not_stop_the_map(sample_root, claude):
+    from trigpoint import config
+    p = project_for(sample_root)
+    path = config.project_dir(p.root) / "ai.db"
+    p.ai.cache.conn.close()
+    path.write_bytes(b"this is not a sqlite database" * 100)
+    q = project_for(sample_root)  # restart
+    assert (path.parent / "ai.db.broken").exists()
+    explain(q)
+    assert q.ai.state == "done"

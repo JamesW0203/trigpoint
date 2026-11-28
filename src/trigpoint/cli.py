@@ -361,7 +361,7 @@ def cmd_explain(args) -> int:
     if precise.enabled() and not project.store.precise_info():
         # SCIP settles most ambiguous call sites for free; only ask the model about what is left
         print("先跑精确解析（SCIP），省掉能确定的调用点…")
-        if project.precise.run() is None:
+        if project.precise.run(asked=False) is None:  # never runs a CMake configure unasked
             print(f"  精确解析失败，继续：{project.precise.detail}")
     project.ai.refresh(estimate=True)
     if not _confirm_send(ai, root, project.ai.status(), args.yes):

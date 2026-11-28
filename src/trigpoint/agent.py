@@ -140,10 +140,19 @@ class Tools:
         notes = self.store.ai_notes()
         lines = [f"counts: {s['counts']}, call-edge coverage (resolved share): {s['coverage']}"]
         for m in mods:
-            doc = (m["doc"] or "").strip().split("\n", 1)[0]
-            ai_sum = notes[m["id"]]["summary"] if m["id"] in notes else ""
-            lines.append(f"- {m['id']}" + (f": {doc}" if doc else "") + (f" [AI summary: {ai_sum}]" if ai_sum else ""))
+            # sent with every turn: keep the AI part to a short first sentence
+            ai_sum = _first_sentence(notes[m["id"]]["summary"]) if m["id"] in notes else ""
+            lines.append(f"- {m['id']}" + (f": {m['doc']}" if m["doc"] else "") + (f" [AI summary: {ai_sum}]" if ai_sum else ""))
         return "\n".join(lines)
+
+
+def _first_sentence(text: str, limit: int = 160) -> str:
+    text = text.strip()
+    for i, ch in enumerate(text):
+        if ch in "。！？" or (ch in ".!?" and (i + 1 == len(text) or text[i + 1] == " ")):
+            text = text[:i + 1]
+            break
+    return text[:limit]
 
 
 # --------------------------------------------------------------------------- #

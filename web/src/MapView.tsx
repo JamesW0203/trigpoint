@@ -152,9 +152,10 @@ export function MapView({ overview, moduleView, hideTests, showAmbiguous, showIn
       else return;
       if (!cancelled) {
         setLaid(result);
-        // Re-fit only when the set of nodes changes: AI notes landing mid-run must not yank the
-        // viewport back while someone is zoomed in.
-        const shape = result.nodes.map((n) => n.id).sort().join("\n");
+        // Re-fit when the view, its toggles or its set of nodes change, but not when only labels
+        // change: AI notes landing mid-run must not yank the viewport back while someone is zoomed in.
+        const shape = [moduleView?.module.id ?? "", hideTests, showAmbiguous, showInferred,
+          ...result.nodes.map((n) => n.id).sort()].join("\n");
         if (shape !== fitted.current) {
           fitted.current = shape;
           setTimeout(() => fitView({ padding: 0.08, duration: 300 }), 30);

@@ -98,11 +98,20 @@ class Cache:
 
     def __init__(self, path: Path):
         self._lock = threading.Lock()
-        self.conn = sqlite3.connect(path, check_same_thread=False)
-        self.conn.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, kind TEXT, value TEXT, "
-                          "model TEXT, at REAL)")
-        self.conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
-        self.conn.commit()
+        try:
+            self.conn = self._open(path)
+        except sqlite3.DatabaseError:  # a damaged cache must not stop the map: set it aside, start over
+            path.replace(path.with_name(path.name + ".broken"))
+            self.conn = self._open(path)
+
+    @staticmethod
+    def _open(path: Path) -> sqlite3.Connection:
+        conn = sqlite3.connect(path, check_same_thread=False)
+        conn.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, kind TEXT, value TEXT, "
+                     "model TEXT, at REAL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.commit()
+        return conn
 
     def get_meta(self, key: str) -> str | None:
         with self._lock:
@@ -500,8 +509,9 @@ class AiLayer:
                             failed += 1
                             streak += 1
                             self.errors.append(f"{mid}: {e}")
-                            if isinstance(e, ContentError) or not isinstance(e, LLMError):
-                                # only failures this content causes count towards giving up on it
+                            if isinstance(e, ContentError):
+                                # only failures this content causes count towards giving up on it (not a
+                                # bad key, an outage, or a bug on our side such as a rejected parameter)
                                 fk = "fail:" + plan.module_keys[mid]
                                 self.cache.set_meta(fk, str(int(self.cache.get_meta(fk) or 0) + 1))
                             if isinstance(e, AuthError) or streak >= MAX_CONSECUTIVE_FAILURES:
