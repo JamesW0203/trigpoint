@@ -1,10 +1,12 @@
 """The SCIP precision pass: reading SCIP, matching it to call sites, re-tiering."""
+import json
 import os
 from pathlib import Path
 
 import pytest
 
 from trigpoint import precise
+from trigpoint.precise import clang
 from trigpoint.precise.scip_reader import read_index
 from trigpoint.server import Project
 
@@ -170,3 +172,115 @@ def test_real_scip_typescript(e2e_home, webapp_root):
     get = sites[("src/App.tsx#readSetting", "get")]
     assert (get.tier, get.targets, get.via) == ("resolved", ["src/utils.ts#Store.get"], "scip")
     assert sites[("src/App.tsx#App", "Button")].tier == "resolved"
+
+
+# --------------------------------------------------------------------------- #
+# scip-clang: compilation databases and orchestration
+# --------------------------------------------------------------------------- #
+
+
+def test_find_compdb(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRIGPOINT_COMPDB", raising=False)
+    assert clang.find_compdb(tmp_path) is None
+    (tmp_path / "out" / "Debug").mkdir(parents=True)
+    deep = tmp_path / "out" / "Debug" / "compile_commands.json"
+    deep.write_text("[]")
+    assert clang.find_compdb(tmp_path) == deep
+    (tmp_path / "compile_commands.json").write_text("[]")
+    assert clang.find_compdb(tmp_path) == tmp_path / "compile_commands.json"  # the root wins
+    monkeypatch.setenv("TRIGPOINT_COMPDB", str(tmp_path / "out" / "Debug"))
+    assert clang.find_compdb(tmp_path) == deep
+
+
+def test_filter_compdb_keeps_repo_sources(tmp_path):
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    db = tmp_path / "db.json"
+    entry = {"directory": str(root), "command": "c++ -c x"}
+    db.write_text(json.dumps([
+        {**entry, "file": "src/a.cpp"},
+        {**entry, "file": str(root / "src" / "b.c")},
+        {**entry, "file": "third_party/zlib/z.c"},  # vendored: we don't index it
+        {**entry, "file": str(tmp_path / "_deps" / "catch2.cpp")},  # outside the repo
+        {**entry, "file": "src/gen.proto"},
+        {**entry, "file": "src/a.cpp"},  # duplicate
+    ]))
+    out = tmp_path / "filtered.json"
+    assert clang.filter_compdb(root, db, out) == 2
+    assert [e["file"] for e in json.loads(out.read_text())] == ["src/a.cpp", str(root / "src" / "b.c")]
+
+
+def test_no_compdb_explains_how_to_get_one(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRIGPOINT_COMPDB", raising=False)
+    with pytest.raises(precise.PreciseError, match="compile_commands.json"):
+        clang.compdb_for(tmp_path, tmp_path / "state")
+
+
+def test_c_only_repo_needs_no_node(native_root, tmp_path, monkeypatch):
+    """Each indexer is installed only for its languages, and one failing doesn't stop the rest."""
+    project = Project(native_root)
+    project.ensure_index(force=True)
+    monkeypatch.setattr(precise, "install", lambda *a: pytest.fail("Node indexers installed for a C/C++ repo"))
+    calls = []
+
+    def fake_clang(root, work, state_dir, progress=None):
+        calls.append(root)
+        raise precise.PreciseError("no compdb")
+
+    monkeypatch.setattr(clang, "run", fake_clang)
+    with pytest.raises(precise.PreciseError, match="scip-clang：no compdb"):
+        precise.run_precise(native_root, project.store, tmp_path)
+    assert calls == [native_root]
+    assert project.store.precise_info() is None  # nothing stored, so the next start retries
+
+
+def test_apply_clang_symbols(native_root, tmp_path):
+    """scip-clang symbols carry no package; defined-in-repo decides what is external."""
+    project = Project(native_root)
+    project.ensure_index(force=True)
+    area = "cxx . . $ geo/Circle#area(9a1b2c)."
+    d_line, d_col = find(native_root, "src/point.cpp", "Circle::area")
+    u_line, u_col = find(native_root, "src/main.cpp", "made.area()")
+    s_line, s_col = find(native_root, "src/main.cpp", "v.size()")
+    idx = write_index(tmp_path / "clang.scip", [
+        document("src/point.cpp", [occurrence(d_line, d_col + 8, d_col + 12, area, roles=1)]),
+        document("src/main.cpp", [
+            occurrence(u_line, u_col + 5, u_col + 9, area),
+            occurrence(s_line, s_col + 2, s_col + 6, "cxx . . $ std/vector#size(5f)."),
+        ]),
+    ])
+    before = {(c.caller, c.line): c.tier for c in project.store.call_sites()}
+    assert before[("src/main.cpp#main", u_line + 1)] == "ambiguous"  # Circle::area or Square::area
+    sites, stats = precise.apply_scip(native_root, project.store, [idx])
+    made = next(c for c in sites if c.caller == "src/main.cpp#main" and c.line == u_line + 1)
+    assert (made.tier, made.targets, made.via) == ("resolved", ["src/point.cpp#geo::Circle::area"], "scip")
+    assert stats["upgraded"] == 1
+
+
+@pytest.fixture
+def clang_home(monkeypatch):
+    if not E2E_HOME:
+        pytest.skip("set TRIGPOINT_E2E_HOME to a home with scip-clang installed")
+    monkeypatch.setenv("TRIGPOINT_HOME", E2E_HOME)
+    if not clang.installed():
+        pytest.skip("scip-clang not installed in TRIGPOINT_E2E_HOME")
+    return Path(E2E_HOME)
+
+
+def test_real_scip_clang(clang_home, native_root, tmp_path, monkeypatch):
+    import shutil
+
+    monkeypatch.delenv("TRIGPOINT_COMPDB", raising=False)
+    root = tmp_path / "native"
+    shutil.copytree(native_root, root)
+    (root / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(root), "file": f, "arguments": [cc, "-Iinclude", "-c", f]}
+        for f, cc in (("src/main.cpp", "c++"), ("src/point.cpp", "c++"), ("clib/app.c", "cc"),
+                      ("clib/strbuf.c", "cc"))
+    ]))
+    project = run(root)
+    assert project.store.precise_info()["clang"] == {"compdb": "existing", "units": 4, "failed_units": 0}
+    made = next(c for c in project.store.call_sites()
+                if c.caller == "src/main.cpp#main" and c.name == "area" and c.via == "scip"
+                and c.line == find(root, "src/main.cpp", "made.area()")[0] + 1)
+    assert (made.tier, made.targets) == ("resolved", ["src/point.cpp#geo::Circle::area"])

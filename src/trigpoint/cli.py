@@ -262,6 +262,10 @@ def cmd_precise(args) -> int:
         return 1
     for name, err in (result.get("errors") or {}).items():
         print(f"  ! {name}: {err}")
+    if c := result.get("clang"):
+        src = {"existing": "仓库里现有的", "cmake": "CMake 配置生成的"}.get(c["compdb"], c["compdb"])
+        failed = f"，其中 {c['failed_units']} 个分析失败" if c.get("failed_units") else ""
+        print(f"  scip-clang：{c['units']} 个编译单元（compile_commands.json 是{src}）{failed}")
     print(f"{root}: 精确解析 {_summary_line(project.store.summary())}（{result['seconds']}s，"
           f"{result['upgraded']} 个调用点升级为已解析，{result['to_external']} 个确认是外部调用）")
     print("以后每次启动 trigpoint 都会在后台自动精确解析。")
@@ -290,6 +294,13 @@ def cmd_doctor(args) -> int:
     p_ok = precise.installed()
     print(f"  {ok if p_ok else bad} SCIP 索引器 {'已安装' if p_ok else '未安装（trigpoint precise 或页面上开启精确解析时自动安装）'}"
           f"，精确解析{'已开启' if precise.enabled() else '未开启'}")
+    from trigpoint.precise import clang
+    if clang.installed():
+        print(f"  {ok} scip-clang {clang.VERSION} 已安装")
+    elif clang.asset():
+        print(f"  {bad} scip-clang {clang.VERSION} 未安装（C/C++ 仓库开启精确解析时自动下载，约 {clang.asset()[2]} MB）")
+    else:
+        print(f"  {bad} scip-clang 没有这个平台的版本，C/C++ 只用规则解析")
     print(f"  {ok} 数据目录 {config.home()}")
     return 0
 

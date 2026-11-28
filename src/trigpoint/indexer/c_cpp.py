@@ -20,7 +20,9 @@ compiler and linker would see:
 
 Methods defined outside their class (``void Foo::bar() {}``) are indexed in
 the file that defines them; their id carries the class (``a.cpp#ns::Foo::bar``).
-Macros are not expanded, so calls hidden in macros are not seen.
+Macros are not expanded, so calls hidden in macros are not seen; decoration
+macros (``SPDLOG_API``, ``FMT_INLINE``, namespace BEGIN/END macros) are blanked
+first so the declarations behind them still parse (see ``c_macros``).
 """
 from __future__ import annotations
 
@@ -31,6 +33,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from trigpoint.indexer.c_macros import Macros
 from trigpoint.indexer.model import (
     CallSite,
     Edge,
@@ -644,17 +647,32 @@ def index_c_cpp(root: Path, paths: list[tuple[Path, str]], progress=None) -> Ind
     ix.setup_includes(_compile_db_includes(root))
     result = IndexResult(root=root)
     order = sorted(rels)
-    for i, rel in enumerate(order):
-        path, lang = rels[rel]
+    sources: dict[str, bytes] = {}
+    macros = Macros()
+    for rel in order:
+        path, _ = rels[rel]
         try:
             st = path.stat()
             result.files[rel] = (st.st_size, st.st_mtime_ns)
             if st.st_size > MAX_FILE_BYTES:
                 continue
-            src = path.read_bytes()
+            sources[rel] = path.read_bytes()
         except OSError:
             continue
+        macros.scan(sources[rel].decode("utf-8", errors="replace"))
+    blanker = macros.compile()
+    for i, rel in enumerate(order):
+        path, lang = rels[rel]
+        if rel not in sources:
+            continue
+        raw = sources.pop(rel)
+        src = blanker.apply(raw)
         tree = _parser(lang).parse(src)
+        if src is not raw and _error_bytes(tree.root_node) > len(src) * 0.1:
+            # blanking can also make error recovery worse; keep whichever parse is cleaner
+            alt = _parser(lang).parse(raw)
+            if _error_bytes(alt.root_node) < _error_bytes(tree.root_node):
+                src, tree = raw, alt
         mod = CModule(rel, lang, tree.root_node)
         ix.modules[rel] = mod
         first = tree.root_node.named_children[0] if tree.root_node.named_children else None
@@ -694,6 +712,17 @@ def index_c_cpp(root: Path, paths: list[tuple[Path, str]], progress=None) -> Ind
 
     result.symbols, result.edges, result.stats, result.call_sites = ix.symbols, ix.edges, ix.stats, ix.sites
     return result
+
+
+def _error_bytes(root) -> int:
+    total, stack = 0, [root]
+    while stack:
+        n = stack.pop()
+        if n.type == "ERROR" or n.is_missing:
+            total += n.end_byte - n.start_byte
+        elif n.has_error:
+            stack.extend(n.children)
+    return total
 
 
 def _syntax_error(root, size: int) -> str:

@@ -14,4 +14,6 @@ double dist(const Point& a, const Point& b) {
 
 double Circle::area() const { return 3.14159 * r_ * r_; }
 
+Circle make_circle(double r) { return Circle(r); }
+
 }  // namespace geo

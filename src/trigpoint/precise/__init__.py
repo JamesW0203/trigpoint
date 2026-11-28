@@ -5,10 +5,13 @@ seconds. When precise analysis is on, this pass runs in the background:
 
 * ``scip-typescript`` (TypeScript compiler) for .ts/.tsx/.js/.jsx …,
 * ``scip-python`` (pyright) for .py,
+* ``scip-clang`` (Clang) for C and C++, see ``clang.py``.
 
-both pinned by a lockfile in ``scip_runtime/`` and installed once into
-``~/.trigpoint/runtime``, sharing the Node that the Q&A agent uses. Outputs
-go to the project's state directory; nothing is written into the repository.
+The first two are pinned by a lockfile in ``scip_runtime/`` and installed once
+into ``~/.trigpoint/runtime``, sharing the Node that the Q&A agent uses;
+scip-clang is a single pinned binary. Each is only installed when the
+repository has files in its languages. Outputs go to the project's state
+directory; nothing is written into the repository.
 
 Each SCIP reference is matched to a call site by (file, line, callee name) —
 the rule frontends recorded every call site, so coverage keeps a correct
@@ -41,16 +44,19 @@ from trigpoint import config, runtime
 from trigpoint.indexer.discover import iter_source_files, walk
 from trigpoint.indexer.js_ts import _load_jsonc
 from trigpoint.indexer.model import CallSite
-from trigpoint.precise.scip_reader import ROLE_DEFINITION, Document, is_local, read_index
+from trigpoint.precise import clang
+from trigpoint.precise.errors import PreciseError
+from trigpoint.precise.scip_reader import (
+    ROLE_DEFINITION,
+    Document,
+    is_local,
+    read_index,
+)
 
 MIN_NODE = (22, 23, 4)  # scip-typescript's engines field
 TS_PACKAGE = "@sourcegraph/scip-typescript"
 PY_PACKAGE = "@sourcegraph/scip-python"
 TIMEOUT = int(os.environ.get("TRIGPOINT_SCIP_TIMEOUT", "1800"))
-
-
-class PreciseError(RuntimeError):
-    pass
 
 
 # --------------------------------------------------------------------------- #
@@ -325,7 +331,7 @@ def set_enabled(on: bool) -> None:
 
 
 class Precise:
-    """idle → installing → running → done | error, for one project."""
+    """idle → running (installing on first use) → done | error, for one project."""
 
     def __init__(self, root: Path, store, state_dir: Path):
         self.root = root
@@ -349,7 +355,7 @@ class Precise:
         if not force and self.store.precise_info():
             self.state = "done"
             return
-        self.state, self.detail = "installing" if not installed() else "running", "准备中"
+        self.state, self.detail = "running", "准备中"
         self._thread = threading.Thread(target=self.run, daemon=True, name="trigpoint-precise")
         self._thread.start()
 
@@ -357,10 +363,8 @@ class Precise:
         """Blocking. Returns the stored result, or None on error."""
         with self._lock:
             try:
-                self.state = "installing" if not installed() else "running"
-                node = install(self._progress)
                 self.state = "running"
-                result = run_precise(self.root, self.store, node, self.state_dir, self._progress)
+                result = run_precise(self.root, self.store, self.state_dir, self._progress)
                 self.state, self.detail = "done", ""
                 return result
             except Exception as e:  # surfaced in the UI and the CLI
@@ -372,31 +376,56 @@ class Precise:
             self._thread.join(timeout)
 
 
-def run_precise(root: Path, store, node: Path, state_dir: Path, progress=None) -> dict:
+NODE_LANGS = {"typescript", "javascript", "python"}
+C_LANGS = {"c", "cpp"}
+
+
+def run_precise(root: Path, store, state_dir: Path, progress=None) -> dict:
+    """Run every indexer the repository's languages call for, installing each on
+    first use. One indexer failing does not stop the others."""
     langs = {r["lang"] for r in store.query("SELECT DISTINCT lang FROM module_stats")}
     t0 = time.time()
     work = Path(tempfile.mkdtemp(prefix="scip-", dir=state_dir))
     outputs: list[Path] = []
     errors: dict[str, str] = {}
     ran: list[str] = []
+    extra: dict = {}
     try:
-        if langs & {"typescript", "javascript"}:
+        node = None
+        if langs & NODE_LANGS:
+            try:
+                node = install(progress)
+            except Exception as e:
+                for name, need in (("scip-typescript", {"typescript", "javascript"}), ("scip-python", {"python"})):
+                    if langs & need:
+                        errors[name] = str(e)
+        if node is not None and langs & {"typescript", "javascript"}:
             try:
                 outputs += run_typescript(root, node, work, progress)
                 ran.append("scip-typescript")
             except PreciseError as e:
                 errors["scip-typescript"] = str(e)
-        if "python" in langs:
+        if node is not None and "python" in langs:
             try:
                 outputs += run_python(root, node, work, progress)
                 ran.append("scip-python")
             except PreciseError as e:
                 errors["scip-python"] = str(e)
+        if langs & C_LANGS:
+            try:
+                out, info = clang.run(root, work, state_dir, progress)
+                outputs += out
+                ran.append("scip-clang")
+                extra["clang"] = info
+            except PreciseError as e:
+                errors["scip-clang"] = str(e)
+        if errors and not ran:  # nothing worked: report it, store nothing, retry next time
+            raise PreciseError("；".join(f"{k}：{v}" for k, v in errors.items()))
         if progress:
             progress("把 SCIP 结果对到调用点上")
         sites, stats = apply_scip(root, store, [o for o in outputs if o.exists()])
         result = {"at": time.time(), "seconds": round(time.time() - t0, 1), "indexers": ran,
-                  "errors": errors, **stats}
+                  "errors": errors, **stats, **extra}
         store.replace_calls(sites, result)
         return result
     finally:

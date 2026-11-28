@@ -128,15 +128,19 @@ def npm_command(node: Path) -> list[str]:
     raise RuntimeSetupError("找到了 Node 但没有 npm，请安装完整的 Node.js")
 
 
-def _download(url: str, dest: Path, progress=None) -> None:
+def _download(url: str, dest: Path, progress=None, label: str | None = None) -> None:
+    label = label or f"Node.js {NODE_VERSION}"
+    last = -1
     with urllib.request.urlopen(url, timeout=60) as r, open(dest, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done = 0
         while chunk := r.read(1 << 16):
             f.write(chunk)
             done += len(chunk)
-            if progress and total:
-                progress(f"下载 Node.js {NODE_VERSION}（{done * 100 // total}%）")
+            pct = done * 100 // total if total else -1
+            if progress and total and pct != last:
+                last = pct
+                progress(f"下载 {label}（{pct}%）")
 
 
 def download_node(progress=None) -> Path:

@@ -1,0 +1,203 @@
+"""scip-clang: the precise pass for C and C++.
+
+scip-clang is Clang's semantic analysis packaged as a SCIP indexer. It needs a
+compilation database (``compile_commands.json``) to know each file's flags.
+We look for one the user already has; failing that, a CMake project is
+configured (not built) into the project's state directory to produce one.
+
+The binary is a single file from the scip-clang GitHub release, pinned by
+version and SHA256 and downloaded into ``~/.trigpoint/runtime`` the first time
+a C/C++ repository is analysed precisely. Releases exist for Linux x86_64 and
+macOS arm64 only; elsewhere C/C++ stays on the rule tier.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+from trigpoint import runtime
+from trigpoint.indexer.discover import EXTENSIONS, SKIP_DIRS
+from trigpoint.precise.errors import PreciseError
+
+VERSION = "0.4.3"
+RELEASE = f"https://github.com/sourcegraph/scip-clang/releases/download/v{VERSION}"
+ASSETS = {  # (system, machine) -> (asset name, sha256, size in MB)
+    ("Linux", "x86_64"): ("scip-clang-x86_64-linux",
+                          "53921e32f4ac7f9aa2f333769fb8b3f694a1a4f7228a4ff0f92c4ce9019b55a2", 149),
+    ("Darwin", "arm64"): ("scip-clang-arm64-darwin",
+                          "5e893be2aaa6af28f23990b843cbb4052e1a16a26204f0d6a4f8b58c45c2b626", 71),
+}
+TIMEOUT = int(os.environ.get("TRIGPOINT_SCIP_TIMEOUT", "1800"))
+CMAKE_TIMEOUT = 600
+C_EXTS = {ext for ext, lang in EXTENSIONS.items() if lang in ("c", "cpp", "c-header")}
+
+
+def asset() -> tuple[str, str, int] | None:
+    machine = platform.machine().lower()
+    machine = {"amd64": "x86_64", "aarch64": "arm64"}.get(machine, machine)
+    return ASSETS.get((platform.system(), machine))
+
+
+def binary() -> Path:
+    return runtime.runtime_dir() / f"scip-clang-{VERSION}" / ("scip-clang.exe" if os.name == "nt" else "scip-clang")
+
+
+def installed() -> bool:
+    return binary().exists()
+
+
+def install(progress=None) -> Path:
+    if installed():
+        return binary()
+    a = asset()
+    if a is None:
+        raise PreciseError(f"scip-clang 没有 {platform.system()} {platform.machine()} 版本"
+                           "（只有 Linux x86_64 和 macOS Apple 芯片），C/C++ 保持规则解析")
+    name, sha, mb = a
+    target = binary()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        dl = Path(tmp) / name
+        try:
+            runtime._download(f"{RELEASE}/{name}", dl, progress, label=f"scip-clang {VERSION}（约 {mb} MB）")
+        except OSError as e:
+            raise PreciseError(f"下载 scip-clang 失败：{e}") from e
+        h = hashlib.sha256()
+        with open(dl, "rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
+        if h.hexdigest() != sha:
+            raise PreciseError("scip-clang 下载校验失败（SHA256 不匹配），已放弃")
+        dl.chmod(dl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        dl.replace(target)
+    return target
+
+
+# --------------------------------------------------------------------------- #
+# compile_commands.json
+# --------------------------------------------------------------------------- #
+
+def find_compdb(root: Path) -> Path | None:
+    """The user's compilation database: $TRIGPOINT_COMPDB, the repo root, or a
+    build directory up to two levels down (build/, out/Debug/, cmake-build-*/…)."""
+    env = os.environ.get("TRIGPOINT_COMPDB")
+    if env:
+        p = Path(env).expanduser()
+        p = p / "compile_commands.json" if p.is_dir() else p
+        return p if p.is_file() else None
+    if (root / "compile_commands.json").is_file():
+        return root / "compile_commands.json"
+    found: list[Path] = []
+    for pattern in ("*/compile_commands.json", "*/*/compile_commands.json"):
+        for p in root.glob(pattern):
+            if not ({".git", "node_modules"} & set(p.relative_to(root).parts)):
+                found.append(p)
+    return max(found, key=lambda p: p.stat().st_mtime) if found else None
+
+
+def cmake_compdb(root: Path, build_dir: Path, progress=None) -> Path:
+    """Configure (not build) a CMake project to get a compilation database."""
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        raise PreciseError("没有找到 compile_commands.json，电脑上也没有 cmake 可以生成它")
+    if progress:
+        progress("用 CMake 生成 compile_commands.json（只配置，不编译）")
+    build_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run(
+            [cmake, "-S", str(root), "-B", str(build_dir), "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+             "-DCMAKE_BUILD_TYPE=Debug"],
+            cwd=root, capture_output=True, text=True, timeout=CMAKE_TIMEOUT, check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise PreciseError(f"CMake 配置超过 {CMAKE_TIMEOUT} 秒未完成") from e
+    db = build_dir / "compile_commands.json"
+    if proc.returncode != 0 or not db.is_file():
+        tail = [ln for ln in (proc.stderr or proc.stdout).strip().splitlines() if ln.strip()][-3:]
+        raise PreciseError("CMake 配置失败，没能生成 compile_commands.json：" + " / ".join(tail)[:400])
+    return db
+
+
+NO_COMPDB = ("没有 compile_commands.json，C/C++ 保持规则解析。生成方法：CMake 加 "
+             "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON；Make 用 bear -- make；Meson 会在构建目录里自动生成。"
+             "放在仓库根目录或 build/ 下即可，也可以用环境变量 TRIGPOINT_COMPDB 指定")
+
+
+def compdb_for(root: Path, state_dir: Path, progress=None) -> tuple[Path, str]:
+    """(database, where it came from)."""
+    db = find_compdb(root)
+    if db is not None:
+        return db, "existing"
+    if (root / "CMakeLists.txt").is_file() and os.environ.get("TRIGPOINT_CMAKE", "1") not in ("0", "false", "no"):
+        return cmake_compdb(root, state_dir / "cmake-build", progress), "cmake"
+    raise PreciseError(NO_COMPDB)
+
+
+def filter_compdb(root: Path, db: Path, out: Path) -> int:
+    """Keep the entries for repository sources we index (not fetched deps,
+    vendored or generated code), so scip-clang does no work we would discard."""
+    try:
+        entries = json.loads(db.read_text())
+    except (OSError, ValueError) as e:
+        raise PreciseError(f"读不了 {db}：{e}") from e
+    keep, seen = [], set()
+    for e in entries if isinstance(entries, list) else []:
+        if not isinstance(e, dict) or "file" not in e:
+            continue
+        f = Path(e["file"])
+        if not f.is_absolute():
+            f = Path(e.get("directory") or root) / f
+        try:
+            rel = Path(os.path.normpath(f)).relative_to(root)
+        except ValueError:
+            continue
+        if rel.suffix.lower() not in C_EXTS or any(p in SKIP_DIRS or p.startswith(".") for p in rel.parts[:-1]):
+            continue
+        if (rel, e.get("output")) in seen:
+            continue
+        seen.add((rel, e.get("output")))
+        keep.append(e)
+    out.write_text(json.dumps(keep))
+    return len(keep)
+
+
+# --------------------------------------------------------------------------- #
+# running
+# --------------------------------------------------------------------------- #
+
+_FINISHED = re.compile(r"Finished indexing (\d+) translation units.*num errored TUs: (\d+)")
+
+
+def run(root: Path, work: Path, state_dir: Path, progress=None) -> tuple[list[Path], dict]:
+    exe = install(progress)
+    db, source = compdb_for(root.resolve(), state_dir, progress)
+    filtered = work / "compile_commands.json"
+    n = filter_compdb(root.resolve(), db, filtered)
+    if n == 0:
+        raise PreciseError(f"{db} 里没有仓库内的 C/C++ 源文件")
+    out = work / "clang.scip"
+    if progress:
+        progress(f"scip-clang：{n} 个编译单元")
+    try:
+        proc = subprocess.run(
+            [str(exe), f"--compdb-path={filtered}", f"--index-output-path={out}", "--no-progress-report",
+             f"--jobs={max(1, os.cpu_count() or 1)}"],
+            cwd=root, capture_output=True, text=True, timeout=TIMEOUT, check=False,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise PreciseError(f"scip-clang 超过 {TIMEOUT} 秒未完成") from e
+    text = (proc.stderr or "") + (proc.stdout or "")
+    if proc.returncode != 0 or not out.exists():
+        tail = [ln for ln in text.strip().splitlines() if ln.strip()][-4:]
+        raise PreciseError(" / ".join(tail)[:500] or f"scip-clang 退出码 {proc.returncode}")
+    m = _FINISHED.search(text)
+    info = {"compdb": source, "units": n, "failed_units": int(m.group(2)) if m else 0}
+    return [out], info

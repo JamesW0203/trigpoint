@@ -62,18 +62,21 @@ C/C++ 没有 import，规则按编译器和链接器能看到的东西来：
 - `Foo::bar()`、`ns::f()`、`this->m()`、方法里隐式的 `this` 调用（会查基类）、以及声明了类型的局部变量或成员（`Point p; p.norm()`、`auto* c = new Circle(); c->area()`）按作用域解析；类型是 `std::` 或仓库外的类型时算外部；
 - 类外定义的方法（`double Point::norm() const {}`）放在定义它的文件里，id 带上类名（`src/point.cpp#geo::Point::norm`）。
 
-`.h` 文件里出现 `namespace`、`class X {`、`template<`、`::` 等 C++ 写法就按 C++ 解析，否则跟随仓库里 C 和 C++ 源文件的多数。宏不展开，藏在宏里的调用看不到；`third_party`、`vendor`、`cmake-build-*` 目录不解析。
+`.h` 文件里出现 `namespace`、`class X {`、`template<`、`::` 等 C++ 写法就按 C++ 解析，否则跟随仓库里 C 和 C++ 源文件的多数。`third_party`、`thirdparty`、`vendor`、`cmake-build-*` 目录不解析。
 
-实测（只用规则）：redis 的 C 96%，spdlog 43%，nlohmann/json 38%。C 很少有对象方法调用，所以规则就够；C++ 里大量 `obj.method()` 的接收者类型写成 `auto` 或来自函数返回值，要靠后面的 scip-clang。
+宏不展开，藏在宏里的调用看不到。但库里常见的“装饰宏”会先处理掉再解析，否则 tree-sitter 认不出后面的类和函数：仓库里每个定义都只是空、`inline`/`static` 这类关键字、`__declspec(...)`、`__attribute__((...))`、`[[...]]` 或其他装饰宏的宏（如 `class SPDLOG_API logger`、`SPDLOG_INLINE void ...`、`JSON_HEDLEY_NON_NULL(1)`）替换成等长空格；`NLOHMANN_JSON_NAMESPACE_BEGIN/END` 这类开关命名空间的宏改写成 `namespace x{` 和 `}`，长的 `template<...>` 宏改写成 `template<class T>`。替换都不改变行列位置。
+
+实测（只用规则）：redis 的 C 96%，spdlog 58%，nlohmann/json 48%。C 很少有对象方法调用，所以规则就够；C++ 里大量 `obj.method()` 的接收者类型写成 `auto` 或来自函数返回值，要靠 scip-clang。
 
 ## 精确解析（SCIP）
 
 规则解析几秒内给出地图；开启精确解析后，Trigpoint 会在后台用 [SCIP](https://github.com/scip-code/scip) 索引器再分析一遍，把只能按名字猜的边升级：
 
 - **scip-typescript**（基于 TypeScript 编译器）分析 TS/JS。沿用你的每个 `tsconfig.json`（保留 `paths` 别名），不属于任何 tsconfig 的 JS 文件再单独补一遍；
-- **scip-python**（基于 pyright）分析 Python。
+- **scip-python**（基于 pyright）分析 Python；
+- **scip-clang**（基于 Clang）分析 C/C++，需要 `compile_commands.json`，见下文。
 
-开启方式：页面右上角点“开启精确解析”，或运行 `trigpoint precise`。两个索引器按包内 lockfile 锁定版本，首次安装到 `~/.trigpoint/runtime`（约 80 MB），和问答共用 Node（需要 Node ≥ 22.23.4，没有就下载便携版）。中间结果放在 `~/.trigpoint/projects/<仓库>/`，**不会往你的仓库写文件**，代码也不会离开本机。完成后页面自动刷新，右上角显示“已精确解析”，悬停可看升级了多少调用点。
+开启方式：页面右上角点“开启精确解析”，或运行 `trigpoint precise`。只安装仓库用到的语言的索引器。scip-typescript 和 scip-python 按包内 lockfile 锁定版本，首次安装到 `~/.trigpoint/runtime`（约 80 MB），和问答共用 Node（需要 Node ≥ 22.23.4，没有就下载便携版）。中间结果放在 `~/.trigpoint/projects/<仓库>/`，**不会往你的仓库写文件**，代码也不会离开本机。完成后页面自动刷新，右上角显示“已精确解析”，悬停可看升级了多少调用点。
 
 对应规则：tree-sitter / ast 先记下每一个调用点（解析率的分母），SCIP 的每个引用按“文件 + 行 + 被调用的名字”对上调用点：
 
@@ -82,6 +85,20 @@ C/C++ 没有 import，规则按编译器和链接器能看到的东西来：
 - 指向局部变量、接口成员等我们不画的符号，或者对不上 → 保持规则结果。规则已经确定的边不会被推翻。
 
 实测（规则 → 精确）：excalidraw 的 TypeScript 76% → 94%（约 25 秒），Trigpoint 自己的 Python 84% → 98%。文件改动后会重建索引并重新精确解析。
+
+### C/C++ 和 compile_commands.json
+
+scip-clang 是一个单文件程序，锁定 0.4.3 版本并校验 SHA256，第一次精确解析 C/C++ 仓库时下载到 `~/.trigpoint/runtime`（Linux x86_64 约 150 MB，macOS Apple 芯片约 70 MB；官方没有 Windows 和 Intel Mac 版本，这些平台上 C/C++ 只用规则解析）。
+
+它需要知道每个文件怎么编译，也就是 `compile_commands.json`。Trigpoint 按这个顺序找：
+
+1. 环境变量 `TRIGPOINT_COMPDB`（文件或所在目录）；
+2. 仓库根目录，或往下两层的构建目录（`build/`、`out/Debug/`、`cmake-build-debug/` 等，取最新的）；
+3. 都没有、但仓库根目录有 `CMakeLists.txt` 时，用 CMake **只配置不编译**，生成到 `~/.trigpoint/projects/<仓库>/cmake-build`。这一步会运行项目的 CMake 脚本（和你自己配置项目一样）；不想要可以设 `TRIGPOINT_CMAKE=0`。
+
+Make 项目可以用 `bear -- make` 生成，Meson 会在构建目录里自动生成。没有的话页面会提示，C/C++ 继续用规则结果，其他语言照常精确解析。只分析仓库里、我们也解析的源文件（不分析 `_deps`、`third_party` 等）。
+
+实测（规则 → 精确）：spdlog 58% → 73%（CMake 自动生成，约 4 秒），nlohmann/json 48% → 58%（216 个编译单元，约 3.5 分钟），redis 的 C 96% → 99%（用 compiledb 生成，约 16 秒）。剩下的主要是模板里依赖模板参数的调用（编译器在实例化前也不知道是谁），以及没进 `compile_commands.json` 的文件（示例、基准测试等）。
 
 ## 问答（agent）
 
@@ -130,7 +147,9 @@ src/trigpoint/
   indexer/js_ts.py        JS/TS：tree-sitter 解析 + import/tsconfig/workspace 规则解析
   indexer/c_cpp.py        C/C++：tree-sitter 解析 + #include 图 + 作用域规则
   indexer/store.py        SQLite 索引（含每个调用点，供精确解析改写）
+  indexer/c_macros.py     C/C++：解析前处理装饰宏（导出、内联、属性、命名空间宏）
   precise/            SCIP 精确解析：安装、运行 scip-typescript / scip-python、对齐调用点
+  precise/clang.py        scip-clang：下载、找或生成 compile_commands.json、运行
   precise/scip_reader.py  不依赖 protobuf 的 SCIP 文件读取器
   graph.py            总览 / 模块 / 符号视图的数据
   server.py           FastAPI：JSON API、agent 流式接口、前端静态文件
@@ -147,7 +166,7 @@ tests/                pytest；tests/fixtures/sample 是 Python 样例仓库，t
 当前是骨架：端到端能跑通，分析能力先薄后厚。下一步：
 
 - 精确解析的增量更新（只重跑改动的项目），以及用 SCIP 的实现关系把接口方法调用展开成多候选；
-- C/C++ 精确解析：有 `compile_commands.json` 时跑 scip-clang；之后是 Go、Java、Rust 等；
+- Go、Java、Rust 等语言；
 - Leiden 聚类替换目录分组，并保证缩放层级和提交之间布局稳定；
 - 框架适配器（Flask / FastAPI / Django / Celery / ORM）；
 - AI 聚类命名、模块摘要、推断边（单独标出）；
