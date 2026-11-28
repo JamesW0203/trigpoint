@@ -1,8 +1,11 @@
 name: PR review (pi + GLM)
 
 # A pi agent running a Zhipu GLM model reviews every PR and posts one
-# comment, updated in place on each push. It only comments: it never
-# approves, requests changes or merges.
+# comment, updated in place on each push, with a hidden verdict marker
+#   <!-- pi-review-verdict: approve|minor|changes|unknown sha=<head sha> -->
+# The Claude thread that owns the PR reads it and decides to accept (merge)
+# or reject (fix and push); see CLAUDE.md. The bot itself never approves,
+# requests changes or merges.
 #
 # Setup (repo Settings > Secrets and variables > Actions):
 #   secret   GLM_API_KEY         your Zhipu (bigmodel.cn) API key — required
@@ -124,14 +127,24 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           marker='<!-- pi-review -->'
+          # Machine-readable verdict for the Claude thread that owns the PR.
+          first=$(grep -m1 '结论' "$RUNNER_TEMP/review.md" || true)
+          case "$first" in
+            *需要修改*) verdict=changes ;;
+            *建议修改后合并*) verdict=minor ;;
+            *可以合并*) verdict=approve ;;
+            *) verdict=unknown ;;
+          esac
+          echo "verdict: $verdict"
           {
             echo "$marker"
+            echo "<!-- pi-review-verdict: $verdict sha=$HEAD_SHA -->"
             echo "## 🤖 pi 自动审查（\`$MODEL\`）"
             echo
             cat "$RUNNER_TEMP/review.md"
             echo
             echo "---"
-            echo "<sub>审查的提交：${HEAD_SHA:0:7}。这是机器审查意见，仅供参考；不会自动批准或合并。</sub>"
+            echo "<sub>审查的提交：${HEAD_SHA:0:7}。这是给 Claude 的审查意见：由负责这个 PR 的 Claude 逐条核实后决定接受（合并）还是打回修改。机器人本身不会批准或合并。</sub>"
           } > "$RUNNER_TEMP/comment.md"
           id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
                  --jq "map(select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\")))) | .[0].id // empty" | head -n1)
