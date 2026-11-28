@@ -1,0 +1,137 @@
+"""End-to-end through the real Claude Code CLI, against a scripted Anthropic API.
+
+Runs when TRIGPOINT_E2E_CLAUDE names a `claude` binary (CI installs one). The API is
+the local mock (ANTHROPIC_BASE_URL), so no real requests or costs.
+"""
+import os
+import shutil
+import socket
+import threading
+import time
+
+import pytest
+
+CLAUDE = os.environ.get("TRIGPOINT_E2E_CLAUDE")
+CLAUDE = shutil.which(CLAUDE) or CLAUDE if CLAUDE else None
+pytestmark = pytest.mark.skipif(not CLAUDE, reason="set TRIGPOINT_E2E_CLAUDE to a claude binary")
+
+
+@pytest.fixture
+def mock_api(monkeypatch):
+    from tests import mock_anthropic
+
+    mock = mock_anthropic.serve()
+    monkeypatch.setenv("TRIGPOINT_CLAUDE", CLAUDE)
+    monkeypatch.setenv("TRIGPOINT_AGENT", "claude-code")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{mock.server_port}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+    mock_anthropic.LOG.clear()
+    mock_anthropic.SUBMIT.clear()
+    yield mock_anthropic
+    mock.shutdown()
+    mock_anthropic.SUBMIT.clear()
+
+
+def test_claude_code_answers_with_trigpoint_tools(sample_root, mock_api):
+    import uvicorn
+
+    from trigpoint import config
+    from trigpoint.server import Project, create_app
+
+    project = Project(sample_root)
+    project.ensure_index()
+    assert project.agent.backend.name == "claude-code"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    project.agent.base_url = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(create_app(project), host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    while not server.started:
+        time.sleep(0.05)
+    try:
+        config.grant_consent(project.root)
+        events = list(project.agent.ask("charge 做了什么？"))
+    finally:
+        project.agent.shutdown()
+        server.should_exit = True
+
+    assert [e["name"] for e in events if e["type"] == "tool"] == ["tp_search_symbols", "tp_get_symbol"], events
+    assert "shop.payments.gateway.charge" in "".join(e.get("delta", "") for e in events)
+    assert events[-1]["type"] == "done"
+    declared = {t["name"] for t in mock_api.LOG[0]["tools"]} - {"DeferredToolPlaceholder"}  # Claude Code's own
+    assert declared == {f"mcp__trigpoint__{n}" for n in
+                        ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies"]}
+    results = [c for m in mock_api.LOG[-1]["messages"] if isinstance(m["content"], list)
+               for c in m["content"] if c.get("type") == "tool_result"]
+    assert any("def charge" in str(r) for r in results)  # the MCP server reached Trigpoint's real tools
+
+
+def test_claude_code_explains_through_the_submit_tool(tmp_path, mock_api):
+    from trigpoint import agent_tools
+    from trigpoint.ai.llm import LLM
+    from trigpoint.backends.claude_code import ClaudeCodeBackend
+
+    answer = {"summary": "Charges cards.", "symbols": [], "calls": [], "links": []}
+    mock_api.SUBMIT[agent_tools.SUBMIT_MODULE] = answer
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        got = [llm.submit("Explain code.", f"module {i}", agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
+               for i in range(2)]
+    finally:
+        llm.close()
+    assert got == [answer, answer]
+    declared = {t["name"] for t in mock_api.LOG[0]["tools"]} - {"DeferredToolPlaceholder"}  # Claude Code's own
+    assert declared == {f"mcp__trigpoint__{n}" for n in agent_tools.SUBMIT_TOOL_NAMES}  # as asked: both
+    assert [sum(m["role"] == "user" for m in b["messages"]) for b in mock_api.LOG] == [1, 1]  # a fresh conversation per question
+    assert llm.usage.calls == 2
+    # the final output count (message_delta: 20) is counted, not the interim one (message_start: 1)
+    assert llm.usage.input_tokens == 20 and llm.usage.output_tokens == 40
+
+
+def test_claude_code_sends_an_invalid_answer_back_to_the_model(tmp_path, mock_api):
+    from trigpoint import agent_tools
+    from trigpoint.ai.llm import LLM
+    from trigpoint.backends.claude_code import ClaudeCodeBackend
+
+    good = {"summary": "Charges cards.", "symbols": [], "calls": [], "links": []}
+    mock_api.SUBMIT[agent_tools.SUBMIT_MODULE] = [{"summary": "Charges"}, good]
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        got = llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
+    finally:
+        llm.close()
+    assert got == good
+    results = [c for m in mock_api.LOG[1]["messages"] if isinstance(m["content"], list)
+               for c in m["content"] if c.get("type") == "tool_result"]
+    assert results and results[0].get("is_error")
+
+
+def test_the_users_own_claude_md_is_not_sent(tmp_path, mock_api, monkeypatch):
+    from trigpoint import agent_tools
+    from trigpoint.ai.llm import LLM
+    from trigpoint.backends.claude_code import ClaudeCodeBackend
+
+    home = tmp_path / "claude-home"
+    home.mkdir()
+    (home / "CLAUDE.md").write_text("MARKER-GLOBAL-INSTRUCTIONS: always answer in French")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))  # where Claude Code looks for the user's CLAUDE.md
+    mock_api.SUBMIT[agent_tools.SUBMIT_MODULE] = {"summary": "x", "symbols": [], "calls": [], "links": []}
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
+    finally:
+        llm.close()
+    assert mock_api.LOG and "MARKER-GLOBAL-INSTRUCTIONS" not in str(mock_api.LOG)
+
+    # control: the same run without the switches does send it, so the check above means something
+    from trigpoint.backends import claude_code
+    monkeypatch.setattr(claude_code, "QUIET_ENV", {})
+    mock_api.LOG.clear()
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
+    finally:
+        llm.close()
+    assert "MARKER-GLOBAL-INSTRUCTIONS" in str(mock_api.LOG)

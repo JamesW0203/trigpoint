@@ -1,0 +1,462 @@
+"""The agent backends (pi, Claude Code) behind one interface, with scripted stand-ins."""
+import json
+import os
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from trigpoint import agent_tools, backends, config, mcp_server
+from trigpoint.ai.llm import LLM, AuthError, ContentError
+from trigpoint.backends import Session
+from trigpoint.backends.claude_code import ClaudeCodeBackend
+from trigpoint.backends.pi import PiBackend
+from trigpoint.runtime import Runtime
+
+HERE = Path(__file__).parent
+SUBMIT_TOOLS = agent_tools.SUBMIT_TOOL_NAMES
+
+
+def fake_pi_backend() -> PiBackend:
+    rt = Runtime()
+    rt.state, rt.node, rt.cli = "ready", Path(sys.executable), HERE / "fake_pi.py"
+    return PiBackend(rt)
+
+
+@pytest.fixture
+def claude_cli(tmp_path, monkeypatch):
+    script = tmp_path / "claude"
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_claude.py"}" "$@"\n')
+    script.chmod(0o755)
+    log = tmp_path / "claude.log"
+    monkeypatch.setenv("TRIGPOINT_CLAUDE", str(script))
+    monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
+    return log
+
+
+def read_log(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+# -- choosing a backend ----------------------------------------------------------
+
+def test_pi_is_the_default_and_claude_code_is_one_setting_away(monkeypatch):
+    assert backends.make().name == "pi"
+    monkeypatch.setenv("TRIGPOINT_AGENT", "claude-code")
+    assert backends.make().name == "claude-code"
+    monkeypatch.delenv("TRIGPOINT_AGENT")
+    config.save_config({**config.load_config(), "agent_backend": "claude"})
+    assert backends.make().name == "claude-code"
+    with pytest.raises(backends.BackendUnavailable):
+        backends.make("opencode")
+
+
+# -- pi ----------------------------------------------------------------------------
+
+def test_pi_answers_through_the_submit_tool_and_keeps_its_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    try:
+        a = llm.submit("sys", "explain a", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+        pid = llm._all[0].proc.proc.pid
+        b = llm.submit("sys", "explain b", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+        assert a == b == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
+        assert llm._all[0].proc.proc.pid == pid  # one long-lived pi process, reused
+    finally:
+        llm.close()
+    cmds = [c["type"] for c in read_log(tmp_path / "pi.log") if c["type"] != "start"]
+    # pi ends the run on the answer by itself (the abort is only a backstop), and each
+    # question starts a fresh conversation
+    assert cmds == ["get_state", "prompt", "abort", "new_session", "prompt", "abort", "new_session"]
+    assert llm.usage.calls == 2 and llm.usage.cost_usd == pytest.approx(0.0024)  # pi's reported cost
+    assert llm.usage.input_tokens == 210
+
+
+def test_an_invalid_answer_is_not_taken(tmp_path, monkeypatch):
+    # pi checks the schema after announcing the call: a rejected (e.g. cut-off) answer must not
+    # be used, the model's corrected one must
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    try:
+        assert llm.submit("sys", "retry please", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS) == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
+        with pytest.raises(ContentError, match="不符合格式"):
+            llm.submit("sys", "garbage", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+    finally:
+        llm.close()
+
+
+def test_an_answer_the_backend_accepted_is_still_checked(tmp_path):
+    class Lax(Session):  # a backend whose plugin doesn't check the schema
+        def prompt(self, message, timeout):
+            yield {"type": "tool", "id": "1", "name": agent_tools.SUBMIT_MODULE, "input": {"summary": "x"}}
+            yield {"type": "tool_end", "id": "1", "name": agent_tools.SUBMIT_MODULE, "ok": True, "answer": None}
+            yield {"type": "done", "aborted": False}
+
+        def reset(self): pass
+        def abort(self): pass
+        def close(self): pass
+
+    class LaxBackend(PiBackend):
+        def open_session(self, **kw):
+            return Lax()
+
+    llm = LLM(LaxBackend(fake_pi_backend().runtime), tmp_path, size=1)
+    with pytest.raises(ContentError):
+        llm.submit("sys", "m", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+
+
+def test_removing_the_saved_key_restarts_pi_without_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
+    config.save_api_key("sk-ant-saved-0000000000000000")
+    s = fake_pi_backend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        list(s.prompt("hi", timeout=30))
+        assert s.proc.proc.args and s.key == "sk-ant-saved-0000000000000000"
+        config.save_api_key(None)
+        list(s.prompt("hi again", timeout=30))
+        assert s.key is None
+        starts = [c["has_key"] for c in read_log(tmp_path / "pi.log") if c["type"] == "start"]
+        assert starts == [True, False]  # restarted, and without the old key in its environment
+    finally:
+        s.close()
+
+
+def test_error_text_is_classified_by_what_it_says():
+    from trigpoint.ai.llm import LLMError, RateLimited, classify
+    cases = {
+        "401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}": AuthError,
+        "Invalid API key · Please run /login": AuthError,
+        "Not logged in": AuthError,
+        "HTTP status 403": AuthError,
+        "429 rate_limit_error": RateLimited,
+        "overloaded_error: Overloaded": RateLimited,
+        "400 invalid_request_error: prompt is too long": ContentError,
+        # a number or word that merely appears in the text is not a status
+        "EACCES: permission denied, open '/home/u/.pi/agent/sessions'": LLMError,
+        "Unexpected token } in JSON at position 401": LLMError,
+        "socket hang up after 400 ms": LLMError,
+        "connect ECONNREFUSED 127.0.0.1:443": LLMError,
+        "Connection refused": LLMError,
+        "stop_reason: refusal": ContentError,
+    }
+    for text, cls in cases.items():
+        assert type(classify(text)) is cls, text
+
+
+def test_a_question_that_takes_too_long_is_aborted(tmp_path, monkeypatch, claude_cli):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    for backend in (fake_pi_backend(), ClaudeCodeBackend()):
+        s = backend.open_session(system="s", tools=[agent_tools.SUBMIT_MODULE], cwd=tmp_path)
+        try:
+            events = list(s.prompt("hang", timeout=1))
+        finally:
+            s.close()
+        assert {"type": "error", "message": "回答超时，已中止"} in events, backend.name
+        assert events[-1] == {"type": "done", "aborted": True}
+
+
+def test_a_new_or_removed_key_restarts_claude_code(tmp_path, claude_cli):
+    config.save_api_key("sk-ant-saved-0000000000000000")
+    s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        list(s.prompt("hi", timeout=30))
+        list(s.prompt("hi", timeout=30))  # same key: same process
+        config.save_api_key(None)
+        list(s.prompt("hi", timeout=30))
+    finally:
+        s.close()
+    assert [r["has_key"] for r in read_log(claude_cli)] == [True, False]
+
+
+def test_pi_errors_are_classified(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    try:
+        with pytest.raises(AuthError):
+            llm.submit("sys", "please fail", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+    finally:
+        llm.close()
+
+
+def test_the_pool_runs_questions_in_parallel_up_to_its_size(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    llm = LLM(fake_pi_backend(), tmp_path, size=2)
+    results = []
+    try:
+        threads = [threading.Thread(target=lambda: results.append(
+            llm.submit("sys", "explain", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS))) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert len(results) == 6
+        assert len(llm._all) == 2
+    finally:
+        llm.close()
+
+
+def _stop_mid_question(llm, prompt):
+    import time
+
+    from trigpoint.ai.llm import LLMError
+    out = {}
+
+    def ask():
+        t0 = time.time()
+        try:
+            llm.submit("sys", prompt, agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
+        except LLMError as e:
+            out["error"] = str(e)
+        out["seconds"] = time.time() - t0
+
+    th = threading.Thread(target=ask)
+    th.start()
+    deadline = time.time() + 10
+    while not (llm._all and getattr(llm._all[0], "proc", None)) and time.time() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.3)  # the prompt is out
+    llm.close()
+    th.join(10)
+    return out
+
+
+def test_stop_cuts_off_a_pi_question(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    out = _stop_mid_question(llm, "hang")
+    assert out["error"] == "已停止" and out["seconds"] < 5
+    assert llm._all[0].proc is None and not llm._idle  # closed, not handed back to the pool
+
+
+def test_stop_while_pi_is_starting_sends_nothing(tmp_path, monkeypatch):
+    # pi's abort only stops a running prompt: a stop that lands while pi boots must keep the
+    # question from going out at all
+    import time
+
+    from trigpoint.ai.llm import LLMError
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
+    monkeypatch.setenv("FAKE_PI_SLOW_START", "1")
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    out = {}
+
+    def ask():
+        try:
+            llm.submit("sys", "explain", agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
+        except LLMError as e:
+            out["error"] = str(e)
+
+    th = threading.Thread(target=ask)
+    th.start()
+    while "get_state" not in [c["type"] for c in read_log(tmp_path / "pi.log")]:
+        time.sleep(0.02)
+    llm.close()  # pi is still answering get_state
+    th.join(10)
+    assert out["error"] == "已停止"
+    assert "prompt" not in [c["type"] for c in read_log(tmp_path / "pi.log")]
+
+
+def test_stop_cuts_off_a_claude_code_question(tmp_path, claude_cli):
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    s = None
+    try:
+        out = _stop_mid_question(llm, "hang")
+        s = llm._all[0]
+    finally:
+        llm.close()
+    assert out["error"] == "已停止" and out["seconds"] < 5
+    assert s.proc is None and not llm._idle
+
+
+def test_the_pool_does_not_mix_up_setups(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    try:
+        assert "summary" in llm.submit("sys", "m", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+        # a different system prompt gets its own session, not the idle one
+        assert "summary" in llm.submit("other", "m", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+        assert len(llm._all) == 1
+    finally:
+        llm.close()
+
+
+# -- Claude Code -------------------------------------------------------------------
+
+def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
+    backend = ClaudeCodeBackend()
+    s = backend.open_session(system="sys", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path,
+                             callback=("http://127.0.0.1:1", "tok"))
+    try:
+        events = list(s.prompt("hi", timeout=30))
+    finally:
+        s.close()
+    assert events[-1] == {"type": "done", "aborted": False}
+    [run] = read_log(claude_cli)
+    argv = run["argv"]
+    assert argv[argv.index("--tools") + 1] == ""  # no shell, no file edits
+    assert "tok" not in " ".join(argv)  # the callback token stays off the command line (ps shows it)
+    assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
+    assert argv[argv.index("--allowedTools") + 1] == "mcp__trigpoint"
+    assert sorted(run["tools"]) == sorted(agent_tools.READ_TOOL_NAMES)
+    assert Path(run["cwd"]).resolve() != tmp_path.resolve() and not any(Path(run["cwd"]).iterdir())
+
+
+def test_claude_code_answers_questions(tmp_path, claude_cli):
+    s = ClaudeCodeBackend().open_session(system="sys", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        events = list(s.prompt("charge 做了什么？", timeout=30))
+        again = list(s.prompt("再说说", timeout=30))
+    finally:
+        s.close()
+    assert {"type": "tool", "id": "t1", "name": "tp_grep", "input": {"pattern": "x"}} in events  # prefix stripped
+    assert "".join(e["delta"] for e in events if e["type"] == "text_delta") == "答案是 `shop.api.checkout`"
+    [usage] = [e for e in events if e["type"] == "usage"]
+    assert usage["input_tokens"] == 100 and usage["cost_usd"] == 0.0021
+    assert again[-1]["type"] == "done"
+    assert len(read_log(claude_cli)) == 1  # the follow-up stayed in the same conversation
+
+
+def test_claude_code_answers_through_the_submit_tool(tmp_path, claude_cli):
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        a = llm.submit("sys", "explain a", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+        b = llm.submit("sys", "explain b", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+    finally:
+        llm.close()
+    assert a == b == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
+    runs = read_log(claude_cli)
+    # stopped after each answer; a fresh conversation (process) is started while the session is idle
+    assert len(runs) >= 2
+    assert sorted(runs[0]["tools"]) == sorted(SUBMIT_TOOLS)
+    assert llm.usage.calls == 2 and llm.usage.input_tokens == 200
+    assert llm.usage.output_tokens == 60  # the final counts, not the interim ones
+
+
+def test_claude_code_retries_an_answer_the_mcp_server_rejected(tmp_path, claude_cli):
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        assert llm.submit("sys", "retry please", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS) == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
+    finally:
+        llm.close()
+
+
+def test_claude_code_gives_up_on_answers_that_keep_failing(tmp_path, claude_cli):
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        with pytest.raises(ContentError, match="不符合格式"):
+            llm.submit("sys", "garbage", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+    finally:
+        llm.close()
+
+
+def test_a_zero_cost_from_claude_code_is_estimated_not_free(tmp_path, claude_cli):
+    # Claude Code reports 0 for a model it has no price for: the budget must still count it
+    s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        [usage] = [e for e in s.prompt("unpriced please", timeout=30) if e["type"] == "usage"]
+    finally:
+        s.close()
+    assert usage["cost_usd"] is None and usage["input_tokens"] == 100
+
+
+def test_claude_code_errors_are_classified(tmp_path, claude_cli):
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        with pytest.raises(AuthError):
+            llm.submit("sys", "please fail", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+    finally:
+        llm.close()
+
+
+def test_claude_code_missing_is_reported(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRIGPOINT_CLAUDE", "")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    b = ClaudeCodeBackend()
+    assert not b.ready() and "Claude Code" in b.runtime_snapshot()["detail"]
+    with pytest.raises(backends.BackendUnavailable):
+        b.open_session(system="s", tools=[], cwd=tmp_path)
+
+
+# -- the MCP server ------------------------------------------------------------------
+
+class _Tools(BaseHTTPRequestHandler):
+    calls: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.calls.append((self.path, self.headers.get("X-Trigpoint-Token"), body))
+        ok = self.headers.get("X-Trigpoint-Token") == "tok"
+        self.send_response(200 if ok else 403)
+        self.end_headers()
+        self.wfile.write(b"3 matches" if ok else b"bad token")
+
+
+def test_mcp_server_lists_forwards_and_acknowledges(tmp_path, monkeypatch):
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Tools)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setenv("TRIGPOINT_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")  # must not be used for the local server
+    monkeypatch.setenv("no_proxy", "")
+    monkeypatch.setenv("TRIGPOINT_TOKEN", "tok")
+    specs = {s["name"]: s for s in agent_tools.specs(["tp_grep", agent_tools.SUBMIT_MODULE])}
+    try:
+        init = mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"protocolVersion": "2025-03-26"}}, specs)
+        assert init["result"]["protocolVersion"] == "2025-03-26"
+        assert mcp_server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, specs) is None
+        listed = mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, specs)["result"]["tools"]
+        assert {t["name"] for t in listed} == {"tp_grep", "tp_submit_module"}
+        assert all(t["inputSchema"]["type"] == "object" for t in listed)
+
+        grep = mcp_server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                  "params": {"name": "tp_grep", "arguments": {"pattern": "def"}}}, specs)
+        assert grep["result"] == {"content": [{"type": "text", "text": "3 matches"}], "isError": False}
+        assert _Tools.calls[-1] == ("/api/agent/tool/tp_grep", "tok", {"pattern": "def"})
+
+        n = len(_Tools.calls)
+        sub = mcp_server.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                                 "params": {"name": "tp_submit_module", "arguments": {"summary": "Does things.", "symbols": [], "calls": [], "links": []}}}, specs)
+        assert sub["result"]["isError"] is False and len(_Tools.calls) == n  # nothing forwarded
+        # an answer that doesn't fit the schema goes back to the model as an error it can fix
+        bad = mcp_server.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                                 "params": {"name": "tp_submit_module", "arguments": {"summary": 3}}}, specs)
+        assert bad["result"]["isError"] is True
+        assert "$.summary: expected string" in bad["result"]["content"][0]["text"]
+        assert "$.symbols: missing" in bad["result"]["content"][0]["text"]
+
+        monkeypatch.setenv("TRIGPOINT_TOKEN", "wrong")
+        denied = mcp_server.handle({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                                    "params": {"name": "tp_grep", "arguments": {}}}, specs)
+        assert denied["result"]["isError"] is True and "403" in denied["result"]["content"][0]["text"]
+
+        unknown = mcp_server.handle({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                                     "params": {"name": "bash", "arguments": {}}}, specs)
+        assert unknown["error"]["code"] == -32602
+    finally:
+        srv.shutdown()
+
+
+def test_tool_specs_are_shared_by_both_backends():
+    names = [s["name"] for s in agent_tools.specs(agent_tools.READ_TOOL_NAMES)]
+    assert names == agent_tools.READ_TOOL_NAMES
+    sub = agent_tools.specs([agent_tools.SUBMIT_MODULE])[0]
+    assert sub["kind"] == "submit" and "summary" in sub["parameters"]["properties"]
+    with pytest.raises(KeyError):
+        agent_tools.specs(["bash"])
+
+
+def test_the_schema_check_covers_what_the_answers_use():
+    ok = {"summary": "s", "symbols": [{"id": "a", "summary": "b"}],
+          "calls": [{"site": 1, "target": "", "confidence": "high", "reason": "r"}], "links": []}
+    assert agent_tools.check_answer(agent_tools.SUBMIT_MODULE, ok) == []
+    bad = {**ok, "calls": [{"site": True, "target": "", "confidence": "sure", "reason": "r", "x": 1}]}
+    assert sorted(agent_tools.check_answer(agent_tools.SUBMIT_MODULE, bad)) == [
+        "$.calls[0].confidence: must be one of ['high', 'medium', 'low']",
+        "$.calls[0].site: expected integer", "$.calls[0].x: not allowed"]
+    assert agent_tools.check_answer(agent_tools.SUBMIT_GROUPS, []) == ["$: expected object"]

@@ -33,9 +33,12 @@ jobs:
           uv run python -c "from trigpoint.precise import clang; print(clang.install())"
         env:
           TRIGPOINT_HOME: ${{ runner.temp }}/trigpoint-home
-      - name: Test (including pi end-to-end against a mock model API, and real SCIP runs)
+      - name: Install Claude Code (for the claude-code backend end-to-end tests)
+        run: npm install -g @anthropic-ai/claude-code@2.1.332
+      - name: Test (including pi and Claude Code end-to-end against a mock model API, and real SCIP runs)
         run: uv run pytest -q
         env:
           TRIGPOINT_E2E_HOME: ${{ runner.temp }}/trigpoint-home
+          TRIGPOINT_E2E_CLAUDE: claude
       - name: Build wheel
         run: uv build

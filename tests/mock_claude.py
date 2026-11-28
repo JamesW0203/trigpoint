@@ -1,18 +1,22 @@
-"""A scripted, non-streaming Claude Messages API for the AI-layer tests.
+"""A scripted model for the AI-layer tests, behind a fake agent backend.
 
-Each test installs ``RESPOND(body) -> dict`` (the JSON object the model would
-return); the server wraps it in a Messages API response. Every request body is
-kept in ``LOG``.
+Each test installs ``RESPOND(body) -> dict``: the arguments the model passes to
+the submit tool, or ``{"__status__": 400}`` for a failed request (the backend
+then reports an error such as "400 …"). Every request is kept in ``LOG`` as
+``{"model", "system", "messages": [{"role": "user", "content": prompt}], "tools"}``.
 """
 from __future__ import annotations
 
-import json
 import re
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from trigpoint.backends import Backend, Session
 
 LOG: list[dict] = []
 USAGE = {"input_tokens": 1000, "output_tokens": 200}
+STATUS_TEXT = {400: "400 invalid_request_error: bad", 401: "401 invalid x-api-key",
+               429: "429 rate_limit_error", 500: "500 internal server error"}
 
 
 def default_respond(body: dict) -> dict:
@@ -35,34 +39,66 @@ def default_respond(body: dict) -> dict:
 RESPOND = default_respond
 
 
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
+class FakeSession(Session):
+    def __init__(self, backend: FakeBackend, system: str, tools: list[str], model: str):
+        self.backend, self.system, self.tools, self.model = backend, system, tools, model
+        self.aborted = False
+        self.closed = False
 
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+    def prompt(self, message: str, timeout: float):
+        self.aborted = False
+        self.closed = False
+        body = {"model": self.model, "system": self.system, "messages": [{"role": "user", "content": message}],
+                "tools": list(self.tools)}
         LOG.append(body)
         data = RESPOND(body)
-        if "__status__" in data:  # an API error, e.g. {"__status__": 400}
-            raw = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}).encode()
-            self.send_response(data["__status__"])
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+        if self.aborted or self.closed:
+            yield {"type": "done", "aborted": True}
             return
-        msg = {"id": f"msg_{len(LOG)}", "type": "message", "role": "assistant", "model": body["model"],
-               "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
-               "stop_reason": "end_turn", "stop_sequence": None, "usage": dict(USAGE)}
-        raw = json.dumps(msg).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        yield {"type": "usage", "model": self.model, "cost_usd": None, **USAGE}
+        if "__status__" in data:
+            yield {"type": "error", "message": STATUS_TEXT.get(data["__status__"], f"{data['__status__']} error")}
+            yield {"type": "done", "aborted": False}
+            return
+        tool = "tp_submit_groups" if "Name each directory" in message else "tp_submit_module"
+        yield {"type": "tool", "id": "call-1", "name": tool, "input": data}
+        # like a backend that doesn't report what it accepted: Trigpoint checks the schema itself
+        yield {"type": "tool_end", "id": "call-1", "name": tool, "ok": True, "answer": None}
+        yield {"type": "done", "aborted": self.aborted}
+
+    def reset(self):
+        pass
+
+    def abort(self):
+        self.aborted = True
+
+    def close(self):
+        self.closed = True
 
 
-def serve() -> ThreadingHTTPServer:
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    return srv
+class FakeBackend(Backend):
+    name = "fake"
+    label = "Fake"
+
+    def __init__(self):
+        self.sessions: list[FakeSession] = []
+        self._lock = threading.Lock()
+
+    def ready(self):
+        return True
+
+    def runtime_snapshot(self):
+        return {"state": "ready", "detail": ""}
+
+    def has_credentials(self):
+        from trigpoint import config
+        return bool(config.api_key())
+
+    def model(self):
+        return "claude-opus-5-5"
+
+    def open_session(self, *, system, tools, cwd: Path, thinking="medium", model=None, callback=None):
+        s = FakeSession(self, system, tools, model or self.model())
+        with self._lock:
+            self.sessions.append(s)
+        return s

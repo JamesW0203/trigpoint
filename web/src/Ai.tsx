@@ -127,7 +127,10 @@ export function AiChip({
           <p className="muted small">{ai.what_is_sent}</p>
           <dl className="facts">
             <dt>模型</dt>
-            <dd>{ai.model}</dd>
+            <dd>
+              {ai.model}
+              {ai.backend && <span className="muted">（经 {ai.backend}）</span>}
+            </dd>
             <dt>待解释</dt>
             <dd>
               {plan ? `${p.pending.modules} 个模块、${p.pending.groups} 个目录` : "计算中…"}
@@ -139,7 +142,7 @@ export function AiChip({
             <dd>
               每次最多 {money(ai.budget_usd)}，超出就暂停<span className="muted">（TRIGPOINT_AI_BUDGET 可改）</span>
               {!ai.priced && (
-                <div className="muted small">不知道 {ai.model} 的价格：预算按已知最贵的模型（每百万 token $8 / $40）折算，实际花费可能更少。</div>
+                <div className="muted small">不知道 {ai.model} 的价格，估不了费用：运行时按 agent 报告的花费计预算，报告不了的按已知最贵的模型（每百万 token $8 / $40）折算。</div>
               )}
             </dd>
             {run && (
@@ -164,7 +167,7 @@ export function AiChip({
           <div className="ai-actions">
             {!ai.has_key ? (
               <div className="ai-key">
-                <p className="small">需要你自己的 Anthropic API key（和问答共用，只填一次）：</p>
+                <p className="small">需要你自己的模型 API key（和问答共用，只填一次）：</p>
                 {keyForm(() => api.aiPlan().then(onStatus, () => undefined))}
               </div>
             ) : !ai.enabled ? (

@@ -37,7 +37,9 @@ restate or override what it proved.
 No filler like "this module contains".
 - Only use symbol ids exactly as listed. Do not invent symbols.
 - When you are unsure, leave the field empty rather than guess.
-- Write every human-readable field in {lang}."""
+- Write every human-readable field in {lang}.
+- Answer only by calling the submit tool named in the request, once, with the complete answer. \
+Do not write the answer as text and do not call any other tool."""
 
 
 MODULE_SCHEMA = {
@@ -163,7 +165,8 @@ def module_prompt(repo: str, mod: dict, symbols: list[dict], source: str, sites:
             "handlers, registries/plugins, HTTP calls into this repository's own routes. Only include a link "
             "when the code makes it clear. `from` is a symbol id from the list above; `to` is the target's id or "
             "name; `line` and `quote` point at the source line (copy the code verbatim) that creates the link. "
-            "Do not repeat ordinary direct calls or imports. Usually there are none: return [] then."]
+            "Do not repeat ordinary direct calls or imports. Usually there are none: return [] then.",
+            "", "Submit the answer by calling `tp_submit_module`."]
     return "\n".join(out)
 
 
@@ -178,6 +181,7 @@ def group_prompt(repo: str, groups: list[dict]) -> str:
         for m in g["modules"]:
             out.append(f"- {m['id']}: {m['summary']}" if m.get("summary") else f"- {m['id']}")
         out.append("")
+    out.append("Submit the answer by calling `tp_submit_groups`.")
     return "\n".join(out)
 
 
