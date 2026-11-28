@@ -299,7 +299,8 @@ function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }
         INDEXER_NOTE +
         `\n\n首次开启会按仓库用到的语言下载索引器：TS/JS 和 Python 约 80 MB${p.installed ? "（已安装）" : ""}，` +
         "电脑上没有 Node.js 22.23 以上时还会下载便携版 Node（和问答共用）；C/C++ 的 scip-clang 约 150 MB，" +
-        "需要 compile_commands.json（CMake 项目会自动生成）。之后每次启动自动运行。"
+        "需要 compile_commands.json：仓库里没有时，CMake 项目会自动配置（只配置不编译）来生成，这会运行项目的 CMake 脚本，" +
+        "不想要可以设环境变量 TRIGPOINT_CMAKE=0。之后每次启动自动运行。"
       }
     >
       开启精确解析

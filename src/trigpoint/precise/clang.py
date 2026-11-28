@@ -119,17 +119,34 @@ def _cmake_inputs_mtime(root: Path) -> float:
                 if p.name == "CMakeLists.txt" or p.suffix == ".cmake"), default=0.0)
 
 
+FAILED_MARK = ".trigpoint-configure-failed"
+
+
 def compdb_for(root: Path, state_dir: Path, progress=None) -> tuple[Path, str]:
     """(database, where it came from)."""
+    env = os.environ.get("TRIGPOINT_COMPDB")
     db = find_compdb(root)
+    if env and db is None:  # asked for explicitly: don't fall back to anything else
+        raise PreciseError(f"TRIGPOINT_COMPDB 指向的 {env} 里没有 compile_commands.json")
     if db is not None:
         return db, "existing"
     if (root / "CMakeLists.txt").is_file() and os.environ.get("TRIGPOINT_CMAKE", "1") not in ("0", "false", "no"):
         build = state_dir / "cmake-build"
-        cached = build / "compile_commands.json"
-        if cached.is_file() and cached.stat().st_mtime >= _cmake_inputs_mtime(root):
+        cached, failed = build / "compile_commands.json", build / FAILED_MARK
+        inputs = _cmake_inputs_mtime(root)
+        if failed.is_file() and failed.stat().st_mtime >= inputs:
+            # the same configure failed before; it can take minutes, so only retry after a CMake change
+            raise PreciseError(failed.read_text() + "（CMake 文件改动后会重试）")
+        if cached.is_file() and cached.stat().st_mtime >= inputs:
             return cached, "cmake"  # no CMake file changed since the last configure
-        return cmake_compdb(root, build, progress), "cmake"
+        try:
+            db = cmake_compdb(root, build, progress)
+        except PreciseError as e:
+            build.mkdir(parents=True, exist_ok=True)
+            failed.write_text(str(e))
+            raise
+        failed.unlink(missing_ok=True)
+        return db, "cmake"
     raise PreciseError(NO_COMPDB)
 
 
@@ -188,8 +205,8 @@ def failed_units(log: str) -> int:
 
 def run(root: Path, work: Path, state_dir: Path, progress=None,
         files: set[str] | None = None) -> tuple[list[Path], dict]:
+    db, source = compdb_for(root, state_dir, progress)  # before the download: it may say there is nothing to do
     exe = install(progress)
-    db, source = compdb_for(root, state_dir, progress)
     filtered = work / "compile_commands.json"
     n = filter_compdb(root, db, filtered, files)
     if n == 0:

@@ -688,10 +688,11 @@ def index_c_cpp(root: Path, paths: list[tuple[Path, str]], progress=None) -> Ind
         raw = sources.pop(rel)
         src = blanker.apply(raw)
         tree = _parser(lang).parse(src)
-        if src is not raw and _error_bytes(tree.root_node) > len(src) * 0.1:
+        if src is not raw and (bad := _error_bytes(tree.root_node)) > len(src) * 0.1:
             # blanking can also make error recovery worse; keep whichever parse is cleaner
+            # (only checked for badly parsed files, to avoid parsing every file twice)
             alt = _parser(lang).parse(raw)
-            if _error_bytes(alt.root_node) < _error_bytes(tree.root_node):
+            if _error_bytes(alt.root_node) < bad:
                 src, tree = raw, alt
         mod = CModule(rel, lang, tree.root_node)
         ix.modules[rel] = mod

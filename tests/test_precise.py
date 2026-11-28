@@ -248,8 +248,58 @@ def test_cmake_configure_and_reuse(tmp_path, monkeypatch):
 
 def test_no_compdb_explains_how_to_get_one(tmp_path, monkeypatch):
     monkeypatch.delenv("TRIGPOINT_COMPDB", raising=False)
-    with pytest.raises(precise.PreciseError, match="compile_commands.json"):
+    monkeypatch.setattr(clang, "install", lambda *a: pytest.fail("downloaded before knowing there is a compdb"))
+    with pytest.raises(precise.PreciseError, match="bear -- make"):
+        clang.run(tmp_path, tmp_path, tmp_path / "state")
+
+
+def test_explicit_compdb_path_must_exist(tmp_path, monkeypatch):
+    (tmp_path / "CMakeLists.txt").write_text("project(p)\n")
+    monkeypatch.setenv("TRIGPOINT_COMPDB", str(tmp_path / "nope"))
+    monkeypatch.setattr(clang, "cmake_compdb", lambda *a: pytest.fail("fell back to CMake"))
+    with pytest.raises(precise.PreciseError, match="TRIGPOINT_COMPDB"):
         clang.compdb_for(tmp_path, tmp_path / "state")
+
+
+def test_failed_cmake_configure_is_not_rerun_until_cmake_changes(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.delenv("TRIGPOINT_COMPDB", raising=False)
+    (tmp_path / "CMakeLists.txt").write_text("project(p)\n")
+    calls = []
+
+    def failing(root, build, progress=None):
+        calls.append(1)
+        raise precise.PreciseError("CMake 配置失败：boom")
+
+    monkeypatch.setattr(clang, "cmake_compdb", failing)
+    for _ in range(2):
+        with pytest.raises(precise.PreciseError, match="boom"):
+            clang.compdb_for(tmp_path, tmp_path / "state")
+    assert calls == [1]
+    time.sleep(0.01)
+    (tmp_path / "CMakeLists.txt").write_text("project(p2)\n")  # a CMake change: try again
+    with pytest.raises(precise.PreciseError):
+        clang.compdb_for(tmp_path, tmp_path / "state")
+    assert calls == [1, 1]
+
+
+def test_one_indexer_failing_keeps_the_others(sample_root, tmp_path, monkeypatch):
+    """A mixed repo: scip-python works, scip-clang fails; the result is stored with the error."""
+    (tmp_path / "repo").mkdir()
+    import shutil
+
+    root = tmp_path / "repo" / "mixed"
+    shutil.copytree(sample_root, root)
+    (root / "native.c").write_text("int f(void) { return 0; }\n")
+    project = Project(root)
+    project.ensure_index(force=True)
+    monkeypatch.setattr(precise, "install", lambda *a: Path("node"))
+    monkeypatch.setattr(precise, "run_python", lambda *a: [])
+    monkeypatch.setattr(clang, "run", lambda *a: (_ for _ in ()).throw(precise.PreciseError("no compdb")))
+    result = precise.run_precise(root, project.store, tmp_path)
+    assert result["indexers"] == ["scip-python"] and result["errors"] == {"scip-clang": "no compdb"}
+    assert project.store.precise_info()["errors"] == {"scip-clang": "no compdb"}
 
 
 def test_c_only_repo_needs_no_node(native_root, tmp_path, monkeypatch):
