@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { api, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
 import { isTestModule, MapView } from "./MapView";
-import { AskPanel, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
+import { AskPanel, KeyForm, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
+import { AiChip } from "./Ai";
 
 type Tab = "detail" | "ask";
 
@@ -23,6 +24,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>("detail");
   const [hideTests, setHideTests] = useState(true);
   const [showAmbiguous, setShowAmbiguous] = useState(false);
+  const [showInferred, setShowInferred] = useState(true);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +51,29 @@ export function App() {
     const t = setInterval(() => api.status().then(setStatus, () => undefined), 2000);
     return () => clearInterval(t);
   }, [preciseState, load]);
+
+  // While the AI layer runs, poll; reload the map whenever more AI notes have landed.
+  const aiState = status?.ai?.state;
+  const aiSum = status?.summary?.ai;
+  const aiNotes = aiSum ? `${aiSum.notes}/${aiSum.picked}/${aiSum.links}` : undefined;
+  const prevNotes = useRef(aiNotes);
+  useEffect(() => {
+    const was = prevNotes.current;
+    prevNotes.current = aiNotes;
+    if (was !== undefined && aiNotes !== undefined && was !== aiNotes) load();
+  }, [aiNotes, load]);
+  useEffect(() => {
+    if (aiState !== "running") return;
+    const t = setInterval(() => api.status().then(setStatus, () => undefined), 2000);
+    return () => clearInterval(t);
+  }, [aiState]);
+  const setAiStatus = useCallback(
+    (a: NonNullable<Status["ai"]>) => {
+      setStatus((st) => (st ? { ...st, ai: a } : st));
+      api.status().then(setStatus, () => undefined);
+    },
+    [],
+  );
 
   const enablePrecise = useCallback(() => {
     api.enablePrecise().then(
@@ -112,18 +137,22 @@ export function App() {
   const s = status?.summary;
   // The headline rate follows the map: with tests hidden, test code (pytest fixtures, mocks)
   // doesn't drag the number down. flask is 33% with its tests and 55% without.
-  const shownCov = useMemo(() => {
+  const shown = useMemo(() => {
     if (!overview || !hideTests) return null;
     let res = 0;
+    let picked = 0;
     let internal = 0;
     for (const n of overview.nodes) {
       if (isTestModule(n.file)) continue;
       res += n.call_sites.resolved;
+      picked += n.ai_picked ?? 0;
       internal += n.call_sites.resolved + n.call_sites.ambiguous + n.call_sites.unresolved;
     }
-    return internal ? res / internal : null;
+    return internal ? { cov: res / internal, aiCov: (res + picked) / internal } : { cov: null, aiCov: null };
   }, [overview, hideTests]);
-  const cov = hideTests && overview ? shownCov : s?.coverage;
+  const cov = shown ? shown.cov : s?.coverage;
+  // the same rate counting call sites the AI pinned to one candidate (shown next to it, never instead of it)
+  const aiCov = shown ? shown.aiCov : s?.ai?.coverage ?? null;
   return (
     <div className="app">
       <header>
@@ -174,6 +203,12 @@ export function App() {
               ...(hideTests && overview
                 ? [`这里不含测试代码（和地图一致）；含测试是 ${s.coverage == null ? "—" : `${(s.coverage * 100).toFixed(0)}%`}，下面按语言的数字也含测试。`]
                 : []),
+              ...(s.ai && (s.ai.picked || s.ai.links)
+                ? [
+                    `AI 推断：${s.ai.picked} 个调用点从候选里选定了目标，另有 ${s.ai.links} 条静态分析看不到的依赖。` +
+                      `算上 AI 选定的调用点，解析率 ${aiCov == null ? "—" : `${(aiCov * 100).toFixed(0)}%`}（AI 推断不一定对，图上用紫色点线单独标出）。`,
+                  ]
+                : []),
               ...(s.languages ?? []).map(
                 (l) => `${LANG_NAME[l.lang] ?? l.lang}：${l.modules} 个文件，解析率 ${l.coverage == null ? "—" : `${(l.coverage * 100).toFixed(0)}%`}`,
               ),
@@ -183,9 +218,19 @@ export function App() {
               ? (s.languages ?? []).map((l) => `${LANG_NAME[l.lang] ?? l.lang} ${l.modules}`).join(" · ")
               : `${s.counts.module ?? 0} 模块`}{" "}
             · 解析率 {cov == null ? "—" : `${(cov * 100).toFixed(0)}%`}
+            {s.ai && s.ai.picked > 0 && aiCov != null && (
+              <span className="ai-cov">（含 AI 推断 {(aiCov * 100).toFixed(0)}%）</span>
+            )}
           </div>
         )}
         {status?.precise && <PreciseChip p={status.precise} onEnable={enablePrecise} />}
+        {status?.ai && (
+          <AiChip
+            ai={status.ai}
+            onStatus={setAiStatus}
+            keyForm={(done) => <KeyForm status={status.agent} onStatus={setAgentStatus} onDone={done} />}
+          />
+        )}
       </header>
 
       <main>
@@ -197,6 +242,7 @@ export function App() {
               moduleView={moduleId ? moduleView : null}
               hideTests={hideTests}
               showAmbiguous={showAmbiguous}
+              showInferred={showInferred}
               selected={selected}
               onSelect={setSelected}
               onOpenModule={(id) => {
@@ -215,6 +261,10 @@ export function App() {
             <label className="toggle">
               <input type="checkbox" checked={showAmbiguous} onChange={(e) => setShowAmbiguous(e.target.checked)} />
               显示多候选边
+            </label>
+            <label className="toggle">
+              <input type="checkbox" checked={showInferred} onChange={(e) => setShowInferred(e.target.checked)} />
+              显示 AI 推断边
             </label>
             {!moduleId && (
               <label className="toggle">
@@ -244,7 +294,7 @@ export function App() {
                 <div className="detail muted">
                   <p>点击地图上的节点查看详情，双击模块放大进入。</p>
                   <p>
-                    实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；点线留给 AI 推断的边，会明确标出。
+                    实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。
                   </p>
                 </div>
               ))}

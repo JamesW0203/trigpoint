@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -40,7 +40,10 @@ type ModuleData = ModuleNode & { dim?: boolean } & Record<string, unknown>;
 
 function ModuleCard({ data, selected }: NodeProps<Node<ModuleData>>) {
   return (
-    <div className={`mod ${selected ? "sel" : ""} ${data.dim ? "dim" : ""} ${data.parse_error ? "err" : ""}`}>
+    <div
+      className={`mod ${selected ? "sel" : ""} ${data.dim ? "dim" : ""} ${data.parse_error ? "err" : ""}`}
+      title={data.ai_summary ? `AI 摘要：${data.ai_summary}` : undefined}
+    >
       <Handle type="target" position={Position.Left} />
       <div className="mod-name">{data.label}</div>
       <div className="mod-meta">
@@ -55,21 +58,36 @@ function ModuleCard({ data, selected }: NodeProps<Node<ModuleData>>) {
   );
 }
 
-function GroupBox({ data }: NodeProps<Node<{ label: string; full: string }>>) {
+type GroupData = { label: string; full: string; ai_name?: string; ai_summary?: string };
+
+function GroupBox({ data }: NodeProps<Node<GroupData>>) {
+  const tip = [data.full, data.ai_summary && `AI：${data.ai_summary}`].filter(Boolean).join("\n");
   return (
-    <div className="grp" title={data.full}>
-      <span className="grp-label">{data.label}</span>
+    <div className="grp" title={tip}>
+      <span className="grp-label">
+        {data.ai_name ? (
+          <>
+            <span className="grp-ai">{data.ai_name}</span>
+            <span className="grp-path">{data.label}</span>
+          </>
+        ) : (
+          data.label
+        )}
+      </span>
     </div>
   );
 }
 
-type SymData = { label: string; kind: string; signature?: string; dim?: boolean; direction?: string };
+type SymData = { label: string; kind: string; signature?: string; ai_summary?: string; dim?: boolean; direction?: string };
 
 const KIND_BADGE: Record<string, string> = { class: "C", object: "O", function: "f", method: "m", external: "↗" };
 
 function SymbolCard({ data, selected }: NodeProps<Node<SymData>>) {
   return (
-    <div className={`sym kind-${data.kind} ${selected ? "sel" : ""} ${data.dim ? "dim" : ""}`} title={data.signature}>
+    <div
+      className={`sym kind-${data.kind} ${selected ? "sel" : ""} ${data.dim ? "dim" : ""}`}
+      title={[data.signature, data.ai_summary && `AI：${data.ai_summary}`].filter(Boolean).join("\n")}
+    >
       <Handle type="target" position={Position.Left} />
       <span className="badge">{KIND_BADGE[data.kind] ?? "?"}</span>
       <span className="sym-name">{data.label}</span>
@@ -108,6 +126,7 @@ interface Props {
   moduleView: ModuleView | null;
   hideTests: boolean;
   showAmbiguous: boolean;
+  showInferred: boolean;
   selected: string | null;
   onSelect: (id: string | null) => void;
   onOpenModule: (id: string) => void;
@@ -118,27 +137,35 @@ interface Laid {
   edges: Edge[];
 }
 
-export function MapView({ overview, moduleView, hideTests, showAmbiguous, selected, onSelect, onOpenModule }: Props) {
+export function MapView({ overview, moduleView, hideTests, showAmbiguous, showInferred, selected, onSelect, onOpenModule }: Props) {
   const [laid, setLaid] = useState<Laid>({ nodes: [], edges: [] });
   const { fitView } = useReactFlow();
+  const fitted = useRef("");
 
   // ---- layout (expensive: only when the graph itself changes) -------------
   useEffect(() => {
     let cancelled = false;
     (async () => {
       let result: Laid;
-      if (moduleView) result = await layoutModule(moduleView, showAmbiguous, hideTests);
-      else if (overview) result = await layoutOverview(overview, hideTests, showAmbiguous);
+      if (moduleView) result = await layoutModule(moduleView, showAmbiguous, hideTests, showInferred);
+      else if (overview) result = await layoutOverview(overview, hideTests, showAmbiguous, showInferred);
       else return;
       if (!cancelled) {
         setLaid(result);
-        setTimeout(() => fitView({ padding: 0.08, duration: 300 }), 30);
+        // Re-fit when the view, its toggles or its set of nodes change, but not when only labels
+        // change: AI notes landing mid-run must not yank the viewport back while someone is zoomed in.
+        const shape = [moduleView?.module.id ?? "", hideTests, showAmbiguous, showInferred,
+          ...result.nodes.map((n) => n.id).sort()].join("\n");
+        if (shape !== fitted.current) {
+          fitted.current = shape;
+          setTimeout(() => fitView({ padding: 0.08, duration: 300 }), 30);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [overview, moduleView, hideTests, showAmbiguous, fitView]);
+  }, [overview, moduleView, hideTests, showAmbiguous, showInferred, fitView]);
 
   // ---- highlight the selection's neighbourhood (cheap) --------------------
   const { nodes, edges } = useMemo(() => {
@@ -202,12 +229,19 @@ export function MapView({ overview, moduleView, hideTests, showAmbiguous, select
 const MOD_W = 184;
 const MOD_H = 66;
 
-async function layoutOverview(ov: Overview, hideTests: boolean, showAmbiguous: boolean): Promise<Laid> {
+async function layoutOverview(ov: Overview, hideTests: boolean, showAmbiguous: boolean, showInferred: boolean): Promise<Laid> {
   const mods = ov.nodes.filter((n) => !(hideTests && isTestModule(n.file)));
   const keep = new Set(mods.map((m) => m.id));
-  const edgesIn = ov.edges.filter(
-    (e) => keep.has(e.source) && keep.has(e.target) && (showAmbiguous || e.tier !== "ambiguous"),
-  );
+  const edgesIn = ov.edges
+    // with AI edges hidden, a pair the AI picked among candidates falls back to its static tier
+    .map((e) => (e.tier === "inferred" && !showInferred && e.calls.ambiguous ? { ...e, tier: "ambiguous" as Tier } : e))
+    .filter(
+      (e) =>
+        keep.has(e.source) &&
+        keep.has(e.target) &&
+        (showAmbiguous || e.tier !== "ambiguous") &&
+        (showInferred || e.tier !== "inferred"),
+    );
   const { boxes, groupOrder, parentOf } = await layoutGraph(
     ov.groups.map((g) => ({ id: g.id, parent: g.parent })),
     mods.map((m) => ({ id: m.id, group: m.group, width: MOD_W, height: MOD_H })),
@@ -224,7 +258,7 @@ async function layoutOverview(ov: Overview, hideTests: boolean, showAmbiguous: b
       position: { x: b.x, y: b.y },
       style: { width: b.width, height: b.height },
       parentId: parentOf.get(gid) ?? undefined,
-      data: { label: g.label, full: g.full },
+      data: { label: g.label, full: g.full, ai_name: g.ai_name, ai_summary: g.ai_summary },
       selectable: false,
       zIndex: -1,
     });
@@ -258,10 +292,14 @@ async function layoutOverview(ov: Overview, hideTests: boolean, showAmbiguous: b
 const SYM_W = 170;
 const SYM_H = 30;
 
-async function layoutModule(mvIn: ModuleView, showAmbiguous: boolean, hideTests: boolean): Promise<Laid> {
+async function layoutModule(mvIn: ModuleView, showAmbiguous: boolean, hideTests: boolean, showInferred: boolean): Promise<Laid> {
   const testExt = new Set(mvIn.external.filter((x) => hideTests && isTestModule(x.file ?? x.module)).map((x) => x.id));
   const edgesKept = mvIn.edges.filter(
-    (e) => (showAmbiguous || e.tier !== "ambiguous") && !testExt.has(e.source) && !testExt.has(e.target),
+    (e) =>
+      (showAmbiguous || e.tier !== "ambiguous") &&
+      (showInferred || e.tier !== "inferred") &&
+      !testExt.has(e.source) &&
+      !testExt.has(e.target),
   );
   const linked = new Set(edgesKept.flatMap((e) => [e.source, e.target]));
   const mv = { ...mvIn, edges: edgesKept, external: mvIn.external.filter((x) => linked.has(x.id)) };
@@ -315,7 +353,7 @@ async function layoutModule(mvIn: ModuleView, showAmbiguous: boolean, hideTests:
       parentId: parentOf.get(n.id) ?? undefined,
       width: b.width,
       height: b.height,
-      data: { label: n.label, kind: n.kind, signature: n.signature },
+      data: { label: n.label, kind: n.kind, signature: n.signature, ai_summary: n.ai_summary },
     });
   }
   for (const x of [...extIn, ...extOut]) {

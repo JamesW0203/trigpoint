@@ -5,6 +5,7 @@
     trigpoint set-key         save your Anthropic API key once (--clear forgets it)
     trigpoint setup-agent     download/install Node.js + pi now instead of on first use
     trigpoint precise [PATH]  turn on SCIP precise analysis and run it now
+    trigpoint explain [PATH]  turn on AI explanations for this repo and run them now (--off turns them off)
     trigpoint doctor          check the environment
 """
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pathlib import Path
 from trigpoint import __version__, config
 
 DEFAULT_PORT = 7420
-SUBCOMMANDS = {"index", "set-key", "doctor", "serve", "setup-agent", "precise"}
+SUBCOMMANDS = {"index", "set-key", "doctor", "serve", "setup-agent", "precise", "explain"}
 
 
 # --------------------------------------------------------------------------- #
@@ -153,6 +154,18 @@ def cmd_serve(args) -> int:
     else:
         print(_c("2", "  精确   未开启：在页面右上角开启，或运行 trigpoint precise"))
 
+    from trigpoint import ai, precise
+    if project.ai.enabled():
+        project.start_ai()
+        if project.ai.state == "running":
+            print("  AI     正在后台补齐 AI 解释（只发送有变化的文件）")
+        elif project.ai.state == "paused":
+            print(_c("33", f"  AI     {project.ai.detail}：在页面里点“继续”再跑"))
+        else:
+            print(_c("33", f"  AI     已开启，但{project.ai.detail or '没有运行'}：在页面里填 key 后会自动继续"))
+    elif not ai.globally_off():
+        print(_c("2", "  AI     未开启：在页面右上角开启 AI 解释，或运行 trigpoint explain"))
+
     port = _free_port(args.port)
     url = f"http://127.0.0.1:{port}"
     info_path = config.project_dir(root) / "server.json"
@@ -272,6 +285,129 @@ def cmd_precise(args) -> int:
     return 0
 
 
+def _post(url: str) -> dict:
+    # enable/continue re-index first, which can take a while on a big repo that changed
+    req = urllib.request.Request(url, data=b"{}", method="POST",
+                                 headers={"X-Trigpoint": "1", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return json.loads(r.read())
+
+
+def _get(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=300) as r:
+        return json.loads(r.read())
+
+
+def _confirm_send(ai_mod, root: Path, st: dict, yes: bool) -> bool:
+    """Say what a run covers, costs and sends; in a terminal, ask (``--yes`` skips).
+    Off a terminal, running ``trigpoint explain`` is itself the consent."""
+    p = st["pending"]
+    est = f"，预计约 ${p['est_usd']:.2f}" if p.get("est_usd") is not None else ""
+    print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录{est}"
+          f"（模型 {st['model']}，本次预算 ${ai_mod.budget():g}）")
+    if not st.get("priced", True):
+        print("  不知道这个模型的价格：预算按已知最贵的模型折算，花费显示为未知。")
+    print(ai_mod.WHAT_IS_SENT)
+    if p["modules"] == 0 and p["groups"] == 0 or yes or not sys.stdin.isatty():
+        return True
+    try:
+        ans = input("开始吗？[Y/n] ").strip().lower()
+    except EOFError:
+        ans = "n"
+    if ans in ("", "y", "yes", "是"):
+        return True
+    print("已取消，没有发送任何内容。")
+    return False
+
+
+def cmd_explain(args) -> int:
+    """Turn AI explanations on for this repo and fill the cache now (or turn them off)."""
+    from trigpoint import ai, precise
+    from trigpoint.server import Project
+
+    root = _resolve_root(args.path)
+    if args.off:
+        ai.set_enabled(root, False)
+        url = _running_instance(root)
+        try:
+            if not url:
+                raise OSError
+            _post(f"{url}/api/ai/disable")  # the open map clears itself
+        except Exception:
+            Project(root).ai.refresh()
+        print(f"{root}: 已关闭 AI 解释（缓存保留，重新开启不会再花钱）。")
+        return 0
+    if ai.globally_off():
+        print("trigpoint: 环境变量 TRIGPOINT_AI=0 关闭了 AI 解释。")
+        return 1
+    if not config.api_key():
+        print("trigpoint: 没有 Anthropic API key：先运行 trigpoint set-key。")
+        return 1
+    url = _running_instance(root)
+    if url:
+        # one process per repo: let the open map do the run, so the two don't race on the cache
+        try:
+            if not _confirm_send(ai, root, _get(f"{url}/api/ai/plan"), args.yes):
+                return 1
+            st = _post(f"{url}/api/ai/enable")
+        except Exception as e:
+            print(f"trigpoint: 连接正在运行的 Trigpoint（{url}）失败：{e}")
+            return 1
+        print(f"Trigpoint 已经在为 {root} 运行：AI 解释已开启，进度在页面右上角（{url}）。"
+              f"当前状态：{st.get('detail') or st.get('state')}")
+        return 0
+    project = Project(root)
+    project.ensure_index(progress=_progress)
+    if precise.enabled() and not project.store.precise_info():
+        # SCIP settles most ambiguous call sites for free; only ask the model about what is left
+        print("先跑精确解析（SCIP），省掉能确定的调用点…")
+        if project.precise.run(asked=False) is None:  # never runs a CMake configure unasked
+            print(f"  精确解析失败，继续：{project.precise.detail}")
+    project.ai.refresh(estimate=True)
+    if not _confirm_send(ai, root, project.ai.status(), args.yes):
+        return 1
+    p = project.ai.pending
+    if p["modules"] == 0 and p["groups"] == 0:
+        ai.set_enabled(root, True)
+        project.ai.refresh()
+        print("全部命中缓存，不需要调用模型。")
+        return 0
+    ai.set_enabled(root, True)
+    last = ""
+
+    def watch():
+        nonlocal last
+        while project.ai.state == "running":
+            if project.ai.detail and project.ai.detail != last:
+                last = project.ai.detail
+                if sys.stdout.isatty():
+                    sys.stdout.write(f"\r  {last}    ")
+                    sys.stdout.flush()
+            time.sleep(0.2)
+
+    project.ai.state = "running"
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    rec = project.ai.run()
+    t.join(1)
+    if sys.stdout.isatty():
+        print()
+    for err in project.ai.errors[-5:]:
+        print(f"  ! {err}")
+    if rec is None or project.ai.state == "error":
+        print(f"trigpoint: AI 解释失败：{project.ai.detail}")
+        return 1
+    cost = f"${rec['cost_usd']:.3f}" if rec["cost_usd"] is not None else "（未知模型，无法估价）"
+    s = project.store.summary()["ai"]
+    print(f"完成：{rec['modules']} 个模块、{rec['groups']} 个目录，{rec['calls']} 次调用，"
+          f"输入 {rec['input_tokens']} / 输出 {rec['output_tokens']} tokens，花费约 {cost}，{rec['seconds']}s")
+    cov = f"{s['coverage'] * 100:.0f}%" if s["coverage"] is not None else "—"
+    print(f"  AI 推断：{s['picked']} 个调用点选定了候选，{s['links']} 条隐藏依赖；算上 AI 推断后解析率 {cov}")
+    if project.ai.state == "paused":
+        print(f"  {project.ai.detail}；再运行一次 trigpoint explain 继续。")
+    return 0
+
+
 def cmd_doctor(args) -> int:
     ok = _c("32", "✓")
     bad = _c("33", "!")
@@ -347,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     cmd = argv.pop(0) if argv and argv[0] in SUBCOMMANDS else "serve"
 
     parser = build_parser()
-    if cmd in ("serve", "index", "precise"):
+    if cmd in ("serve", "index", "precise", "explain"):
         parser.add_argument("path", nargs="?", help="仓库目录，默认当前目录")
     if cmd == "serve":
         parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"端口（默认 {DEFAULT_PORT}，被占用就顺延）")
@@ -357,11 +493,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--clear", action="store_true", help="删除已保存的 key")
     if cmd == "index":
         parser.add_argument("--json", action="store_true", help="输出 JSON 摘要")
+    if cmd == "explain":
+        parser.add_argument("--off", action="store_true", help="在这个仓库关闭 AI 解释")
+        parser.add_argument("--yes", "-y", action="store_true", help="不确认，直接开始")
     args = parser.parse_args(argv)
 
     try:
         return {"serve": cmd_serve, "index": cmd_index, "set-key": cmd_set_key, "doctor": cmd_doctor,
-                "setup-agent": cmd_setup_agent, "precise": cmd_precise}[cmd](args)
+                "setup-agent": cmd_setup_agent, "precise": cmd_precise, "explain": cmd_explain}[cmd](args)
     except KeyboardInterrupt:
         return 130
 

@@ -17,6 +17,8 @@ dependencies = [
   "tree-sitter-typescript>=0.23",
   "tree-sitter-c>=0.23",
   "tree-sitter-cpp>=0.23",
+  # AI explanations (cluster names, summaries, inferred edges) call the Claude API directly.
+  "anthropic>=2.14",
 ]
 
 [project.optional-dependencies]

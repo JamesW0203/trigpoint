@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS edges (
 );
 CREATE INDEX IF NOT EXISTS edges_src ON edges(src);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst);
+CREATE INDEX IF NOT EXISTS edges_source ON edges(source);
 CREATE TABLE IF NOT EXISTS call_sites (
   module TEXT, caller TEXT, line INTEGER, col INTEGER, name TEXT, tier TEXT,
   targets TEXT, via TEXT DEFAULT 'rule'
@@ -35,6 +36,10 @@ CREATE INDEX IF NOT EXISTS call_sites_module ON call_sites(module);
 CREATE TABLE IF NOT EXISTS module_stats (
   module TEXT PRIMARY KEY, resolved INTEGER, ambiguous INTEGER,
   unresolved INTEGER, external INTEGER, parse_error TEXT, lang TEXT DEFAULT 'python'
+);
+-- AI explanations currently shown on the map (materialised from the AI cache, see trigpoint.ai)
+CREATE TABLE IF NOT EXISTS ai_notes (
+  id TEXT PRIMARY KEY, kind TEXT, title TEXT, summary TEXT, model TEXT
 );
 """
 
@@ -50,7 +55,7 @@ class IndexStore:
             self.conn.executescript(
                 "DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS symbols; "
                 "DROP TABLE IF EXISTS edges; DROP TABLE IF EXISTS module_stats; "
-                "DROP TABLE IF EXISTS call_sites; DELETE FROM meta;"
+                "DROP TABLE IF EXISTS call_sites; DROP TABLE IF EXISTS ai_notes; DELETE FROM meta;"
             )
             self.conn.executescript(SCHEMA)
 
@@ -71,7 +76,10 @@ class IndexStore:
             c = self.conn
             for t in ("files", "symbols", "module_stats", "call_sites"):
                 c.execute(f"DELETE FROM {t}")
-            c.execute("DELETE FROM edges WHERE source='static'")  # keep AI-inferred edges
+            # AI results are keyed by symbol ids that may be gone now; trigpoint.ai
+            # re-materialises them from its content-addressed cache after a re-index.
+            c.execute("DELETE FROM edges")
+            c.execute("DELETE FROM ai_notes")
             c.executemany("INSERT INTO files VALUES (?,?,?)",
                           [(p, s, m) for p, (s, m) in result.files.items()])
             c.executemany(
@@ -126,6 +134,29 @@ class IndexStore:
             if precise is not None:
                 c.execute("INSERT OR REPLACE INTO meta VALUES ('precise', ?)", (json.dumps(precise),))
 
+    def replace_ai(self, notes: list[dict], edges: list[dict]) -> None:
+        """Swap in the AI layer's notes (names/summaries) and inferred edges."""
+        with self._lock, self.conn:
+            c = self.conn
+            c.execute("DELETE FROM ai_notes")
+            c.execute("DELETE FROM edges WHERE source='ai'")
+            c.executemany("INSERT OR REPLACE INTO ai_notes VALUES (?,?,?,?,?)",
+                          [(n["id"], n["kind"], n.get("title", ""), n.get("summary", ""), n.get("model", ""))
+                           for n in notes])
+            c.executemany(
+                "INSERT INTO edges (src,dst,kind,tier,source,count,line,note) VALUES (?,?,'calls','inferred','ai',1,?,?)",
+                [(e["src"], e["dst"], e["line"], json.dumps(e["note"], ensure_ascii=False)) for e in edges],
+            )
+
+    def ai_notes(self) -> dict[str, dict]:
+        return {r["id"]: r for r in self.query("SELECT * FROM ai_notes")}
+
+    def ai_picks(self) -> dict[str, int]:
+        """Call sites the AI layer pinned to one candidate, per module."""
+        rows = self.query("SELECT json_extract(note, '$.module') m, COUNT(*) n FROM edges "
+                          "WHERE source='ai' AND json_extract(note, '$.type')='pick' GROUP BY m")
+        return {r["m"]: r["n"] for r in rows}
+
     def precise_info(self) -> dict | None:
         raw = self.get_meta("precise")
         return json.loads(raw) if raw else None
@@ -160,6 +191,14 @@ class IndexStore:
                 "call_sites": {k: r[k] or 0 for k in ("resolved", "ambiguous", "unresolved", "external")},
                 "coverage": round((r["resolved"] or 0) / inside, 3) if inside else None,
             })
+        picks = self.ai_picks()
+        picked = sum(picks.values())
+        ai = {
+            "notes": self.query("SELECT COUNT(*) n FROM ai_notes")[0]["n"],
+            "picked": picked,
+            "links": self.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] - picked,
+            "coverage": round((tiers["resolved"] + picked) / internal, 3) if internal else None,
+        }
         return {
             "root": self.get_meta("root"),
             "indexed_at": float(self.get_meta("indexed_at") or 0),
@@ -169,6 +208,7 @@ class IndexStore:
             "parse_errors": errors,
             "languages": languages,
             "precise": self.precise_info(),
+            "ai": ai,
         }
 
     def to_json(self) -> str:  # handy for debugging: `trigpoint index --json`

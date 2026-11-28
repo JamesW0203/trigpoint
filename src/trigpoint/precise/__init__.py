@@ -341,6 +341,7 @@ class Precise:
         self.detail = ""
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self.on_done = None  # called after a successful pass (the AI layer re-checks its results)
 
     def status(self) -> dict:
         return {"enabled": enabled(), "installed": installed(), "state": self.state,
@@ -367,10 +368,15 @@ class Precise:
                 self.state = "running"
                 result = run_precise(self.root, self.store, self.state_dir, self._progress, allow_cmake=asked)
                 self.state, self.detail = "done", ""
-                return result
             except Exception as e:  # surfaced in the UI and the CLI
                 self.state, self.detail = "error", str(e)
                 return None
+        if self.on_done is not None:
+            try:
+                self.on_done()
+            except Exception:
+                pass
+        return result
 
     def wait(self, timeout: float | None = None) -> None:
         if self._thread is not None:
