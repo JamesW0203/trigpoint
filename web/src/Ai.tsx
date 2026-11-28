@@ -169,6 +169,12 @@ export function AiChip({
               <div className="ai-key">
                 <p className="small">{ai.login_hint || "需要你自己的模型 API key（和问答共用，只填一次）："}</p>
                 {keyForm(() => api.aiPlan().then(onStatus, () => undefined))}
+                <button
+                  className="link small"
+                  onClick={() => api.recheckAgent().then(() => api.aiPlan()).then(onStatus, () => undefined)}
+                >
+                  我已经在终端登录好了
+                </button>
               </div>
             ) : !ai.enabled ? (
               <button className="primary" onClick={act(api.aiEnable)}>

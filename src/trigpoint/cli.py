@@ -18,6 +18,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -72,6 +73,21 @@ def _summary_line(summary: dict) -> str:
 # single instance per repository
 # --------------------------------------------------------------------------- #
 
+def _alive(pid) -> bool:
+    """Whether the process that wrote server.json still runs (POSIX; elsewhere: don't know, so no)."""
+    if os.name != "posix" or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, someone else's
+    except OSError:
+        return False
+    return True
+
+
 def _running_instance(root: Path) -> str | None:
     """URL of a Trigpoint already serving this repo, if any."""
     info_path = config.project_dir(root) / "server.json"
@@ -86,9 +102,10 @@ def _running_instance(root: Path) -> str | None:
         if status.get("root") == str(root):
             return url
     except TimeoutError:
-        return url  # it is there but busy: a second server on the same index would be worse
+        if _alive(info.get("pid")):
+            return url  # it is there but busy: a second server on the same index would be worse
     except urllib.error.URLError as e:
-        if isinstance(e.reason, TimeoutError):
+        if isinstance(e.reason, TimeoutError) and _alive(info.get("pid")):
             return url
     except Exception:
         pass

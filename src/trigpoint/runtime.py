@@ -57,7 +57,7 @@ def pi_version() -> str:
 # --------------------------------------------------------------------------- #
 
 def _parse_version(text: str) -> tuple[int, ...] | None:
-    text = text.strip().lstrip("v")
+    text = text.strip().lstrip("v").split("-")[0].split("+")[0]  # 1.8.0-beta.1, 1.7.0+build
     try:
         return tuple(int(x) for x in text.split(".")[:3])
     except ValueError:
@@ -185,6 +185,11 @@ def _version_text(v: tuple[int, ...]) -> str:
     return ".".join(map(str, v))
 
 
+def _explicit_pi() -> bool:
+    want = os.environ.get("TRIGPOINT_PI", "").strip()
+    return bool(want) and want.lower() != "bundled"
+
+
 def local_pi() -> tuple[Path | None, str]:
     """The user's own pi, if usable: (path, "") or (None, why not).
 
@@ -277,7 +282,7 @@ class Runtime:
         self.local_version = ""
         self.local_cmd: list[str] = []
         self.note = ""  # why a pi on PATH was not used
-        if self._use_local():
+        if self._use_local() or self.state == "error":
             return
         if pi_installed():
             node = find_node()
@@ -288,6 +293,8 @@ class Runtime:
         path, info = local_pi()
         if path is None:
             self.note = info
+            if _explicit_pi():  # the user named a pi: don't quietly download another one instead
+                self.state, self.detail = "error", info or "TRIGPOINT_PI 指定的 pi 用不了"
             return False
         self.local, self.local_version, self.note = path, info, ""
         self.local_cmd = local_command(path)  # once: on Windows it looks for Node
@@ -318,7 +325,7 @@ class Runtime:
             if self.state == "ready":
                 return
             self.state, self.detail = "preparing", "检查 pi"
-            if self._use_local():  # installed since we last looked
+            if self._use_local() or self.state == "error":  # installed since we last looked, or named
                 return
             try:
                 self.detail = "检查 Node.js"
