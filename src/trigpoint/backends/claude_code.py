@@ -131,7 +131,9 @@ class ClaudeSession(Session):
         self._dirty = True
         events = self.events
         deadline = time.time() + timeout
-        usage: dict[str, dict] = {}  # per assistant message id: the latest usage seen
+        usage: dict[str, dict] = {}  # per assistant message id: its usage so far
+        reported: set[str] = set()  # messages whose final usage was already yielded
+        current: str | None = None  # the message being streamed
         names: dict[str, str] = {}  # tool_use id -> tool name, to label the results
         model = self.backend.model()
         while True:
@@ -146,8 +148,9 @@ class ClaudeSession(Session):
                 continue
             t = ev.get("type")
             if t == "_exit":
-                if usage:
-                    yield self._usage_event(model, usage)
+                rest = {k: v for k, v in usage.items() if k not in reported}
+                if rest:
+                    yield self._usage_event(model, rest)
                 if not self._aborted:
                     tail = " / ".join(self.stderr_tail[-3:])
                     yield {"type": "error", "message": "Claude Code 意外退出" + (f"：{tail}" if tail else "")}
@@ -158,11 +161,23 @@ class ClaudeSession(Session):
                 d = e.get("delta") or {}
                 if e.get("type") == "content_block_delta" and d.get("type") == "text_delta":
                     yield {"type": "text_delta", "delta": d.get("text", "")}
+                elif e.get("type") == "message_start":
+                    msg = e.get("message") or {}
+                    current = msg.get("id")
+                    model = msg.get("model") or model
+                    if current:
+                        usage[current] = dict(msg.get("usage") or {})
+                elif e.get("type") == "message_delta" and current and e.get("usage"):
+                    # the final output count arrives here, after the content blocks (a tool call
+                    # included); report it now, since Trigpoint may end the process right after
+                    usage[current].update({k: v for k, v in e["usage"].items() if v is not None})
+                    reported.add(current)
+                    yield self._usage_event(model, {current: usage[current]})
             elif t == "assistant":
                 m = ev.get("message") or {}
                 model = m.get("model") or model
-                if m.get("id") and m.get("usage"):
-                    usage[m["id"]] = m["usage"]
+                if m.get("id") and m.get("usage") and m["id"] not in usage:
+                    usage[m["id"]] = dict(m["usage"])  # without partial messages: the best there is
                 for block in m.get("content") or []:
                     if block.get("type") == "tool_use":
                         name = (block.get("name") or "").removeprefix(PREFIX)
@@ -178,13 +193,18 @@ class ClaudeSession(Session):
             elif t == "system" and ev.get("subtype") == "api_retry":
                 yield {"type": "status", "text": f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）"}
             elif t == "result":
-                u = ev.get("usage") or {}
-                cost = ev.get("total_cost_usd")
-                yield {"type": "usage", "model": model,
-                       "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
-                       + int(u.get("cache_creation_input_tokens") or 0),
-                       "output_tokens": int(u.get("output_tokens") or 0),
-                       "cost_usd": float(cost) if cost else None}  # 0 = it couldn't price it: estimate
+                if reported:  # usage went out per message: add what is left, at list price
+                    rest = {k: v for k, v in usage.items() if k not in reported}
+                    if rest:
+                        yield self._usage_event(model, rest)
+                else:  # the turn's totals, with Claude Code's own cost when it has one
+                    u = ev.get("usage") or {}
+                    cost = ev.get("total_cost_usd")
+                    yield {"type": "usage", "model": model,
+                           "input_tokens": int(u.get("input_tokens") or 0)
+                           + int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
+                           "output_tokens": int(u.get("output_tokens") or 0),
+                           "cost_usd": float(cost) if cost else None}  # 0 = it couldn't price it: estimate
                 if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                     errs = ev.get("errors") or []
                     yield {"type": "error", "message": str(ev.get("result") or "; ".join(map(str, errs))
@@ -224,8 +244,13 @@ class ClaudeSession(Session):
                     self.proc.stdin.close()
                     self.proc.wait(3)
                 except Exception:
+                    pass
+                if self.proc.poll() is None:  # didn't exit on its own: no orphans
                     _end(self.proc, force=True)
-                    self.proc.wait(3)
+                    try:
+                        self.proc.wait(3)
+                    except subprocess.TimeoutExpired:
+                        pass
             self.proc = None
 
 

@@ -61,8 +61,13 @@ for line in sys.stdin:
         bad = {"summary": "Does thi"}
         attempts = [bad] * 4 if "garbage" in msg else [bad, good] if "retry" in msg else [good]
         for n, args in enumerate(attempts):
-            emit({"type": "assistant", "message": {"id": f"m{n}", "model": model, "usage": usage, "content": [
+            # as with --include-partial-messages: the final output count comes after the tool call
+            emit({"type": "stream_event", "event": {"type": "message_start", "message": {
+                "id": f"m{n}", "model": model, "usage": {**usage, "output_tokens": 1}}}})
+            emit({"type": "assistant", "message": {"id": f"m{n}", "model": model,
+                                                   "usage": {**usage, "output_tokens": 1}, "content": [
                 {"type": "tool_use", "id": f"t{n}", "name": f"mcp__trigpoint__{submit}", "input": args}]}})
+            emit({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 30}}})
             res = rpc(3 + n, "tools/call", {"name": submit, "arguments": args})["result"]
             emit({"type": "user", "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": f"t{n}", "is_error": res["isError"], "content": res["content"]}]}})

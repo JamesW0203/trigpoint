@@ -94,7 +94,7 @@ _AUTH = re.compile(_status("401", "403") + r"|authentication_error|permission_er
                    r"invalid api key|\bunauthori[sz]ed\b|not logged in|please run /login|credit balance", re.I)
 _RATE = re.compile(_status("429", "529") + r"|rate_limit_error|rate.?limit(ed)?\b|overloaded|too many requests", re.I)
 _CONTENT = re.compile(_status("400", "413", "422") + r"|invalid_request_error|prompt is too long|too long for|"
-                      r"context (length|window)|maximum context|refus", re.I)
+                      r"context (length|window)|maximum context|refusal|model refused|refused to", re.I)
 
 
 def classify(message: str) -> LLMError:
@@ -214,13 +214,20 @@ class LLM:
             calls: dict = {}  # tool call id -> the arguments the model sent
             rejected: list[str] = []  # why submit calls were turned down
             early = self.backend.submit_checked_like_trigpoint
+            stop_next = False
             for ev in session.prompt(prompt, timeout=REQUEST_TIMEOUT):
                 t = ev["type"]
+                if stop_next:
+                    stop_next = False
+                    session.abort()
                 if t == "tool" and ev.get("name") == tool:
                     calls[ev.get("id")] = ev.get("input")
                     if early and got is None and not agent_tools.check_answer(tool, ev.get("input")):
-                        got = ev.get("input")  # the plugin will accept it too: stop before another turn
-                        session.abort()
+                        # the plugin will accept it too, and holds its reply so no other turn starts:
+                        # stop at the next event, which brings the message's final token count
+                        got = ev.get("input")
+                        stop_next = True
+                        continue
                 elif t == "tool_end" and ev.get("name") == tool and got is None:
                     # only a call the tool accepted: pi and the MCP server check the schema first and
                     # send an invalid (or cut-off) answer back to the model, which then tries again

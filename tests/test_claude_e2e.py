@@ -86,6 +86,8 @@ def test_claude_code_explains_through_the_submit_tool(tmp_path, mock_api):
     assert declared == {f"mcp__trigpoint__{n}" for n in agent_tools.SUBMIT_TOOL_NAMES}  # as asked: both
     assert [sum(m["role"] == "user" for m in b["messages"]) for b in mock_api.LOG] == [1, 1]  # a fresh conversation per question
     assert llm.usage.calls == 2
+    # the final output count (message_delta: 20) is counted, not the interim one (message_start: 1)
+    assert llm.usage.input_tokens == 20 and llm.usage.output_tokens == 40
 
 
 def test_claude_code_sends_an_invalid_answer_back_to_the_model(tmp_path, mock_api):
@@ -122,3 +124,14 @@ def test_the_users_own_claude_md_is_not_sent(tmp_path, mock_api, monkeypatch):
     finally:
         llm.close()
     assert mock_api.LOG and "MARKER-GLOBAL-INSTRUCTIONS" not in str(mock_api.LOG)
+
+    # control: the same run without the switches does send it, so the check above means something
+    from trigpoint.backends import claude_code
+    monkeypatch.setattr(claude_code, "QUIET_ENV", {})
+    mock_api.LOG.clear()
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
+    finally:
+        llm.close()
+    assert "MARKER-GLOBAL-INSTRUCTIONS" in str(mock_api.LOG)

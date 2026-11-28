@@ -138,6 +138,9 @@ def test_error_text_is_classified_by_what_it_says():
         "EACCES: permission denied, open '/home/u/.pi/agent/sessions'": LLMError,
         "Unexpected token } in JSON at position 401": LLMError,
         "socket hang up after 400 ms": LLMError,
+        "connect ECONNREFUSED 127.0.0.1:443": LLMError,
+        "Connection refused": LLMError,
+        "stop_reason: refusal": ContentError,
     }
     for text, cls in cases.items():
         assert type(classify(text)) is cls, text
@@ -329,6 +332,7 @@ def test_claude_code_answers_through_the_submit_tool(tmp_path, claude_cli):
     assert len(runs) >= 2
     assert sorted(runs[0]["tools"]) == sorted(SUBMIT_TOOLS)
     assert llm.usage.calls == 2 and llm.usage.input_tokens == 200
+    assert llm.usage.output_tokens == 60  # the final counts, not the interim ones
 
 
 def test_claude_code_retries_an_answer_the_mcp_server_rejected(tmp_path, claude_cli):
