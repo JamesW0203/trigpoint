@@ -472,3 +472,43 @@ def test_a_dispatch_table_link_lands_on_the_line_that_names_the_target(tmp_path,
     explain(p)
     rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
     assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("ops.run", "calc.add", 6)]
+
+
+def test_automatic_runs_do_not_resend_content_that_keeps_failing(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+
+    def respond(body):
+        if "Module `shop.payments.fees`" in body["messages"][0]["content"]:
+            return {"__status__": 400}
+        return mock_claude.default_respond(body)
+
+    claude.RESPOND = respond
+    p = project_for(sample_root)
+    explain(p)
+    explain(p)  # failed twice on the same content
+    n = len(claude.LOG)
+    assert p.ai.start(auto=True) is True
+    p.ai.wait(30)
+    assert not any("Module `shop.payments.fees`" in b["messages"][0]["content"] for b in claude.LOG[n:])
+    explain(p)  # an explicit run still tries it
+    assert any("Module `shop.payments.fees`" in b["messages"][0]["content"] for b in claude.LOG[n:])
+
+
+def test_line_numbers_match_the_index_past_a_form_feed(tmp_path, claude):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "w.py").write_text("import threading\n\x0c\n\ndef loop():\n    return 1\n\n\ndef start():\n"
+                               "    t = threading.Thread(target=loop)\n    return t\n")
+
+    def respond(body):
+        if "Name each directory" in body["messages"][0]["content"]:
+            return {"groups": []}
+        return {"summary": "", "symbols": [], "calls": [], "links": [
+            {"from": "w.start", "to": "loop", "kind": "callback", "line": 9,
+             "quote": "t = threading.Thread(target=loop)", "reason": "thread target"}]}
+
+    claude.RESPOND = respond
+    p = project_for(root)
+    explain(p)
+    rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
+    assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("w.start", "w.loop", 9)]

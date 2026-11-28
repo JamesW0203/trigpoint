@@ -82,7 +82,9 @@ class Usage:
     @property
     def cost_usd(self) -> float | None:
         """Cost at list prices, or None if some model's price is unknown."""
-        if any(price(m) is None for m in self.by_model):
+        with self._lock:
+            models = list(self.by_model)
+        if any(price(m) is None for m in models):
             return None
         return self.budget_usd
 
@@ -90,7 +92,9 @@ class Usage:
     def budget_usd(self) -> float:
         """What the budget counts: list prices, unknown models at the highest known price."""
         total = 0.0
-        for m, (i, o) in self.by_model.items():
+        with self._lock:
+            rows = [(m, i, o) for m, (i, o) in self.by_model.items()]
+        for m, i, o in rows:
             p = price(m) or UNKNOWN_PRICE
             total += i / 1e6 * p[0] + o / 1e6 * p[1]
         return round(total, 4)

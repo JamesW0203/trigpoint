@@ -120,7 +120,7 @@ def _first_line(doc: str) -> str:
 
 def module_prompt(repo: str, mod: dict, symbols: list[dict], source: str, sites: list[dict],
                   summarize: list[str]) -> str:
-    lines = source.splitlines()
+    lines = source.split("\n")  # numbered the way the index numbers lines
     numbered = []
     used = 0
     cut_at = None

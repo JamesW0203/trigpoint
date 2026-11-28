@@ -29,7 +29,7 @@ import re
 import sqlite3
 import threading
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from pathlib import Path
 
 from trigpoint import config, graph
@@ -376,7 +376,7 @@ class AiLayer:
         self.state, self.detail = "running", "准备中"
         stop = threading.Event()  # each run has its own: a stopped run that is still finishing stays stopped
         self._stop = stop
-        self._thread = threading.Thread(target=self.run, args=(stop,), daemon=True, name="trigpoint-ai")
+        self._thread = threading.Thread(target=self.run, args=(stop, auto), daemon=True, name="trigpoint-ai")
         self._thread.start()
         return True
 
@@ -390,18 +390,20 @@ class AiLayer:
         if self._thread is not None:
             self._thread.join(timeout)
 
-    def run(self, stop: threading.Event | None = None) -> dict | None:
-        """Blocking. Returns the run's record, or None on error."""
+    def run(self, stop: threading.Event | None = None, auto: bool = False) -> dict | None:
+        """Blocking. Returns the run's record, or None on error. ``auto`` skips content that
+        has already failed GIVE_UP_AFTER times (it would most likely fail, and cost, again)."""
         if stop is None:
             stop = self._stop = threading.Event()
         with self._run_lock:
             if stop.is_set():
+                self.state, self.detail = "idle", "已停止"
                 return None  # stopped before it got the lock
             try:
                 self.state = "running"
                 self.errors = []
                 self.cache.set_meta("paused", "0")
-                return self._run(stop)
+                return self._run(stop, auto)
             except Exception as e:  # surfaced in the UI and the CLI
                 self.state, self.detail = "error", str(e)
                 return None
@@ -414,14 +416,15 @@ class AiLayer:
             self.detail = "等精确解析完成"
             time.sleep(1)
 
-    def _run(self, stop: threading.Event) -> dict:
+    def _run(self, stop: threading.Event, auto: bool = False) -> dict:
         key = config.api_key()
         if not key:
             raise LLMError("没有 Anthropic API key")
         self._wait_for_precise(stop)
         plan = self.refresh(estimate=True)
         mod_hits = self.cache.get_many(list(plan.module_keys.values()))
-        todo_m = sorted((mid for mid, k in plan.module_keys.items() if k not in mod_hits),
+        todo_m = sorted((mid for mid, k in plan.module_keys.items()
+                         if k not in mod_hits and not (auto and self._given_up(k))),
                         key=lambda mid: (-plan.degree.get(mid, 0), mid))
         usage = Usage()
         llm = self._llm = LLM(key, usage=usage)
@@ -434,7 +437,6 @@ class AiLayer:
         paused = False
         if todo_m:
             self.detail = f"解释模块 0/{len(todo_m)}"
-            pool = ThreadPoolExecutor(max_workers=max(1, CONCURRENCY))
             try:
                 queue = list(todo_m)
                 limited: dict[str, int] = {}
@@ -447,7 +449,7 @@ class AiLayer:
                             paused = True
                             break
                         mid = queue.pop(0)
-                        running[pool.submit(self._explain_module, llm, plan, mid, stop)] = mid
+                        running[_spawn(self._explain_module, llm, plan, mid, stop)] = mid
                     if not running:
                         break
                     finished, _ = wait(running, timeout=0.5, return_when=FIRST_COMPLETED)
@@ -486,8 +488,6 @@ class AiLayer:
                 stop.set()
                 llm.close()
                 raise
-            finally:
-                pool.shutdown(wait=not stop.is_set(), cancel_futures=True)
         done_g = failed_g = 0
         if not paused and not stop.is_set() and plan.group_keys and streak < MAX_CONSECUTIVE_FAILURES:
             self.detail = "给目录起名"
@@ -543,7 +543,7 @@ class AiLayer:
         store = self.store
         mod = next(m for m in plan.modules if m["id"] == mid)
         source = plan.sources.get(mid, "")
-        lines = source.splitlines()
+        lines = source.split("\n")  # the index counts "\n" only (not \f, lone \r, \u2028…)
         symbols = store.query("SELECT id, kind, name, line, end_line, loc, signature FROM symbols "
                               "WHERE module=? AND kind!='module' ORDER BY line", (mid,))
         cut = _cut_line(source)
@@ -622,6 +622,23 @@ class AiLayer:
         return done, failed, False
 
 
+def _spawn(fn, *args) -> Future:
+    """Run one request on a daemon thread. A ThreadPoolExecutor's workers are joined when the
+    interpreter exits, so a request stuck in a socket read would hold up Ctrl+C."""
+    fut: Future = Future()
+
+    def go():
+        if not fut.set_running_or_notify_cancel():
+            return
+        try:
+            fut.set_result(fn(*args))
+        except BaseException as e:
+            fut.set_exception(e)
+
+    threading.Thread(target=go, daemon=True, name="trigpoint-ai-request").start()
+    return fut
+
+
 def _groups_todo(plan: Plan, grp_hits: dict, mod_hits: dict) -> list[str]:
     """Directories with no name yet, or named without a module that has since been explained."""
     out = []
@@ -634,7 +651,7 @@ def _groups_todo(plan: Plan, grp_hits: dict, mod_hits: dict) -> list[str]:
 
 def _cut_line(source: str) -> int:
     used = 0
-    for i, line in enumerate(source.splitlines(), 1):
+    for i, line in enumerate(source.split("\n"), 1):
         used += len(line) + 1
         if used > prompts.SOURCE_CHARS:
             return i - 1
