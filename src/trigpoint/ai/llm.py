@@ -163,6 +163,7 @@ class LLM:
     def _acquire(self, setup: tuple[str, tuple[str, ...]]) -> Session:
         """An idle session set up with (system prompt, tools), opening one while the pool has room."""
         while True:
+            old = None
             with self._lock:
                 if self._closed:
                     raise LLMError("已停止")
@@ -173,13 +174,17 @@ class LLM:
                 if len(self._all) >= self.size and self._idle:
                     _, old = self._idle.pop(0)  # pool full of other setups: replace an idle one
                     self._all.remove(old)
-                    old.close()
+                s = None
                 if len(self._all) < self.size:
                     s = self.backend.open_session(system=setup[0], tools=list(setup[1]), cwd=self.cwd,
                                                   thinking=thinking(), model=model_override())
                     self._all.append(s)
-                    return s
-                self._freed.wait(0.5)
+                else:
+                    self._freed.wait(0.5)
+            if old is not None:
+                old.close()  # outside the lock: it can wait seconds for the process to end
+            if s is not None:
+                return s
 
     def _release(self, setup: tuple[str, tuple[str, ...]], session: Session) -> None:
         if not self._closed:

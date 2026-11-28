@@ -339,6 +339,25 @@ def test_claude_code_retries_an_answer_the_mcp_server_rejected(tmp_path, claude_
         llm.close()
 
 
+def test_claude_code_gives_up_on_answers_that_keep_failing(tmp_path, claude_cli):
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        with pytest.raises(ContentError, match="不符合格式"):
+            llm.submit("sys", "garbage", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+    finally:
+        llm.close()
+
+
+def test_a_zero_cost_from_claude_code_is_estimated_not_free(tmp_path, claude_cli):
+    # Claude Code reports 0 for a model it has no price for: the budget must still count it
+    s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        [usage] = [e for e in s.prompt("unpriced please", timeout=30) if e["type"] == "usage"]
+    finally:
+        s.close()
+    assert usage["cost_usd"] is None and usage["input_tokens"] == 100
+
+
 def test_claude_code_errors_are_classified(tmp_path, claude_cli):
     llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
     try:

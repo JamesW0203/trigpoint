@@ -106,8 +106,11 @@ def main() -> None:
             # the agent can't start (and bill) another turn first. It ends this process with it.
             time.sleep(HOLD_ACCEPTED)
         if resp is not None:
-            out.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            out.flush()
+            try:
+                out.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                out.flush()
+            except OSError:  # the agent is gone (Trigpoint ended it after the answer): so are we
+                return
 
 
 if __name__ == "__main__":

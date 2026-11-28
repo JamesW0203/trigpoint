@@ -58,7 +58,8 @@ for line in sys.stdin:
     if submit:
         good = {"summary": "Does things.", "symbols": [], "calls": [], "links": []} \
             if submit == "tp_submit_module" else {"groups": []}
-        attempts = [{"summary": "Does thi"}, good] if "retry" in msg else [good]
+        bad = {"summary": "Does thi"}
+        attempts = [bad] * 4 if "garbage" in msg else [bad, good] if "retry" in msg else [good]
         for n, args in enumerate(attempts):
             emit({"type": "assistant", "message": {"id": f"m{n}", "model": model, "usage": usage, "content": [
                 {"type": "tool_use", "id": f"t{n}", "name": f"mcp__trigpoint__{submit}", "input": args}]}})
@@ -72,4 +73,4 @@ for line in sys.stdin:
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
                                                 "delta": {"type": "text_delta", "text": d}}})
     emit({"type": "result", "subtype": "success", "is_error": False, "result": "答案是 `shop.api.checkout`",
-          "usage": usage, "total_cost_usd": 0.0021})
+          "usage": usage, "total_cost_usd": 0 if "unpriced" in msg else 0.0021})

@@ -184,7 +184,7 @@ class ClaudeSession(Session):
                        "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
                        + int(u.get("cache_creation_input_tokens") or 0),
                        "output_tokens": int(u.get("output_tokens") or 0),
-                       "cost_usd": float(cost) if cost is not None else None}
+                       "cost_usd": float(cost) if cost else None}  # 0 = it couldn't price it: estimate
                 if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                     errs = ev.get("errors") or []
                     yield {"type": "error", "message": str(ev.get("result") or "; ".join(map(str, errs))
