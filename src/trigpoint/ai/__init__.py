@@ -511,11 +511,21 @@ class AiLayer:
         summary_of = {mid: (mod_res.get(k) or {}).get("summary", "") for mid, k in plan.module_keys.items()}
         names = {gid: (grp_hits.get(k) or {}).get("name", "") for gid, k in plan.group_keys.items()}
         done = failed = 0
+        # A name is cached by membership alone, so it must not be made from half the picture: a directory
+        # waits while any of its modules (failed this run) or subdirectories still lack an explanation.
+        waiting: set[str] = set()
         by_depth: dict[int, list[str]] = {}
         for gid in todo:
             by_depth.setdefault(plan.depth(gid), []).append(gid)
         for depth in sorted(by_depth, reverse=True):  # leaves first, so parents see their children's names
-            ids = sorted(by_depth[depth])
+            ids = []
+            for gid in sorted(by_depth[depth]):
+                g = plan.groups[gid]
+                if (any(plan.module_keys[m] not in mod_res for m in g["modules"] if m in plan.module_keys)
+                        or any(c in waiting or not names.get(c) for c in g["children"])):
+                    waiting.add(gid)
+                else:
+                    ids.append(gid)
             for i in range(0, len(ids), prompts.GROUP_BATCH):
                 if stop.is_set():
                     return done, failed, False

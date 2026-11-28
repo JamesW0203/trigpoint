@@ -316,6 +316,7 @@ def cmd_explain(args) -> int:
     url = _running_instance(root)
     if url:
         # one process per repo: let the open map do the run, so the two don't race on the cache
+        print(ai.WHAT_IS_SENT)
         try:
             st = _post(f"{url}/api/ai/enable")
         except Exception as e:

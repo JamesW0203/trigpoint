@@ -142,7 +142,8 @@ def create_app(project: Project) -> FastAPI:
         if ai.globally_off():
             raise HTTPException(409, "AI 解释被环境变量 TRIGPOINT_AI=0 关闭了")
         ai.set_enabled(project.root, True)
-        project.ai.refresh()
+        if not project.ensure_index():  # line numbers and spans must match the files that get sent
+            project.ai.refresh()
         project.ai.start()
         return project.ai.status()
 
@@ -150,6 +151,7 @@ def create_app(project: Project) -> FastAPI:
     def ai_run(request: Request):
         """Continue after the budget paused a run, or retry after an error."""
         _require_local_header(request)
+        project.ensure_index()
         project.ai.start()
         return project.ai.status()
 

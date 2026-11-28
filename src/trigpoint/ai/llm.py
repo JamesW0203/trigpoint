@@ -43,8 +43,11 @@ def model() -> str:
     return os.environ.get("TRIGPOINT_AI_MODEL") or config.load_config().get("ai_model") or DEFAULT_MODEL
 
 
-def effort() -> str:
-    return os.environ.get("TRIGPOINT_AI_EFFORT") or DEFAULT_EFFORT
+def effort() -> str | None:
+    """None (TRIGPOINT_AI_EFFORT=off) sends a plain request: no effort, no fallback beta.
+    An escape hatch if a model or SDK version rejects those parameters."""
+    v = os.environ.get("TRIGPOINT_AI_EFFORT") or DEFAULT_EFFORT
+    return None if v.lower() in ("off", "none", "0") else v
 
 
 def price(model_id: str) -> tuple[float, float] | None:
@@ -106,9 +109,12 @@ class LLM:
             "max_tokens": max_tokens,
             "system": system,
             "messages": [{"role": "user", "content": prompt}],
-            "output_config": {"effort": effort(), "format": {"type": "json_schema", "schema": schema}},
+            "output_config": {"format": {"type": "json_schema", "schema": schema}},
         }
-        if self.model in FALLBACK_MODELS:
+        eff = effort()
+        if eff is not None:
+            kwargs["output_config"]["effort"] = eff
+        if eff is not None and self.model in FALLBACK_MODELS:
             kwargs["betas"] = [FALLBACK_BETA]
             kwargs["fallbacks"] = "default"
         a = self._anthropic

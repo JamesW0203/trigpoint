@@ -305,3 +305,44 @@ def test_a_budget_pause_survives_a_restart(sample_root, claude, monkeypatch):
     assert q.ai.start() is True  # the user's "continue"
     q.ai.wait(30)
     assert q.ai.state == "done" and not q.ai._paused()
+
+
+def test_a_directory_waits_until_its_modules_are_explained(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+
+    def respond(body):
+        if "Module `shop.payments." in body["messages"][0]["content"]:
+            return {"__status__": 400}
+        return mock_claude.default_respond(body)
+
+    claude.RESPOND = respond
+    p = project_for(sample_root)
+    explain(p)
+    ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
+    named = {g["id"]: g["ai_name"] for g in ov["groups"]}
+    assert not named["pkg:shop/payments"] and not named.get("pkg:shop")  # nor its parent
+    assert p.ai.pending["groups"] >= 2
+    claude.RESPOND = mock_claude.default_respond
+    explain(p)
+    ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
+    assert next(g for g in ov["groups"] if g["id"] == "pkg:shop/payments")["ai_name"] == "名字:shop/payments"
+    assert p.ai.pending["groups"] == 0
+
+
+def test_effort_off_sends_a_plain_request(sample_root, claude, monkeypatch):
+    monkeypatch.setenv("TRIGPOINT_AI_EFFORT", "off")
+    explain(project_for(sample_root))
+    req = claude.LOG[0]
+    assert "effort" not in req["output_config"] and "fallbacks" not in req
+    assert req["output_config"]["format"]["type"] == "json_schema"
+
+
+def test_explain_cli_hands_off_to_an_open_map(sample_root, claude, monkeypatch, capsys):
+    from trigpoint import cli
+    posted = []
+    monkeypatch.setattr(cli, "_running_instance", lambda root: "http://127.0.0.1:1")
+    monkeypatch.setattr(cli, "_post", lambda url: posted.append(url) or {"state": "running", "detail": "准备中"})
+    assert cli.main(["explain", str(sample_root)]) == 0
+    assert posted == ["http://127.0.0.1:1/api/ai/enable"] and not claude.LOG
+    out = capsys.readouterr().out
+    assert ai.WHAT_IS_SENT in out and "已经在为" in out
