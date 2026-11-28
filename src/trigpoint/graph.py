@@ -154,7 +154,7 @@ def module_view(store: IndexStore, module: str) -> dict | None:
                 other = store.symbol(sid)
                 if other:
                     external[sid] = {"id": sid, "label": _external_label(other),
-                                     "kind": "external", "module": other["module"],
+                                     "kind": "external", "module": other["module"], "file": other["file"],
                                      "direction": "in" if end == "src" else "out"}
         edges.append({"id": f"{r['src']}->{r['dst']}:{r['kind']}:{r['tier']}", "source": r["src"],
                       "target": r["dst"], "kind": r["kind"], "tier": r["tier"], "count": r["n"]})

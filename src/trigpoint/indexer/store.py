@@ -9,7 +9,7 @@ from pathlib import Path
 
 from trigpoint.indexer.model import TIERS, CallSite, IndexResult, call_edges
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4  # 4: Python namespace subpackages keep their package prefix
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);

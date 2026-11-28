@@ -110,7 +110,7 @@ class Cache:
 # --------------------------------------------------------------------------- #
 
 SUMMARIZED_KINDS = ("class", "function", "method", "object")
-# Tests are hidden on the map by default, so they are not worth paying for (same rule as the UI).
+# Tests are hidden on the map by default, so they are not worth paying for (same rule as the UI's isTestModule).
 TEST_PARTS = {"tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"}
 
 
@@ -125,8 +125,9 @@ class Plan:
     def __init__(self, store: IndexStore, root: Path):
         self.store, self.root = store, root
         lang = prompts.output_language()
+        # judged by file path like the UI: a Python id drops non-package directories (tests/x/app.py is `x.app`)
         self.modules = [m for m in store.query("SELECT * FROM symbols WHERE kind='module' ORDER BY id")
-                        if not is_test(m["id"])]
+                        if not is_test(m["file"])]
         self.sources: dict[str, str] = {}
         self.module_keys: dict[str, str] = {}
         for m in self.modules:

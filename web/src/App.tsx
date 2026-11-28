@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { api, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
-import { MapView } from "./MapView";
+import { isTestModule, MapView } from "./MapView";
 import { AskPanel, KeyForm, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
 import { AiChip } from "./Ai";
 
@@ -134,7 +134,24 @@ export function App() {
   );
 
   const s = status?.summary;
-  const cov = s?.coverage;
+  // The headline rate follows the map: with tests hidden, test code (pytest fixtures, mocks)
+  // doesn't drag the number down. flask is 33% with its tests and 55% without.
+  const shown = useMemo(() => {
+    if (!overview || !hideTests) return null;
+    let res = 0;
+    let picked = 0;
+    let internal = 0;
+    for (const n of overview.nodes) {
+      if (isTestModule(n.file)) continue;
+      res += n.call_sites.resolved;
+      picked += n.ai_picked ?? 0;
+      internal += n.call_sites.resolved + n.call_sites.ambiguous + n.call_sites.unresolved;
+    }
+    return internal ? { cov: res / internal, aiCov: (res + picked) / internal } : { cov: null, aiCov: null };
+  }, [overview, hideTests]);
+  const cov = shown ? shown.cov : s?.coverage;
+  // the same rate counting call sites the AI pinned to one candidate (shown next to it, never instead of it)
+  const aiCov = shown ? shown.aiCov : s?.ai?.coverage ?? null;
   return (
     <div className="app">
       <header>
@@ -182,10 +199,13 @@ export function App() {
             className="stats"
             title={[
               "调用边解析率 = 已解析调用点 /（已解析 + 多候选 + 未解析）。外部库和内置函数的调用不计入。",
+              ...(hideTests && overview
+                ? [`这里不含测试代码（和地图一致）；含测试是 ${s.coverage == null ? "—" : `${(s.coverage * 100).toFixed(0)}%`}，下面按语言的数字也含测试。`]
+                : []),
               ...(s.ai && (s.ai.picked || s.ai.links)
                 ? [
                     `AI 推断：${s.ai.picked} 个调用点从候选里选定了目标，另有 ${s.ai.links} 条静态分析看不到的依赖。` +
-                      `算上 AI 选定的调用点，解析率 ${s.ai.coverage == null ? "—" : `${(s.ai.coverage * 100).toFixed(0)}%`}（AI 推断不一定对，图上用紫色点线单独标出）。`,
+                      `算上 AI 选定的调用点，解析率 ${aiCov == null ? "—" : `${(aiCov * 100).toFixed(0)}%`}（AI 推断不一定对，图上用紫色点线单独标出）。`,
                   ]
                 : []),
               ...(s.languages ?? []).map(
@@ -197,8 +217,8 @@ export function App() {
               ? (s.languages ?? []).map((l) => `${LANG_NAME[l.lang] ?? l.lang} ${l.modules}`).join(" · ")
               : `${s.counts.module ?? 0} 模块`}{" "}
             · 解析率 {cov == null ? "—" : `${(cov * 100).toFixed(0)}%`}
-            {s.ai && s.ai.picked > 0 && s.ai.coverage != null && (
-              <span className="ai-cov">（含 AI 推断 {(s.ai.coverage * 100).toFixed(0)}%）</span>
+            {s.ai && s.ai.picked > 0 && aiCov != null && (
+              <span className="ai-cov">（含 AI 推断 {(aiCov * 100).toFixed(0)}%）</span>
             )}
           </div>
         )}
