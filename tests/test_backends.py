@@ -209,6 +209,29 @@ def test_a_recheck_during_a_background_probe_gets_a_fresh_answer(local_pi, monke
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_a_saved_key_that_pis_default_model_cannot_use_is_explained(local_pi, monkeypatch):
+    monkeypatch.setenv("FAKE_PI_MODEL", "openai/gpt-5")  # pi's default, not logged in
+    monkeypatch.setenv("FAKE_PI_FAIL_AUTH", "1")
+    pi_settings(defaultProvider="openai", defaultModel="gpt-5")
+    config.save_api_key("sk-ant-saved-0000000000000000")
+    b = PiBackend()
+    assert not b.has_credentials()
+    assert "openai/gpt-5" in b.login_hint() and "TRIGPOINT_MODEL=anthropic/" in b.login_hint()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_pi_is_asked_in_the_background_as_soon_as_it_is_ready(local_pi, tmp_path):
+    import time
+    b = PiBackend()
+    b.prepare_async()
+    deadline = time.time() + 10
+    while b._auth_cache is None and time.time() < deadline:
+        time.sleep(0.05)
+    assert b._auth_cache is not None
+    assert [c["type"] for c in read_log(tmp_path / "pi.log")][:1] == ["probe"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
 def test_a_pi_on_path_that_is_not_pi_says_so(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()

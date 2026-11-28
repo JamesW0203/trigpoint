@@ -40,7 +40,8 @@ if "--version" in argv:
     sys.exit(0)
 if argv[:2] == ["auth", "check"] or argv[2:4] == ["auth", "check"]:  # maybe after --agent-dir X
     log({"type": "auth", "argv": argv, "agent_dir": os.environ.get("PI_CODING_AGENT_DIR")})
-    ready = "ANTHROPIC_API_KEY" in os.environ or os.environ.get("FAKE_PI_AUTH") == "1"
+    ready = ("ANTHROPIC_API_KEY" in os.environ or os.environ.get("FAKE_PI_AUTH") == "1") \
+        and not os.environ.get("FAKE_PI_FAIL_AUTH")
     print(json.dumps({"status": "ready" if ready else "not_ready"}))
     sys.exit(0 if ready else 1)
 PROBE = "--extension" not in argv  # Trigpoint asking pi which model it will use

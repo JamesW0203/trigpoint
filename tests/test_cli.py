@@ -32,6 +32,14 @@ def test_a_busy_trigpoint_counts_as_running_but_a_stale_file_does_not(sample_roo
     monkeypatch.setattr(cli.urllib.request, "urlopen", slow)
     path = _server_json(sample_root, 7999, os.getpid())  # this process: alive
     assert cli._running_instance(sample_root) == "http://127.0.0.1:7999" and path.exists()
+    import urllib.error
+
+    def slow_connect(*a, **k):
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", slow_connect)
+    assert cli._running_instance(sample_root) == "http://127.0.0.1:7999" and path.exists()
+    monkeypatch.setattr(cli.urllib.request, "urlopen", slow)
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     path = _server_json(sample_root, 7999, dead.pid)  # left behind by a killed Trigpoint

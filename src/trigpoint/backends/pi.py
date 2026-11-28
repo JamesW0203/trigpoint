@@ -266,6 +266,8 @@ class PiBackend(Backend):
 
     def prepare_async(self) -> None:
         self.runtime.prepare_async()
+        if self.ready() and self._auth_cache is None:
+            self._refresh_async(self._probe_key())  # ask pi now, while the index is built
 
     def preparing(self) -> bool:
         return self.runtime.state in ("idle", "preparing")
@@ -414,6 +416,10 @@ class PiBackend(Backend):
     def login_hint(self) -> str:
         if self.probe_error:
             return self.probe_error + "。可以用 TRIGPOINT_PI 指定 pi 的路径，或设 TRIGPOINT_PI=bundled 用内置的 pi。"
+        default = self.pi_default_model()
+        if default and config.api_key() and not config.model() and not default.startswith("anthropic/"):
+            return (f"pi 的默认模型是 {default}，但 pi 还没有它的登录；Trigpoint 里存的 Anthropic key 用不到它。"
+                    "在终端运行 pi 输入 /login 登录，或设 TRIGPOINT_MODEL=anthropic/claude-opus-5-5 改用这个 key。")
         return ("pi 还没有能用的模型：在终端运行 pi，输入 /login 登录一个模型服务商"
                 "（或运行 pi auth login <服务商>），也可以在这里填一个 Anthropic API key。")
 
