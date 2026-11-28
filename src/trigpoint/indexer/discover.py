@@ -9,7 +9,7 @@ SKIP_DIRS = {
     "__pycache__", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
     "build", "dist", "site-packages", ".eggs", ".idea", ".vscode", ".trigpoint",
     ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".output", "coverage",
-    "storybook-static", "third_party", "third-party", "3rdparty", "vendor",
+    "storybook-static", "third_party", "third-party", "thirdparty", "3rdparty", "vendor",
 }
 
 # extension -> language. The language names are what the UI and summary show.

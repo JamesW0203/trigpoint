@@ -20,17 +20,21 @@ compiler and linker would see:
 
 Methods defined outside their class (``void Foo::bar() {}``) are indexed in
 the file that defines them; their id carries the class (``a.cpp#ns::Foo::bar``).
-Macros are not expanded, so calls hidden in macros are not seen.
+Macros are not expanded, so calls hidden in macros are not seen; decoration
+macros (``SPDLOG_API``, ``FMT_INLINE``, namespace BEGIN/END macros) are blanked
+first so the declarations behind them still parse (see ``c_macros``).
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from trigpoint.indexer.c_macros import Macros
 from trigpoint.indexer.model import (
     CallSite,
     Edge,
@@ -104,12 +108,19 @@ def _plain(name: str) -> str:
     return "".join(out).strip()
 
 
-def _doc_before(node) -> str:
+def _comment_text(node, raw: bytes) -> str:
+    """A comment as written: from the original bytes, not the macro-blanked ones."""
+    if raw:
+        return raw[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
+    return _text(node)
+
+
+def _doc_before(node, raw: bytes = b"") -> str:
     prev = node.prev_sibling
     if prev is None or prev.type != "comment" or prev.end_point[0] < node.start_point[0] - 1:
         return ""
-    for raw in _text(prev).splitlines():
-        line = raw.strip().lstrip("/*!<").strip().rstrip("*/").strip()
+    for raw_line in _comment_text(prev, raw).splitlines():
+        line = raw_line.strip().lstrip("/*!<").strip().rstrip("*/").strip()
         if line and not line.startswith(("@", "\\")):
             return line[:200]
     return ""
@@ -126,11 +137,30 @@ def _signature(node) -> str:
 # include roots from compile_commands.json
 # --------------------------------------------------------------------------- #
 
+def find_compdb(root: Path) -> Path | None:
+    """The user's compilation database: $TRIGPOINT_COMPDB, the repo root, or a
+    build directory up to two levels down (build/, out/Debug/, cmake-build-*/…).
+    Shared by the include rules here and by scip-clang."""
+    env = os.environ.get("TRIGPOINT_COMPDB")
+    if env:
+        p = Path(env).expanduser()
+        p = p / "compile_commands.json" if p.is_dir() else p
+        return p if p.is_file() else None
+    if (root / "compile_commands.json").is_file():
+        return root / "compile_commands.json"
+    found: list[Path] = []
+    for pattern in ("*/compile_commands.json", "*/*/compile_commands.json"):
+        for p in root.glob(pattern):
+            if not ({".git", "node_modules"} & set(p.relative_to(root).parts)):
+                found.append(p)
+    return max(found, key=lambda p: p.stat().st_mtime) if found else None
+
+
 def _compile_db_includes(root: Path) -> list[str]:
-    """``-I`` directories (repo-relative) from any compile_commands.json in the repo or build/."""
+    """``-I`` directories (repo-relative) from the repository's compile_commands.json."""
     out: list[str] = []
-    candidates = [root / "compile_commands.json", root / "build" / "compile_commands.json"]
-    for db in candidates:
+    found = find_compdb(root)
+    for db in [found] if found else []:
         try:
             entries = json.loads(db.read_text())
         except (OSError, ValueError):
@@ -178,6 +208,7 @@ class CModule:
     root_node: object
     includes: list[tuple[str, int]] = field(default_factory=list)  # (repo file, line)
     def_nodes: dict[tuple[int, int], tuple[str, str, str]] = field(default_factory=dict)  # -> (sid, scope, ns)
+    raw: bytes = b""  # the source before macro blanking, for comments
 
 
 class CIndexer:
@@ -272,7 +303,7 @@ class CIndexer:
         kw = {"class_specifier": "class", "struct_specifier": "struct", "union_specifier": "union"}[node.type]
         sid = self.add_symbol(mod, node, qual, name, "class", parent, _doc_before(node.parent if
                               node.parent is not None and node.parent.type in ("declaration", "type_definition")
-                              else node), _signature(node) or f"{kw} {name}")
+                              else node, mod.raw), _signature(node) or f"{kw} {name}")
         if sid is None:
             return
         self.classes.setdefault(qual, sid)
@@ -318,7 +349,7 @@ class CIndexer:
             id=fdef.sid, kind="method" if cls else "function", name=name, module=mod.rel,
             parent=cls[0] if cls else mod.rel, file=mod.rel, line=_line(node), end_line=node.end_point[0] + 1,
             doc=_doc_before(node.parent if node.parent is not None and node.parent.type == "template_declaration"
-                            else node), signature=_signature(node), lang=mod.lang)
+                            else node, mod.raw), signature=_signature(node), lang=mod.lang)
 
     def finish_defs(self) -> None:
         for f in self.funcs:
@@ -644,24 +675,40 @@ def index_c_cpp(root: Path, paths: list[tuple[Path, str]], progress=None) -> Ind
     ix.setup_includes(_compile_db_includes(root))
     result = IndexResult(root=root)
     order = sorted(rels)
-    for i, rel in enumerate(order):
-        path, lang = rels[rel]
+    sources: dict[str, bytes] = {}
+    macros = Macros()
+    for rel in order:
+        path, _ = rels[rel]
         try:
             st = path.stat()
             result.files[rel] = (st.st_size, st.st_mtime_ns)
             if st.st_size > MAX_FILE_BYTES:
                 continue
-            src = path.read_bytes()
+            sources[rel] = path.read_bytes()
         except OSError:
             continue
+        macros.scan(sources[rel].decode("utf-8", errors="replace"))
+    blanker = macros.compile()
+    for i, rel in enumerate(order):
+        path, lang = rels[rel]
+        if rel not in sources:
+            continue
+        raw = sources.pop(rel)
+        src = blanker.apply(raw)
         tree = _parser(lang).parse(src)
-        mod = CModule(rel, lang, tree.root_node)
+        if src is not raw and (bad := _error_bytes(tree.root_node)) > len(src) * 0.1:
+            # blanking can also make error recovery worse; keep whichever parse is cleaner
+            # (only checked for badly parsed files, to avoid parsing every file twice)
+            alt = _parser(lang).parse(raw)
+            if _error_bytes(alt.root_node) < bad:
+                src, tree = raw, alt
+        mod = CModule(rel, lang, tree.root_node, raw=raw)
         ix.modules[rel] = mod
         first = tree.root_node.named_children[0] if tree.root_node.named_children else None
         doc = ""
         if first is not None and first.type == "comment":
-            for raw in _text(first).splitlines():
-                line = raw.strip().lstrip("/*!").strip().rstrip("*/").strip()
+            for raw_line in _comment_text(first, raw).splitlines():
+                line = raw_line.strip().lstrip("/*!").strip().rstrip("*/").strip()
                 if line and not line.startswith(("@", "\\")) and "copyright" not in line.lower():
                     doc = line[:200]
                     break
@@ -694,6 +741,17 @@ def index_c_cpp(root: Path, paths: list[tuple[Path, str]], progress=None) -> Ind
 
     result.symbols, result.edges, result.stats, result.call_sites = ix.symbols, ix.edges, ix.stats, ix.sites
     return result
+
+
+def _error_bytes(root) -> int:
+    total, stack = 0, [root]
+    while stack:
+        n = stack.pop()
+        if n.type == "ERROR" or n.is_missing:
+            total += n.end_byte - n.start_byte
+        elif n.has_error:
+            stack.extend(n.children)
+    return total
 
 
 def _syntax_error(root, size: int) -> str:

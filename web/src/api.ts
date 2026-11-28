@@ -44,6 +44,7 @@ export interface PreciseResult {
   files: number;
   upgraded: number;
   to_external: number;
+  clang?: { compdb: string; units: number; failed_units: number };
 }
 
 export interface PreciseStatus {

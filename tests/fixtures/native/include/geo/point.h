@@ -1,6 +1,12 @@
 /** Points and shapes. */
 #pragma once
 
+#if defined(_WIN32)
+#define GEO_API __declspec(dllexport)
+#else
+#define GEO_API __attribute__((visibility("default")))
+#endif
+
 namespace geo {
 
 struct Point {
@@ -8,9 +14,9 @@ struct Point {
   double norm() const;
 };
 
-double dist(const Point& a, const Point& b);
+GEO_API double dist(const Point& a, const Point& b);
 
-class Shape {
+class GEO_API Shape {
  public:
   virtual double area() const = 0;
   virtual ~Shape() = default;
@@ -29,5 +35,12 @@ class Circle : public Shape {
   Point center_{0, 0};
   double r_;
 };
+
+struct Square : Shape {
+  double side = 1;
+  double area() const override { return side * side; }
+};
+
+Circle make_circle(double r);
 
 }  // namespace geo

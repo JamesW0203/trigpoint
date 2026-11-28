@@ -248,8 +248,8 @@ export function App() {
 }
 
 const INDEXER_NOTE =
-  "精确解析用 scip-typescript（TypeScript 编译器）和 scip-python（pyright）在本机后台分析 TS/JS 和 Python，" +
-  "把只能按名字猜的多候选边升级成已解析。代码不会离开你的电脑。";
+  "精确解析用 scip-typescript（TypeScript 编译器）、scip-python（pyright）和 scip-clang（Clang）" +
+  "在本机后台分析 TS/JS、Python 和 C/C++，把只能按名字猜的多候选边升级成已解析。代码不会离开你的电脑。";
 
 function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }) {
   if (p.state === "installing" || p.state === "running") {
@@ -273,12 +273,26 @@ function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }
     const lines = [
       `已用 ${r.indexers.join("、") || "SCIP"} 精确解析（${r.seconds}s）`,
       `${r.upgraded} 个调用点升级为已解析，${r.to_external} 个确认是外部调用`,
+      ...(r.clang
+        ? [
+            `scip-clang 分析了 ${r.clang.units} 个编译单元` +
+              (r.clang.compdb === "cmake" ? "（compile_commands.json 由 CMake 配置生成）" : "") +
+              (r.clang.failed_units ? `，${r.clang.failed_units} 个失败` : ""),
+          ]
+        : []),
       ...errs.map(([k, v]) => `${k} 出错：${v}`),
       "",
       INDEXER_NOTE,
     ];
+    if (errs.length) {
+      return (
+        <button className="precise ok warn" title={`${lines.join("\n")}\n\n点击重试`} onClick={onEnable}>
+          已精确解析（部分）
+        </button>
+      );
+    }
     return (
-      <span className={`precise ok ${errs.length ? "warn" : ""}`} title={lines.join("\n")}>
+      <span className="precise ok" title={lines.join("\n")}>
         已精确解析
       </span>
     );
@@ -290,8 +304,11 @@ function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }
       onClick={onEnable}
       title={
         INDEXER_NOTE +
-        `\n\n首次开启会下载约 80 MB 的索引器${p.installed ? "（已安装）" : ""}；电脑上没有 Node.js 22.23 以上时，` +
-        "还会下载便携版 Node（和问答共用）。之后每次启动自动运行。"
+        `\n\n首次开启会按仓库用到的语言下载索引器：TS/JS 和 Python 约 80 MB${p.installed ? "（已安装）" : ""}，` +
+        "电脑上没有 Node.js 22.23 以上时还会下载便携版 Node（和问答共用）；C/C++ 的 scip-clang 约 150 MB，" +
+        "需要 compile_commands.json：仓库里没有时，CMake 项目会自动运行一次 CMake 配置来生成。这会执行项目的 CMake 脚本" +
+        "（包括 try_compile 之类的检查，但不构建目标），" +
+        "不想要可以设环境变量 TRIGPOINT_CMAKE=0。之后每次启动自动运行。"
       }
     >
       开启精确解析

@@ -11,5 +11,7 @@ int main() {
   v.size();
   auto* c = new geo::Circle(2.0);
   c->area();
+  auto made = geo::make_circle(1.0);
+  made.area();  // the type comes from a return value: only the compiler knows
   return helper();
 }
