@@ -5,16 +5,18 @@ build-backend = "hatchling.build"
 [project]
 name = "trigpoint"
 version = "0.1.0.dev0"
-description = "Turn a repository (Python, JavaScript, TypeScript) into an interactive, zoomable code map."
+description = "Turn a repository (Python, JavaScript, TypeScript, C, C++) into an interactive, zoomable code map."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   "fastapi>=0.110",
   "uvicorn>=0.29",
-  # JS/TS parsing. Each grammar is a ~0.1–0.4 MB abi3 wheel for every platform.
+  # JS/TS and C/C++ parsing. Each grammar is a ~0.1–0.4 MB abi3 wheel for every platform.
   "tree-sitter>=0.25",
   "tree-sitter-javascript>=0.23",
   "tree-sitter-typescript>=0.23",
+  "tree-sitter-c>=0.23",
+  "tree-sitter-cpp>=0.23",
 ]
 
 [project.optional-dependencies]

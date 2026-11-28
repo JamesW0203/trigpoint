@@ -22,3 +22,11 @@ WEBAPP = Path(__file__).parent / "fixtures" / "webapp"
 @pytest.fixture(scope="session")
 def webapp_root() -> Path:
     return WEBAPP
+
+
+NATIVE = Path(__file__).parent / "fixtures" / "native"
+
+
+@pytest.fixture(scope="session")
+def native_root() -> Path:
+    return NATIVE
