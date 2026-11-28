@@ -106,6 +106,13 @@ class LLM:
         self.model = model_id or model()
         self.usage = usage or Usage()
 
+    def close(self) -> None:
+        """Drop the connection pool: requests in flight fail at once (used to stop a run)."""
+        try:
+            self.client.close()
+        except Exception:
+            pass
+
     def json(self, system: str, prompt: str, schema: dict, max_tokens: int = 16000) -> dict:
         """Send one request and return the parsed JSON object the schema describes."""
         kwargs: dict = {

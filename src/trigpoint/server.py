@@ -88,6 +88,7 @@ def _require_local_header(request: Request) -> None:
 def create_app(project: Project) -> FastAPI:
     app = FastAPI(title="Trigpoint", version=__version__, docs_url=None, redoc_url=None)
     app.router.on_shutdown.append(project.agent.shutdown)
+    app.router.on_shutdown.append(project.ai.stop)  # don't hold Ctrl+C up on requests in flight
     # Only answer to localhost names (guards against DNS rebinding).
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 

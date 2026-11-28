@@ -282,9 +282,12 @@ def test_stop_is_not_a_failure(sample_root, claude, monkeypatch):
         if claude.LOG:
             break
         gate.wait(0.05)
+    import time
+    t0 = time.time()
     p.ai.stop()
-    gate.set()
     p.ai.wait(10)
+    assert time.time() - t0 < 3  # the request in flight was cut off, not waited for
+    gate.set()
     st = p.ai.status()
     assert st["state"] == "idle" and "停止" in st["detail"]
     assert not st["errors"] and (st["last_run"] or {}).get("failed", 0) == 0
@@ -392,3 +395,52 @@ def test_explain_cli_asks_before_handing_off(sample_root, claude, monkeypatch, c
     monkeypatch.setattr("builtins.input", lambda _: "n")
     assert cli.main(["explain", str(sample_root)]) == 1 and posted == []
     assert "预计约 $0.20" in capsys.readouterr().out
+
+
+def test_a_link_cannot_restate_a_direct_call(tmp_path, claude):
+    # `job.run()` has 14 same-named candidates: too many to pick from, so it stays unresolved
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "__init__.py").write_text("")
+    (tmp_path / "app" / "jobs.py").write_text(
+        "".join(f"class J{i}:\n    def run(self):\n        return {i}\n\n\n" for i in range(14)))
+    (tmp_path / "app" / "main.py").write_text("def go(job):\n    return job.run()\n")
+
+    def respond(body):
+        d = mock_claude.default_respond(body)
+        if "Module `app.main`" in body["messages"][0]["content"]:
+            d["links"] = [{"from": "app.main.go", "to": "app.jobs.J3.run", "kind": "other",
+                           "line": 2, "quote": "return job.run()", "reason": "a direct call, posing as a hidden link"}]
+        return d
+
+    claude.RESPOND = respond
+    p = project_for(tmp_path)
+    explain(p)
+    assert p.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
+
+
+def test_a_module_that_keeps_failing_stops_holding_up_its_directory(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+    fail = {"on": True}
+
+    def respond(body):
+        if fail["on"] and "Module `shop.payments.fees`" in body["messages"][0]["content"]:
+            return {"__status__": 400}
+        return mock_claude.default_respond(body)
+
+    claude.RESPOND = respond
+    p = project_for(sample_root)
+
+    def name():
+        ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
+        return next(g for g in ov["groups"] if g["id"] == "pkg:shop/payments")["ai_name"]
+
+    explain(p)
+    assert not name()
+    explain(p)  # the same content failed twice: name the directory from the rest
+    assert name() == "名字:shop/payments" and p.ai.pending == {**p.ai.pending, "modules": 1, "groups": 0}
+    fail["on"] = False
+    n = len(claude.LOG)
+    explain(p)  # once it is explained, the directory is named again with the full picture
+    assert any("Name each directory" in b["messages"][0]["content"] and "pkg:shop/payments" in
+               b["messages"][0]["content"] for b in claude.LOG[n:])
+    assert p.ai.pending["modules"] == 0 and p.ai.pending["groups"] == 0

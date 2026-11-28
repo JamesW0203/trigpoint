@@ -45,6 +45,7 @@ WHAT_IS_SENT = (
 
 DEFAULT_BUDGET = 3.0
 MAX_CONSECUTIVE_FAILURES = 5  # network down, model missing…: stop instead of failing every module
+GIVE_UP_AFTER = 2  # failed runs on the same content before its directory is named without it
 RATE_LIMIT_WAIT = 15  # seconds, times the attempt, before a rate-limited module is asked again
 
 
@@ -216,6 +217,7 @@ class AiLayer:
         self._run_lock = threading.Lock()  # one run at a time (long)
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._llm: LLM | None = None  # the running run's client, so stop() can cut it off
 
     def enabled(self) -> bool:
         return enabled(self.root)
@@ -263,7 +265,7 @@ class AiLayer:
         else:  # off means off: nothing AI-made on the map (the cache is kept)
             self.store.replace_ai([], [])
         todo_m = [mid for mid, k in plan.module_keys.items() if k not in mod_hits]
-        todo_g = [gid for gid, k in plan.group_keys.items() if k not in grp_hits]
+        todo_g = _groups_todo(plan, grp_hits, mod_hits)
         self.pending = {"modules": len(todo_m), "groups": len(todo_g),
                         "est_usd": self._estimate(plan, todo_m, todo_g)}
         return plan
@@ -349,6 +351,10 @@ class AiLayer:
         return round(tin / 1e6 * p[0] + tout / 1e6 * p[1], 2)
 
     # -- run ---------------------------------------------------------------------
+    def _given_up(self, module_key: str) -> bool:
+        """This exact content failed often enough (too long, refused…) that its directory is named without it."""
+        return int(self.cache.get_meta("fail:" + module_key) or 0) >= GIVE_UP_AFTER
+
     def _paused(self) -> bool:
         """A run stopped at its budget: automatic starts wait for the user to say continue."""
         return self.cache.get_meta("paused") == "1"
@@ -376,6 +382,9 @@ class AiLayer:
 
     def stop(self) -> None:
         self._stop.set()
+        llm = self._llm
+        if llm is not None:
+            llm.close()  # requests in flight fail now instead of running to the end
 
     def wait(self, timeout: float | None = None) -> None:
         if self._thread is not None:
@@ -415,7 +424,9 @@ class AiLayer:
         todo_m = sorted((mid for mid, k in plan.module_keys.items() if k not in mod_hits),
                         key=lambda mid: (-plan.degree.get(mid, 0), mid))
         usage = Usage()
-        llm = LLM(key, usage=usage)
+        llm = self._llm = LLM(key, usage=usage)
+        if stop.is_set():
+            llm.close()
         cap = budget()
         t0 = time.time()
         self.progress = {"done": 0, "total": len(todo_m) + (1 if plan.group_keys else 0)}
@@ -423,12 +434,15 @@ class AiLayer:
         paused = False
         if todo_m:
             self.detail = f"解释模块 0/{len(todo_m)}"
-            with ThreadPoolExecutor(max_workers=max(1, CONCURRENCY)) as pool:
+            pool = ThreadPoolExecutor(max_workers=max(1, CONCURRENCY))
+            try:
                 queue = list(todo_m)
                 limited: dict[str, int] = {}
                 running: dict = {}
                 while queue or running:
-                    while queue and len(running) < CONCURRENCY and not paused and not stop.is_set():
+                    if stop.is_set():
+                        break  # requests in flight were cut off by stop(); don't wait for them
+                    while queue and len(running) < CONCURRENCY and not paused:
                         if usage.budget_usd >= cap:
                             paused = True
                             break
@@ -436,7 +450,7 @@ class AiLayer:
                         running[pool.submit(self._explain_module, llm, plan, mid, stop)] = mid
                     if not running:
                         break
-                    finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                    finished, _ = wait(running, timeout=0.5, return_when=FIRST_COMPLETED)
                     for f in finished:
                         mid = running.pop(f)
                         try:
@@ -455,15 +469,25 @@ class AiLayer:
                             failed += 1
                             self.errors.append(f"{mid}: {e}")
                         except Exception as e:
+                            if stop.is_set():
+                                continue  # cut off by stop(), not a failure
                             failed += 1
                             streak += 1
                             self.errors.append(f"{mid}: {e}")
+                            fk = "fail:" + plan.module_keys[mid]
+                            self.cache.set_meta(fk, str(int(self.cache.get_meta(fk) or 0) + 1))
                             if (isinstance(e, LLMError) and "key" in str(e)) or streak >= MAX_CONSECUTIVE_FAILURES:
                                 queue.clear()  # a bad key, no network, no such model: every request would fail
                         self.progress = {**self.progress, "done": done_m + failed}
                         self.detail = f"解释模块 {done_m + failed}/{len(todo_m)}"
                         if done_m and done_m % 20 == 0 and not stop.is_set():
                             self._show(plan)  # let the map fill in while the run continues
+            except BaseException:  # Ctrl+C in `trigpoint explain`: cut the requests off and leave
+                stop.set()
+                llm.close()
+                raise
+            finally:
+                pool.shutdown(wait=not stop.is_set(), cancel_futures=True)
         done_g = failed_g = 0
         if not paused and not stop.is_set() and plan.group_keys and streak < MAX_CONSECUTIVE_FAILURES:
             self.detail = "给目录起名"
@@ -475,6 +499,7 @@ class AiLayer:
                   "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
                   "cost_usd": usage.cost_usd}
         self.last_run = record
+        self._llm = None
         if stop.is_set():
             self.state, self.detail = "idle", "已停止"
         elif paused:
@@ -538,16 +563,17 @@ class AiLayer:
     def _name_groups(self, llm: LLM, plan: Plan, cap: float, stop: threading.Event) -> tuple[int, int, bool]:
         """Returns (named, failed, paused by the budget)."""
         grp_hits = self.cache.get_many(list(plan.group_keys.values()))
-        todo = [gid for gid, k in plan.group_keys.items() if k not in grp_hits]
+        mod_res = self.cache.get_many(list(plan.module_keys.values()))
+        todo = _groups_todo(plan, grp_hits, mod_res)
         if not todo:
             return 0, 0, False
-        mod_res = self.cache.get_many(list(plan.module_keys.values()))
         summary_of = {mid: (mod_res.get(k) or {}).get("summary", "") for mid, k in plan.module_keys.items()}
         names = {gid: (grp_hits.get(k) or {}).get("name", "") for gid, k in plan.group_keys.items()}
         done = failed = 0
         # A name is cached by membership alone, so it must not be made from half the picture: a directory
         # waits while any of its modules (failed this run) or subdirectories still lack an explanation.
         waiting: set[str] = set()
+        partial: dict[str, list[str]] = {}  # named without these modules (they keep failing)
         by_depth: dict[int, list[str]] = {}
         for gid in todo:
             by_depth.setdefault(plan.depth(gid), []).append(gid)
@@ -555,11 +581,13 @@ class AiLayer:
             ids = []
             for gid in sorted(by_depth[depth]):
                 g = plan.groups[gid]
-                if (any(plan.module_keys[m] not in mod_res for m in g["modules"] if m in plan.module_keys)
+                gaps = [m for m in g["modules"] if plan.module_keys[m] not in mod_res]
+                if (any(not self._given_up(plan.module_keys[m]) for m in gaps)
                         or any(c in waiting or not names.get(c) for c in g["children"])):
                     waiting.add(gid)
                 else:
                     ids.append(gid)
+                    partial[gid] = gaps
             for i in range(0, len(ids), prompts.GROUP_BATCH):
                 if stop.is_set():
                     return done, failed, False
@@ -587,9 +615,19 @@ class AiLayer:
                         names[gid] = name
                         self.cache.put(plan.group_keys[gid], "group",
                                        {"name": name, "summary": prompts.clean_text(g.get("summary"), 300),
-                                        "model": llm.model}, llm.model)
+                                        "model": llm.model, "partial": partial.get(gid, [])}, llm.model)
                         done += 1
         return done, failed, False
+
+
+def _groups_todo(plan: Plan, grp_hits: dict, mod_hits: dict) -> list[str]:
+    """Directories with no name yet, or named without a module that has since been explained."""
+    out = []
+    for gid, k in plan.group_keys.items():
+        res = grp_hits.get(k)
+        if res is None or any(plan.module_keys.get(m) in mod_hits for m in res.get("partial") or []):
+            out.append(gid)
+    return out
 
 
 def _cut_line(source: str) -> int:
@@ -684,6 +722,9 @@ def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[st
         line = _names_target(lines, line, span[src], dst, ln["kind"])
         if line is None or (cut is not None and line > cut):
             continue  # the cited code has nothing to do with the target
+        if store.query("SELECT 1 FROM call_sites WHERE module=? AND line=? AND name=? LIMIT 1",
+                       (mod["id"], line, _short_name(dst))):
+            continue  # a direct call static analysis recorded: only a pick among its candidates may settle it
         seen_links.add((src, dst))
         out["links"].append({"src": src, "dst": dst, "kind": ln["kind"], "line": line,
                              "quote": lines[line - 1].strip()[:200], "reason": prompts.clean_text(ln.get("reason"), 300),
