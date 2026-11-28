@@ -163,9 +163,10 @@ aside {
 .kind-class .badge { background: #f3e8d4; color: #9a6400; }
 .kind-object .badge { background: #e4eef7; color: #2d5f8a; }
 .lang { font-family: ui-monospace, monospace; font-size: 10px; padding: 0 4px; border-radius: 3px; background: var(--chip, #eee); }
-.lang-py { background: #e8eef8; color: #36598f; }
-.lang-ts { background: #e3effa; color: #1f5f99; }
-.lang-js { background: #fbf3d6; color: #7a6000; }
+.lang-python { background: #e8eef8; color: #36598f; }
+.lang-typescript { background: #e3effa; color: #1f5f99; }
+.lang-javascript { background: #fbf3d6; color: #7a6000; }
+.lang-c, .lang-cpp { background: #eceaf6; color: #4b3f8f; }
 .kind-external { border-style: dashed; color: var(--muted); }
 .kind-external .badge { background: transparent; color: var(--muted); }
 
@@ -224,7 +225,8 @@ aside {
 
 @media (prefers-color-scheme: dark) {
   .kind-object .badge { background: #1f3247; color: #8fbbe6; }
-  .lang-py { background: #22304a; color: #9db8e8; }
-  .lang-ts { background: #1d3550; color: #8cc0ef; }
-  .lang-js { background: #3a3318; color: #e5cc6a; }
+  .lang-python { background: #22304a; color: #9db8e8; }
+  .lang-typescript { background: #1d3550; color: #8cc0ef; }
+  .lang-javascript { background: #3a3318; color: #e5cc6a; }
+  .lang-c, .lang-cpp { background: #2b2745; color: #b7acf0; }
 }

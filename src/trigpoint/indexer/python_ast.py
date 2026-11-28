@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -441,7 +442,9 @@ def index_python(root: Path, paths: list[Path] | None = None, progress=None) -> 
             continue
         tree, err = None, ""
         try:
-            tree = ast.parse(source, filename=rel)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # e.g. invalid escape sequences in someone's script
+                tree = ast.parse(source, filename=rel)
         except SyntaxError as e:
             err = f"SyntaxError line {e.lineno}: {e.msg}"
         info = ModuleInfo(name=name, path=path, rel=rel, tree=tree, is_package=path.name == "__init__.py")

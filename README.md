@@ -1,6 +1,6 @@
 # Trigpoint
 
-把一个代码仓库变成可交互、可缩放的代码地图。目前支持 **Python、JavaScript、TypeScript**（含 JSX/TSX，同一个仓库里可以混着用），C/C++ 等语言在路线里。原则是**规则搭骨架，AI 做解释**：地图上的边来自静态分析，AI 只负责解释（以及将来明确标出的推断边）。
+把一个代码仓库变成可交互、可缩放的代码地图。目前支持 **Python、JavaScript、TypeScript（含 JSX/TSX）、C、C++**，同一个仓库里可以混着用。原则是**规则搭骨架，AI 做解释**：地图上的边来自静态分析，AI 只负责解释（以及将来明确标出的推断边）。
 
 ## 一键启动
 
@@ -12,7 +12,7 @@ trigpoint
 
 `trigpoint` 会依次：
 
-1. 解析仓库里的源文件（Python 用标准库 `ast`，JS/TS 用 tree-sitter），把索引存进 `~/.trigpoint/projects/<仓库>/index.db`（不往你的仓库写任何文件；文件没变就直接用缓存）；
+1. 解析仓库里的源文件（Python 用标准库 `ast`，JS/TS 和 C/C++ 用 tree-sitter），把索引存进 `~/.trigpoint/projects/<仓库>/index.db`（不往你的仓库写任何文件；文件没变就直接用缓存）；
 2. 在 `127.0.0.1` 上启动本地服务（默认端口 7420，被占用就顺延），同时挂上 agent；
 3. 打开浏览器进入地图。
 
@@ -31,7 +31,7 @@ trigpoint doctor                  # 检查环境
 
 ## 地图怎么读
 
-- **总览**：每个方块是一个模块（一个源文件），外框是目录；只套着一个子目录的目录会合并显示成 `src/app` 这样的路径。方块上的 `py`/`ts`/`js` 标出语言，底部的细条是该模块的调用边解析率。
+- **总览**：每个方块是一个模块（一个源文件），外框是目录；只套着一个子目录的目录会合并显示成 `src/app` 这样的路径。方块上的 `py`/`ts`/`js`/`c`/`c++` 标出语言，底部的细条是该模块的调用边解析率。
 - **放大**：双击模块（或点“放大进入这个模块”）进入模块内部，看到类、函数、方法和它们之间的调用，左右两侧是模块外的调用方和被调用方。
 - **边分三级**：
   - 实线 **已解析**：作用域、import、`self`/`super()`（JS/TS 里是 `this`/`super`）规则能唯一确定的调用；
@@ -52,6 +52,19 @@ JS/TS 前端用 tree-sitter 找出定义、import/export 和所有调用点（�
 - `this.x()`、`super.x()`、`new Client().get()`、`const c = new Client(); c.get()`、带类型注解的参数 `(c: Client) => c.get()`。
 
 其余 `obj.method()` 只能按名字匹配，归为多候选；链在第三方库调用后面的（`fetch(u).then()`）算外部。tree-sitter 能容错解析，只有大面积语法错误的文件才会标红。`.d.ts`、`*.min.js` 和 `node_modules`、`dist`、`.next` 等目录不解析。
+
+### C/C++
+
+C/C++ 没有 import，规则按编译器和链接器能看到的东西来：
+
+- `#include` 建文件图：引号形式先找同目录，再找 include 根目录（有 `compile_commands.json` 就用它的 `-I`，否则用名为 `include`、`src` 等的目录和仓库根），最后按唯一的路径后缀匹配；
+- 自由函数 `f()`：在当前文件或它（递归）include 的文件里声明过、并且仓库里只有一个定义时算已解析，`static` 函数只在本文件里算，命名空间会缩小候选；
+- `Foo::bar()`、`ns::f()`、`this->m()`、方法里隐式的 `this` 调用（会查基类）、以及声明了类型的局部变量或成员（`Point p; p.norm()`、`auto* c = new Circle(); c->area()`）按作用域解析；类型是 `std::` 或仓库外的类型时算外部；
+- 类外定义的方法（`double Point::norm() const {}`）放在定义它的文件里，id 带上类名（`src/point.cpp#geo::Point::norm`）。
+
+`.h` 文件里出现 `namespace`、`class X {`、`template<`、`::` 等 C++ 写法就按 C++ 解析，否则跟随仓库里 C 和 C++ 源文件的多数。宏不展开，藏在宏里的调用看不到；`third_party`、`vendor`、`cmake-build-*` 目录不解析。
+
+实测（只用规则）：redis 的 C 96%，spdlog 43%，nlohmann/json 38%。C 很少有对象方法调用，所以规则就够；C++ 里大量 `obj.method()` 的接收者类型写成 `auto` 或来自函数返回值，要靠后面的 scip-clang。
 
 ## 精确解析（SCIP）
 
@@ -115,6 +128,7 @@ src/trigpoint/
   indexer/discover.py     按扩展名找各语言的源文件
   indexer/python_ast.py   Python：ast 解析，调用点分级（已解析/多候选/未解析/外部）
   indexer/js_ts.py        JS/TS：tree-sitter 解析 + import/tsconfig/workspace 规则解析
+  indexer/c_cpp.py        C/C++：tree-sitter 解析 + #include 图 + 作用域规则
   indexer/store.py        SQLite 索引（含每个调用点，供精确解析改写）
   precise/            SCIP 精确解析：安装、运行 scip-typescript / scip-python、对齐调用点
   precise/scip_reader.py  不依赖 protobuf 的 SCIP 文件读取器
@@ -125,7 +139,7 @@ src/trigpoint/
   pi_ext/             pi 扩展：把只读工具注册给 pi，回调本地服务
   pi_runtime/         锁定的 pi 版本（package.json + package-lock.json）
 web/                  前端源码
-tests/                pytest；tests/fixtures/sample 是 Python 样例仓库，tests/fixtures/webapp 是 JS/TS 样例仓库
+tests/                pytest；tests/fixtures/sample 是 Python 样例仓库，tests/fixtures/webapp 是 JS/TS 样例仓库，tests/fixtures/native 是 C/C++ 样例仓库
 ```
 
 ## 路线
@@ -133,7 +147,7 @@ tests/                pytest；tests/fixtures/sample 是 Python 样例仓库，t
 当前是骨架：端到端能跑通，分析能力先薄后厚。下一步：
 
 - 精确解析的增量更新（只重跑改动的项目），以及用 SCIP 的实现关系把接口方法调用展开成多候选；
-- C/C++：tree-sitter 骨架加 `#include` 图，有 `compile_commands.json` 时跑 scip-clang；之后是 Go、Java、Rust 等；
+- C/C++ 精确解析：有 `compile_commands.json` 时跑 scip-clang；之后是 Go、Java、Rust 等；
 - Leiden 聚类替换目录分组，并保证缩放层级和提交之间布局稳定；
 - 框架适配器（Flask / FastAPI / Django / Celery / ORM）；
 - AI 聚类命名、模块摘要、推断边（单独标出）；

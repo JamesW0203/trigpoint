@@ -6,7 +6,13 @@ import { AskPanel, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
 
 type Tab = "detail" | "ask";
 
-const LANG_NAME: Record<string, string> = { python: "Python", typescript: "TypeScript", javascript: "JavaScript" };
+const LANG_NAME: Record<string, string> = {
+  python: "Python",
+  typescript: "TypeScript",
+  javascript: "JavaScript",
+  c: "C",
+  cpp: "C++",
+};
 
 export function App() {
   const [status, setStatus] = useState<Status | null>(null);
@@ -242,7 +248,7 @@ export function App() {
 }
 
 const INDEXER_NOTE =
-  "精确解析用 scip-typescript（TypeScript 编译器）和 scip-python（pyright）在本机后台分析，" +
+  "精确解析用 scip-typescript（TypeScript 编译器）和 scip-python（pyright）在本机后台分析 TS/JS 和 Python，" +
   "把只能按名字猜的多候选边升级成已解析。代码不会离开你的电脑。";
 
 function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }) {

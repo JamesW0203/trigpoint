@@ -20,7 +20,7 @@ const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "
 const isTestModule = (id: string) =>
   id.split(/[./#]/).some((p) => TEST_PARTS.has(p) || p.startsWith("test_") || p.endsWith("_test"));
 
-export const LANG_SHORT: Record<string, string> = { python: "py", typescript: "ts", javascript: "js" };
+export const LANG_SHORT: Record<string, string> = { python: "py", typescript: "ts", javascript: "js", c: "c", cpp: "c++" };
 
 /* ------------------------------------------------------------------------- */
 /* node renderers                                                             */
@@ -43,7 +43,7 @@ function ModuleCard({ data, selected }: NodeProps<Node<ModuleData>>) {
       <Handle type="target" position={Position.Left} />
       <div className="mod-name">{data.label}</div>
       <div className="mod-meta">
-        <span className={`lang lang-${LANG_SHORT[data.lang] ?? data.lang}`}>{LANG_SHORT[data.lang] ?? data.lang}</span>
+        <span className={`lang lang-${data.lang}`}>{LANG_SHORT[data.lang] ?? data.lang}</span>
         {data.classes > 0 && <span>{data.classes} 类</span>}
         <span>{data.functions} 函数</span>
         <span>{data.loc} 行</span>

@@ -9,7 +9,7 @@ SKIP_DIRS = {
     "__pycache__", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
     "build", "dist", "site-packages", ".eggs", ".idea", ".vscode", ".trigpoint",
     ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".output", "coverage",
-    "storybook-static",
+    "storybook-static", "third_party", "third-party", "3rdparty", "vendor",
 }
 
 # extension -> language. The language names are what the UI and summary show.
@@ -17,12 +17,16 @@ EXTENSIONS = {
     ".py": "python",
     ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript",
     ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+    ".c": "c",
+    ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".c++": "cpp", ".hpp": "cpp", ".hh": "cpp", ".hxx": "cpp",
+    ".h++": "cpp", ".ipp": "cpp", ".tpp": "cpp", ".inl": "cpp", ".cu": "cpp", ".cuh": "cpp",
+    ".h": "c-header",  # C or C++: decided per repository (C++ if it has any C++ source)
 }
 
 # generated or declaration-only files that add noise, not structure
 SKIP_SUFFIXES = (".d.ts", ".d.mts", ".d.cts", ".min.js", ".bundle.js", ".min.mjs")
 
-LANG_LABEL = {"python": "Python", "typescript": "TypeScript", "javascript": "JavaScript"}
+LANG_LABEL = {"python": "Python", "typescript": "TypeScript", "javascript": "JavaScript", "c": "C", "cpp": "C++"}
 
 
 def walk(root: Path):
@@ -30,7 +34,7 @@ def walk(root: Path):
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(
             d for d in dirnames
-            if d not in SKIP_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
+            if d not in SKIP_DIRS and not d.startswith((".", "cmake-build")) and not d.endswith(".egg-info")
         )
         for name in sorted(filenames):
             yield Path(dirpath) / name

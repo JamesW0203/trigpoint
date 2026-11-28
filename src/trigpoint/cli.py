@@ -128,7 +128,7 @@ def cmd_serve(args) -> int:
             webbrowser.open(url)
         return 0
     if not _has_source(root):
-        print(f"trigpoint: {root} 下没有找到支持的源文件。目前支持 Python、JavaScript、TypeScript。")
+        print(f"trigpoint: {root} 下没有找到支持的源文件。目前支持 Python、JavaScript、TypeScript、C、C++。")
         return 1
 
     # Imported here so `trigpoint --help` stays instant.
