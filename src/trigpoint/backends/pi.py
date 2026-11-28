@@ -251,6 +251,8 @@ class PiBackend(Backend):
     def __init__(self, runtime: Runtime | None = None):
         self.runtime = runtime or Runtime()
         self._auth_cache: tuple[float, tuple, tuple[str | None, bool]] | None = None
+        self._probe_lock = threading.Lock()
+        self.probe_error = ""  # why the last probe got no answer from pi at all
 
     def ready(self) -> bool:
         return self.runtime.state == "ready"
@@ -273,10 +275,6 @@ class PiBackend(Backend):
     def _config_dir(self) -> Path:
         return self.agent_dir() or Path(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent").expanduser()
 
-    def _agent_args(self) -> list[str]:
-        d = self.agent_dir()
-        return ["--agent-dir", str(d)] if d else []
-
     def pi_default_model(self) -> str | None:
         """The default model in the user's pi settings, if they saved one."""
         try:
@@ -297,40 +295,75 @@ class PiBackend(Backend):
             return FALLBACK_MODEL  # pi would pick something itself, but the key the user gave us is Anthropic's
         return None
 
+    def _probe_key(self) -> tuple:
+        return (self.launch_model(), config.api_key(), str(self.agent_dir()), tuple(self._command_or_none()))
+
     def _probe(self) -> tuple[str | None, bool]:
-        """(the model pi will use, whether it has working credentials for it), cached briefly.
+        """(the model pi will use, whether it has working credentials for it).
 
         Asks pi itself, started the way sessions are, so it sees the same config,
-        logins and environment."""
-        key = (self.launch_model(), config.api_key(), str(self.agent_dir()), tuple(self._command_or_none()))
-        if self._auth_cache and self._auth_cache[1] == key:
-            # a login just made in a terminal should show up at once; a working one stays cached
-            ttl = 30 if self._auth_cache[2][1] else 3
-            if time.time() - self._auth_cache[0] < ttl:
-                return self._auth_cache[2]
+        logins and environment. That takes two pi launches, so the answer is cached
+        and, once there is one, refreshed in the background: status requests (the
+        page polls them, and a second `trigpoint` checks with a short timeout
+        whether one is already running) never wait for pi. Only the first call, or
+        the first after :meth:`forget_auth`, does."""
+        key = self._probe_key()
+        cached = self._auth_cache
+        if cached and cached[1] == key:
+            # a working login stays good for a while; a missing one is re-checked sooner
+            if time.time() - cached[0] >= (30 if cached[2][1] else 10):
+                self._refresh_async(key)
+            return cached[2]
+        with self._probe_lock:  # nothing usable cached: wait, but only one probe at a time
+            cached = self._auth_cache
+            if cached and cached[1] == key:
+                return cached[2]
+            return self._run_probe(key)
+
+    def _refresh_async(self, key: tuple) -> None:
+        if not self._probe_lock.acquire(blocking=False):
+            return  # one already running
+        def run():
+            try:
+                self._run_probe(key)
+            finally:
+                self._probe_lock.release()
+        threading.Thread(target=run, daemon=True, name="trigpoint-pi-probe").start()
+
+    def _run_probe(self, key: tuple) -> tuple[str | None, bool]:
         result: tuple[str | None, bool] = (None, False)
+        error = ""
         try:
             cmd, env = self.runtime.command(), self.base_env()
             launch = self.launch_model()
-            r = subprocess.run([*cmd, *self._agent_args(), "--mode", "rpc", "--no-session", *LOCKDOWN,
+            r = subprocess.run([*cmd, "--mode", "rpc", "--no-session", *LOCKDOWN,
                                 *(["--model", launch] if launch else [])],
                                input=b'{"type":"get_state","id":"probe"}\n', capture_output=True,
                                timeout=30, env=env, cwd=config.home())
-            model = None
+            model, answered = None, False
             for line in r.stdout.splitlines():
                 try:
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                m = (rec.get("data") or {}).get("model") if rec.get("id") == "probe" else None
+                if not isinstance(rec, dict) or rec.get("id") != "probe":
+                    continue
+                answered = True
+                m = (rec.get("data") or {}).get("model")
                 if isinstance(m, dict) and m.get("id") and m.get("provider") not in (None, "", "unknown"):
                     model = f"{m['provider']}/{m['id']}"
+            if not answered:  # not pi after all, or it could not start: say why instead of "log in"
+                tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
+                error = f"{' '.join(cmd)} 没有按 pi 的方式回应" + (f"：{' / '.join(tail)}" if tail else "")
             if model:
-                a = subprocess.run([*cmd, *self._agent_args(), "auth", "check", "--model", model, "--json"],
+                a = subprocess.run([*cmd, "auth", "check", "--model", model, "--json"],
                                    capture_output=True, timeout=30, env=env, cwd=config.home())
                 result = (model, a.returncode == 0)
-        except (OSError, subprocess.TimeoutExpired, RuntimeSetupError):
-            pass
+        except subprocess.TimeoutExpired:
+            error = "pi 30 秒内没有回应"
+        except (OSError, RuntimeSetupError) as e:
+            error = f"pi 启动失败：{e}"
+        self.probe_error = error
         self._auth_cache = (time.time(), key, result)
         return result
 
@@ -352,6 +385,9 @@ class PiBackend(Backend):
         key = config.api_key()
         if key:
             env["ANTHROPIC_API_KEY"] = key
+        d = self.agent_dir()
+        if d:  # the env form, not --agent-dir: that flag only exists since pi 1.7
+            env["PI_CODING_AGENT_DIR"] = str(d)
         if self.runtime.node and not self.runtime.local:
             env["PATH"] = f"{Path(self.runtime.node).parent}{os.pathsep}{env.get('PATH', '')}"
         return env
@@ -365,6 +401,8 @@ class PiBackend(Backend):
         self._auth_cache = None
 
     def login_hint(self) -> str:
+        if self.probe_error:
+            return self.probe_error + "。可以用 TRIGPOINT_PI 指定 pi 的路径，或设 TRIGPOINT_PI=bundled 用内置的 pi。"
         return ("pi 还没有能用的模型：在终端运行 pi，输入 /login 登录一个模型服务商"
                 "（或运行 pi auth login <服务商>），也可以在这里填一个 Anthropic API key。")
 
@@ -373,7 +411,7 @@ class PiBackend(Backend):
         model = model or self.launch_model()
         return [
             *self.runtime.command(),
-            "--mode", "rpc", "--no-session", *self._agent_args(),
+            "--mode", "rpc", "--no-session",
             *(["--model", model] if model else []), "--thinking", thinking,
             *LOCKDOWN, "--extension", str(ext),
             "--tools", ",".join(tools),

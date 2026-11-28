@@ -198,12 +198,15 @@ class Agent:
             "runtime_note": runtime_note(self.backend),
         }
 
-    def set_key(self, key: str | None) -> None:
-        """Save (or forget) the key; the next question starts the agent with it."""
-        config.save_api_key(key)
+    def forget_auth(self) -> None:
         forget = getattr(self.backend, "forget_auth", None)
         if forget:
             forget()
+
+    def set_key(self, key: str | None) -> None:
+        """Save (or forget) the key; the next question starts the agent with it."""
+        config.save_api_key(key)
+        self.forget_auth()
 
     # -- session -----------------------------------------------------------------
     def _ensure_session(self) -> Session:
@@ -233,7 +236,8 @@ class Agent:
             snap = self.backend.runtime_snapshot()
             raise AgentUnavailable(f"agent 运行环境还没准备好：{snap.get('detail') or snap.get('state')}")
         if not self.has_credentials():
-            raise AgentUnavailable("没有模型 API key：在页面“问答”里填写，或运行 trigpoint set-key")
+            raise AgentUnavailable(self.backend.login_hint()
+                                   or f"{self.backend.label} 还没有能用的模型：先登录，或运行 trigpoint set-key")
         if not self._run_lock.acquire(blocking=False):
             raise AgentUnavailable("上一个问题还在回答中")
         try:

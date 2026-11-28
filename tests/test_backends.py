@@ -126,10 +126,54 @@ def test_an_explicit_agent_dir_reaches_every_pi_call(local_pi, tmp_path, monkeyp
     monkeypatch.setenv("FAKE_PI_MODEL", "zai/glm-5.4")
     b = PiBackend()
     assert b.has_credentials()
-    argv = b.argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None)
-    assert argv[argv.index("--agent-dir") + 1] == str(tmp_path / "other")
-    for c in read_log(tmp_path / "pi.log"):
-        assert c["argv"][c["argv"].index("--agent-dir") + 1] == str(tmp_path / "other")
+    s = b.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        list(s.prompt("hi", timeout=30))
+    finally:
+        s.close()
+    log = read_log(tmp_path / "pi.log")
+    assert {c["type"] for c in log} >= {"probe", "auth", "start"}
+    for c in log:  # as PI_CODING_AGENT_DIR: the --agent-dir flag only exists since pi 1.7
+        if "argv" in c:
+            assert c["agent_dir"] == str(tmp_path / "other") and "--agent-dir" not in c["argv"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_status_never_waits_for_pi_once_it_has_an_answer(local_pi, monkeypatch):
+    # the page polls /api/status, and a second `trigpoint` gives it 3 s to answer
+    import time
+    monkeypatch.setenv("FAKE_PI_AUTH", "1")
+    monkeypatch.setenv("FAKE_PI_MODEL", "zai/glm-5.4")
+    b = PiBackend()
+    assert b.has_credentials()  # the first answer is waited for
+    monkeypatch.setenv("FAKE_PI_MODEL", "openai/gpt-5")
+    monkeypatch.setenv("FAKE_PI_SLOW_PROBE", "2")
+    t, key, result = b._auth_cache
+    b._auth_cache = (t - 60, key, result)  # gone stale
+    t0 = time.time()
+    assert b.has_credentials() and b.model() == "zai/glm-5.4"  # the old answer, at once
+    assert time.time() - t0 < 1
+    deadline = time.time() + 15
+    while b._auth_cache[2][0] != "openai/gpt-5" and time.time() < deadline:
+        time.sleep(0.1)
+    assert b.model() == "openai/gpt-5"  # refreshed in the background
+    b.forget_auth()  # "I've logged in now": asked again, and waited for
+    monkeypatch.delenv("FAKE_PI_SLOW_PROBE")
+    monkeypatch.setenv("FAKE_PI_MODEL", "unknown/unknown")
+    assert not b.has_credentials()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_a_pi_on_path_that_is_not_pi_says_so(tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "pi").write_text("#!/bin/sh\necho 2.0.1\n")  # some other program called pi
+    (bindir / "pi").chmod(0o755)
+    monkeypatch.delenv("TRIGPOINT_PI")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    b = PiBackend()
+    assert b.ready() and not b.has_credentials()
+    assert "没有按 pi 的方式回应" in b.login_hint() and "TRIGPOINT_PI" in b.login_hint()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")

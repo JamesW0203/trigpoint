@@ -39,12 +39,15 @@ if "--version" in argv:
     print(os.environ.get("FAKE_PI_VERSION", "1.7.0"))
     sys.exit(0)
 if argv[:2] == ["auth", "check"] or argv[2:4] == ["auth", "check"]:  # maybe after --agent-dir X
-    log({"type": "auth", "argv": argv})
+    log({"type": "auth", "argv": argv, "agent_dir": os.environ.get("PI_CODING_AGENT_DIR")})
     ready = "ANTHROPIC_API_KEY" in os.environ or os.environ.get("FAKE_PI_AUTH") == "1"
     print(json.dumps({"status": "ready" if ready else "not_ready"}))
     sys.exit(0 if ready else 1)
 PROBE = "--extension" not in argv  # Trigpoint asking pi which model it will use
-log({"type": "probe" if PROBE else "start", "has_key": "ANTHROPIC_API_KEY" in os.environ, "argv": argv})
+log({"type": "probe" if PROBE else "start", "has_key": "ANTHROPIC_API_KEY" in os.environ, "argv": argv,
+     "agent_dir": os.environ.get("PI_CODING_AGENT_DIR")})
+if PROBE and os.environ.get("FAKE_PI_SLOW_PROBE"):
+    time.sleep(float(os.environ["FAKE_PI_SLOW_PROBE"]))
 usage = {"input": 100, "output": 20, "cacheRead": 5, "cacheWrite": 0, "cost": {"total": 0.0012}}
 for raw in sys.stdin.buffer:
     cmd = json.loads(raw)

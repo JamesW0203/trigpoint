@@ -332,7 +332,7 @@ export function AskPanel({
         <p className="muted small">
           也可以在终端运行 trigpoint set-key。想让 Trigpoint 用另一个模型，可以设置 TRIGPOINT_MODEL（例如 openai/gpt-5）。
         </p>
-        <button onClick={() => api.status().then((s) => onStatus(s.agent))}>我已经在终端登录好了</button>
+        <button onClick={() => api.status(true).then((s) => onStatus(s.agent))}>我已经在终端登录好了</button>
       </div>
     );
   }

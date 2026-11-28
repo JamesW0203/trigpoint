@@ -275,6 +275,7 @@ class Runtime:
         self.cli: Path | None = None
         self.local: Path | None = None
         self.local_version = ""
+        self.local_cmd: list[str] = []
         self.note = ""  # why a pi on PATH was not used
         if self._use_local():
             return
@@ -289,13 +290,14 @@ class Runtime:
             self.note = info
             return False
         self.local, self.local_version, self.note = path, info, ""
+        self.local_cmd = local_command(path)  # once: on Windows it looks for Node
         self.state, self.detail = "ready", ""
         return True
 
     def command(self) -> list[str]:
         """argv prefix that starts pi."""
         if self.local:
-            return local_command(self.local)
+            return self.local_cmd
         if self.node and self.cli:
             return [str(self.node), str(self.cli)]
         raise RuntimeSetupError("pi 还没准备好")

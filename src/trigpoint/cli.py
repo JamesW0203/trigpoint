@@ -81,7 +81,7 @@ def _running_instance(root: Path) -> str | None:
         return None
     url = f"http://127.0.0.1:{info['port']}"
     try:
-        with urllib.request.urlopen(f"{url}/api/status", timeout=1) as r:
+        with urllib.request.urlopen(f"{url}/api/status", timeout=3) as r:
             status = json.loads(r.read())
         if status.get("root") == str(root):
             return url
@@ -162,7 +162,7 @@ def cmd_serve(args) -> int:
         elif project.ai.state == "paused":
             print(_c("33", f"  AI     {project.ai.detail}：在页面里点“继续”再跑"))
         else:
-            print(_c("33", f"  AI     已开启，但{project.ai.detail or '没有运行'}：在页面里填 key 后会自动继续"))
+            print(_c("33", f"  AI     已开启，但{project.ai.detail or '没有运行'}：模型登录好（或在页面里填 key）后会自动继续"))
     elif not ai.globally_off():
         print(_c("2", "  AI     未开启：在页面右上角开启 AI 解释，或运行 trigpoint explain"))
 
