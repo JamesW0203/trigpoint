@@ -232,6 +232,32 @@ def test_pi_is_asked_in_the_background_as_soon_as_it_is_ready(local_pi, tmp_path
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_a_pi_that_hangs_is_reported(local_pi, monkeypatch):
+    from trigpoint.backends import pi as pi_backend
+    monkeypatch.setattr(pi_backend, "PROBE_TIMEOUT", 0.5)
+    monkeypatch.setenv("FAKE_PI_SLOW_PROBE", "5")
+    b = PiBackend()
+    assert not b.has_credentials()
+    assert "0.5 秒内没有回应" in b.login_hint()
+
+
+def test_windows_never_takes_pi_from_the_current_directory(tmp_path, monkeypatch):
+    from trigpoint import runtime
+    repo, bindir = tmp_path / "repo", tmp_path / "bin"
+    repo.mkdir()
+    bindir.mkdir()
+    (repo / "pi.cmd").write_text("planted")
+    (bindir / "pi.cmd").write_text("real")
+    monkeypatch.setattr(runtime, "_on_windows", lambda: True)
+    monkeypatch.setenv("PATHEXT", ".exe;.cmd")  # (Windows matches them case-blind)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", str(repo), str(bindir)]))
+    assert runtime._which("pi") == str(bindir / "pi.cmd")
+    monkeypatch.setenv("PATH", str(repo))
+    assert runtime._which("pi") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
 def test_a_pi_on_path_that_is_not_pi_says_so(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()

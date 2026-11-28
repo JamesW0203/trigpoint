@@ -30,7 +30,10 @@ from trigpoint.runtime import Runtime, RuntimeSetupError
 
 # when pi has no default of its own and the user gave Trigpoint an Anthropic key
 FALLBACK_MODEL = "anthropic/claude-opus-5-5"
-# Trigpoint's lockdown, shared by sessions and the probe so both resolve the same model
+PROBE_TIMEOUT = 30.0  # seconds for each of the probe's pi calls
+# Trigpoint's lockdown, shared by sessions and the probe so both resolve the same model.
+# Verified end to end (tests/test_pi_e2e.py) against the bundled pi; a local pi older than that
+# is trusted to honour the same flags, which all exist since 1.1.
 LOCKDOWN = ["--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes",
             "--no-context-files",
             "--no-approve"]  # ignore any .pi/ config shipped inside the analysed repo
@@ -349,7 +352,7 @@ class PiBackend(Backend):
             r = subprocess.run([*cmd, "--mode", "rpc", "--no-session", *LOCKDOWN,
                                 *(["--model", launch] if launch else [])],
                                input=b'{"type":"get_state","id":"probe"}\n', capture_output=True,
-                               timeout=30, env=env, cwd=config.home())
+                               timeout=PROBE_TIMEOUT, env=env, cwd=config.home())
             model, answered = None, False
             for line in r.stdout.splitlines():
                 try:
@@ -367,10 +370,10 @@ class PiBackend(Backend):
                 error = f"{' '.join(cmd)} 没有按 pi 的方式回应" + (f"：{' / '.join(tail)}" if tail else "")
             if model:
                 a = subprocess.run([*cmd, "auth", "check", "--model", model, "--json"], stdin=subprocess.DEVNULL,
-                                   capture_output=True, timeout=30, env=env, cwd=config.home())
+                                   capture_output=True, timeout=PROBE_TIMEOUT, env=env, cwd=config.home())
                 result = (model, a.returncode == 0)
         except subprocess.TimeoutExpired:
-            error = "pi 30 秒内没有回应"
+            error = f"pi {PROBE_TIMEOUT:g} 秒内没有回应"
         except (OSError, RuntimeSetupError) as e:
             error = f"pi 启动失败：{e}"
         if gen != self._auth_gen:  # "I've logged in" came while this ran: its answer may be stale

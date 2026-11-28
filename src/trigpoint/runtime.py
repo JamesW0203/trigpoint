@@ -185,6 +185,32 @@ def _version_text(v: tuple[int, ...]) -> str:
     return ".".join(map(str, v))
 
 
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
+def _which(name: str) -> str | None:
+    """shutil.which, except that on Windows a bare name is never found in the current directory
+    (which Windows searches first): `trigpoint` runs in the repo, which must not get to supply pi."""
+    if not _on_windows() or os.sep in name or (os.altsep and os.altsep in name):
+        return shutil.which(name)
+    cwd = Path.cwd().resolve()
+    exts = [""] if Path(name).suffix else [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d.strip():
+            continue
+        try:
+            if Path(d).resolve() == cwd:
+                continue
+        except OSError:
+            continue
+        for ext in exts:
+            p = Path(d) / (name + ext)
+            if p.is_file():
+                return str(p)
+    return None
+
+
 def _explicit_pi() -> bool:
     want = os.environ.get("TRIGPOINT_PI", "").strip()
     return bool(want) and want.lower() != "bundled"
@@ -198,7 +224,7 @@ def local_pi() -> tuple[Path | None, str]:
     want = os.environ.get("TRIGPOINT_PI", "").strip()
     if want.lower() == "bundled":
         return None, ""
-    found = shutil.which(str(Path(want).expanduser())) if want else shutil.which("pi")
+    found = _which(str(Path(want).expanduser()) if want else "pi")
     if not found:
         return None, f"找不到 TRIGPOINT_PI 指定的 pi：{want}" if want else ""
     try:

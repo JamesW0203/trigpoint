@@ -153,7 +153,7 @@ pi                             # 第一次运行，输入 /login 登录一个模
 
 **模型和 key。** 默认用 pi 自己的默认模型。想让 Trigpoint 用别的，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`）。key 是可选的：在页面里或用 `trigpoint set-key` 存一个 Anthropic key 后，Trigpoint 启动 pi 时会带上它（`ANTHROPIC_API_KEY`），pi 没有自己的默认模型时就用 `anthropic/claude-opus-5-5`。key 保存在 `~/.trigpoint/config.json`（权限 600，仅当前用户可读），页面底部的“key …xxxx”可以更换或删除；设置了环境变量 `ANTHROPIC_API_KEY` 时以环境变量为准。想给 Trigpoint 单独一个 pi 配置目录，设 `TRIGPOINT_PI_AGENT_DIR`。
 
-**发送什么。** 第一次在某个仓库里使用前，页面会说明会发送什么，确认后才开启。pi 被限制为只能使用 Trigpoint 的只读工具：`tp_search_symbols`、`tp_get_symbol`、`tp_read_file`（只能读仓库内文件，每次最多 400 行）、`tp_grep`、`tp_module_dependencies`。pi 自带的 bash/edit/write/read、扩展、MCP、skills、`AGENTS.md` 等上下文文件，以及被分析仓库里的 `.pi/` 配置都被关闭（你 pi 配置目录里的扩展、MCP 服务和 skills 也不会加载）。系统提示整个由 Trigpoint 提供，你 pi 配置目录里的 `SYSTEM.md` / `APPEND_SYSTEM.md` 不会混进来。每次工具调用都按顺序显示在回答里。
+**发送什么。** 第一次在某个仓库里使用前，页面会说明会发送什么，确认后才开启。pi 被限制为只能使用 Trigpoint 的只读工具：`tp_search_symbols`、`tp_get_symbol`、`tp_read_file`（只能读仓库内文件，每次最多 400 行）、`tp_grep`、`tp_module_dependencies`。pi 自带的 bash/edit/write/read、扩展、MCP、skills、`AGENTS.md` 等上下文文件，以及被分析仓库里的 `.pi/` 配置都被关闭（你 pi 配置目录里的扩展、MCP 服务和 skills 也不会加载）。系统提示整个由 Trigpoint 提供，你 pi 配置目录里的 `SYSTEM.md` / `APPEND_SYSTEM.md` 不会混进来。这些都在内置的 pi 版本上端到端验证过；用你自己的 pi 时，靠的是它支持同样的开关（pi 1.1 起都有）。每次工具调用都按顺序显示在回答里。
 
 ## 开发
 
