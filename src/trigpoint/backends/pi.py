@@ -258,6 +258,7 @@ class PiBackend(Backend):
         self.runtime = runtime or Runtime()
         self._auth_cache: tuple[float, tuple, tuple[str | None, bool]] | None = None
         self._probe_lock = threading.Lock()
+        self._auth_gen = 0  # bumped by forget_auth: a probe started before it must not be cached
         self.probe_error = ""  # why the last probe got no answer from pi at all
 
     def ready(self) -> bool:
@@ -337,6 +338,7 @@ class PiBackend(Backend):
         threading.Thread(target=run, daemon=True, name="trigpoint-pi-probe").start()
 
     def _run_probe(self, key: tuple) -> tuple[str | None, bool]:
+        gen = self._auth_gen
         result: tuple[str | None, bool] = (None, False)
         error = ""
         try:
@@ -362,13 +364,15 @@ class PiBackend(Backend):
                 tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
                 error = f"{' '.join(cmd)} 没有按 pi 的方式回应" + (f"：{' / '.join(tail)}" if tail else "")
             if model:
-                a = subprocess.run([*cmd, "auth", "check", "--model", model, "--json"],
+                a = subprocess.run([*cmd, "auth", "check", "--model", model, "--json"], stdin=subprocess.DEVNULL,
                                    capture_output=True, timeout=30, env=env, cwd=config.home())
                 result = (model, a.returncode == 0)
         except subprocess.TimeoutExpired:
             error = "pi 30 秒内没有回应"
         except (OSError, RuntimeSetupError) as e:
             error = f"pi 启动失败：{e}"
+        if gen != self._auth_gen:  # "I've logged in" came while this ran: its answer may be stale
+            return self._run_probe(key)
         self.probe_error = error
         self._auth_cache = (time.time(), key, result)
         return result
@@ -404,6 +408,7 @@ class PiBackend(Backend):
         return self._probe()[1]
 
     def forget_auth(self) -> None:
+        self._auth_gen += 1
         self._auth_cache = None
 
     def login_hint(self) -> str:

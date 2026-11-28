@@ -191,6 +191,24 @@ def test_status_never_waits_for_pi_once_it_has_an_answer(local_pi, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_a_recheck_during_a_background_probe_gets_a_fresh_answer(local_pi, monkeypatch):
+    import time
+    monkeypatch.setenv("FAKE_PI_MODEL", "unknown/unknown")
+    b = PiBackend()
+    assert not b.has_credentials()
+    t, key, result = b._auth_cache
+    b._auth_cache = (t - 60, key, result)
+    monkeypatch.setenv("FAKE_PI_SLOW_PROBE", "1.5")
+    assert not b.has_credentials()  # stale "no", and a background probe that will also say no
+    time.sleep(0.3)
+    monkeypatch.setenv("FAKE_PI_AUTH", "1")  # the user logs in meanwhile, then clicks recheck
+    monkeypatch.setenv("FAKE_PI_MODEL", "zai/glm-5.4")
+    monkeypatch.delenv("FAKE_PI_SLOW_PROBE")
+    b.forget_auth()
+    assert b.has_credentials() and b.model() == "zai/glm-5.4"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
 def test_a_pi_on_path_that_is_not_pi_says_so(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()

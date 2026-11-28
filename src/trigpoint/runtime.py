@@ -202,7 +202,7 @@ def local_pi() -> tuple[Path | None, str]:
     if not found:
         return None, f"找不到 TRIGPOINT_PI 指定的 pi：{want}" if want else ""
     try:
-        out = subprocess.run([found, "--version"], capture_output=True, text=True, timeout=20,
+        out = subprocess.run([found, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
                              env={**os.environ, "PI_SKIP_VERSION_CHECK": "1", "PI_OFFLINE": "1"})
     except (OSError, subprocess.TimeoutExpired):
         return None, f"本机的 {found} 运行不了"
