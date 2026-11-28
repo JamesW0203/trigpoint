@@ -20,6 +20,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import trigpoint
 from trigpoint import agent_tools, config
 from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
 
@@ -273,7 +274,9 @@ class ClaudeCodeBackend(Backend):
         system_file.write_text(system, encoding="utf-8")
         (d / "cwd").mkdir()  # an empty working dir: nothing of the analysed repo's auto-loads
         server_env = {"TRIGPOINT_TOOL_SPECS": str(agent_tools.write_specs(tools, d)),
-                      "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+                      "PYTHONPATH": str(Path(trigpoint.__file__).resolve().parent.parent)}  # just trigpoint's:
+        # all of sys.path may hold the analysed repo (python -m trigpoint run there), whose modules
+        # must not shadow the standard library in a process that holds the callback token
         if callback:
             server_env["TRIGPOINT_URL"], server_env["TRIGPOINT_TOKEN"] = callback
         mcp = {"mcpServers": {MCP_NAME: {"type": "stdio", "command": sys.executable,

@@ -124,6 +124,50 @@ def test_removing_the_saved_key_restarts_pi_without_it(tmp_path, monkeypatch):
         s.close()
 
 
+def test_error_text_is_classified_by_what_it_says():
+    from trigpoint.ai.llm import LLMError, RateLimited, classify
+    cases = {
+        "401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}": AuthError,
+        "Invalid API key · Please run /login": AuthError,
+        "Not logged in": AuthError,
+        "HTTP status 403": AuthError,
+        "429 rate_limit_error": RateLimited,
+        "overloaded_error: Overloaded": RateLimited,
+        "400 invalid_request_error: prompt is too long": ContentError,
+        # a number or word that merely appears in the text is not a status
+        "EACCES: permission denied, open '/home/u/.pi/agent/sessions'": LLMError,
+        "Unexpected token } in JSON at position 401": LLMError,
+        "socket hang up after 400 ms": LLMError,
+    }
+    for text, cls in cases.items():
+        assert type(classify(text)) is cls, text
+
+
+def test_a_question_that_takes_too_long_is_aborted(tmp_path, monkeypatch, claude_cli):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    for backend in (fake_pi_backend(), ClaudeCodeBackend()):
+        s = backend.open_session(system="s", tools=[agent_tools.SUBMIT_MODULE], cwd=tmp_path)
+        try:
+            events = list(s.prompt("hang", timeout=1))
+        finally:
+            s.close()
+        assert {"type": "error", "message": "回答超时，已中止"} in events, backend.name
+        assert events[-1] == {"type": "done", "aborted": True}
+
+
+def test_a_new_or_removed_key_restarts_claude_code(tmp_path, claude_cli):
+    config.save_api_key("sk-ant-saved-0000000000000000")
+    s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        list(s.prompt("hi", timeout=30))
+        list(s.prompt("hi", timeout=30))  # same key: same process
+        config.save_api_key(None)
+        list(s.prompt("hi", timeout=30))
+    finally:
+        s.close()
+    assert [r["has_key"] for r in read_log(claude_cli)] == [True, False]
+
+
 def test_pi_errors_are_classified(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     llm = LLM(fake_pi_backend(), tmp_path, size=1)

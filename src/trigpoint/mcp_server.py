@@ -20,7 +20,7 @@ from trigpoint import __version__
 from trigpoint.agent_tools import validate
 
 PROTOCOL = "2025-06-18"
-HOLD_ACCEPTED = 3.0  # seconds
+HOLD_ACCEPTED = 10.0  # seconds; longer than the backend's SIGTERM→SIGKILL grace (claude_code.KILL_AFTER)
 
 
 def _load_specs() -> list[dict]:

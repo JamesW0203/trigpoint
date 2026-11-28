@@ -83,10 +83,18 @@ def price(model_id: str) -> tuple[float, float] | None:
     return PRICES[best] if best else None
 
 
-_AUTH = re.compile(r"\b(401|403)\b|invalid.?x-api-key|invalid api key|authenticat|unauthori[sz]ed|"
-                   r"permission|not logged in|/login|credit balance", re.I)
-_RATE = re.compile(r"\b(429|529)\b|rate.?limit|overloaded|too many requests", re.I)
-_CONTENT = re.compile(r"\b(400|413|422)\b|invalid_request|too long|context (length|window)|maximum context|refus", re.I)
+def _status(*codes: str) -> str:
+    # an HTTP status where providers put it: first in the message ("401 {...}", as pi reports
+    # it) or after a word like status/code/HTTP; not any number that happens to be in the text
+    c = "|".join(codes)
+    return rf"^\W*({c})\b|\b(status|code|http|error)\W{{0,3}}\s*({c})\b"
+
+
+_AUTH = re.compile(_status("401", "403") + r"|authentication_error|permission_error|invalid.?x-api-key|"
+                   r"invalid api key|\bunauthori[sz]ed\b|not logged in|please run /login|credit balance", re.I)
+_RATE = re.compile(_status("429", "529") + r"|rate_limit_error|rate.?limit(ed)?\b|overloaded|too many requests", re.I)
+_CONTENT = re.compile(_status("400", "413", "422") + r"|invalid_request_error|prompt is too long|too long for|"
+                      r"context (length|window)|maximum context|refus", re.I)
 
 
 def classify(message: str) -> LLMError:
