@@ -119,6 +119,16 @@ uv build
 
 发布到 PyPI 的 wheel 自带构建好的前端，最终用户不需要 Node.js。
 
+### PR 自动审查
+
+每个非草稿 PR 打开或推送新提交时，`.github/workflows/pi-review.yml` 会用 pi 调用智谱 GLM（默认 `zai-coding-cn/glm-5.4`）审查，并在 PR 上留一条评论，之后每次推送原地更新。审查用的提示词在 `.github/pi-review/prompt.md`；pi 只有只读工具，拿不到 GitHub token。评论里带一个隐藏的结论标记，负责这个 PR 的 Claude 据此核实并决定合并还是打回，规则见 `CLAUDE.md`。
+
+需要的配置（仓库 Settings → Secrets and variables → Actions）：
+
+- Secret `GLM_API_KEY`：智谱 API key。没有时审查会跳过。
+- Variable `PI_REVIEW_BASE_URL`（可选）：按量付费的 key 设为 `https://open.bigmodel.cn/api/paas/v4`；GLM Coding Plan 的 key 不用设。
+- Variable `PI_REVIEW_MODEL`（可选）：换模型，例如 `zai-coding-cn/glm-5.3`。
+
 ## 结构
 
 ```
