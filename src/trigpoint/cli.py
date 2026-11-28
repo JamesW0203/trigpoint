@@ -159,6 +159,8 @@ def cmd_serve(args) -> int:
         project.start_ai()
         if project.ai.state == "running":
             print("  AI     正在后台补齐 AI 解释（只发送有变化的文件）")
+        elif project.ai.state == "paused":
+            print(_c("33", f"  AI     {project.ai.detail}：在页面里点“继续”再跑"))
         else:
             print(_c("33", f"  AI     已开启，但{project.ai.detail or '没有运行'}：在页面里填 key 后会自动继续"))
     elif not ai.globally_off():

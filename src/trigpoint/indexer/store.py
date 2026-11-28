@@ -153,12 +153,9 @@ class IndexStore:
 
     def ai_picks(self) -> dict[str, int]:
         """Call sites the AI layer pinned to one candidate, per module."""
-        out: dict[str, int] = {}
-        for r in self.query("SELECT note FROM edges WHERE source='ai'"):
-            note = json.loads(r["note"] or "{}")
-            if note.get("type") == "pick":
-                out[note["module"]] = out.get(note["module"], 0) + 1
-        return out
+        rows = self.query("SELECT json_extract(note, '$.module') m, COUNT(*) n FROM edges "
+                          "WHERE source='ai' AND json_extract(note, '$.type')='pick' GROUP BY m")
+        return {r["m"]: r["n"] for r in rows}
 
     def precise_info(self) -> dict | None:
         raw = self.get_meta("precise")

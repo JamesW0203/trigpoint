@@ -39,6 +39,11 @@ class LLMError(RuntimeError):
     pass
 
 
+class ContentError(LLMError):
+    """Caused by what was sent (refused, too long, malformed answer, rejected request): likely to
+    happen again for the same content, unlike a bad key or a network outage."""
+
+
 class RateLimited(LLMError):
     """429 even after the SDK's own retries."""
 
@@ -144,21 +149,22 @@ class LLM:
         except a.RateLimitError as e:
             raise RateLimited("模型服务限流，稍后重试") from e
         except a.APIStatusError as e:
-            raise LLMError(f"模型服务返回 {e.status_code}：{e.message}") from e
+            cls = ContentError if e.status_code in (400, 413, 422) else LLMError
+            raise cls(f"模型服务返回 {e.status_code}：{e.message}") from e
         except a.APIConnectionError as e:
             raise LLMError("连不上模型服务，检查网络或代理") from e
         u = resp.usage
         self.usage.add(resp.model or self.model, (u.input_tokens or 0) + (u.cache_read_input_tokens or 0)
                        + (u.cache_creation_input_tokens or 0), u.output_tokens or 0)
         if resp.stop_reason == "refusal":
-            raise LLMError("模型拒绝了这个请求")
+            raise ContentError("模型拒绝了这个请求")
         if resp.stop_reason == "max_tokens":
-            raise LLMError("回答超出长度上限")
+            raise ContentError("回答超出长度上限")
         text = next((b.text for b in resp.content if b.type == "text"), "")
         try:
             data = json.loads(text)
         except ValueError as e:
-            raise LLMError("模型没有返回合法 JSON") from e
+            raise ContentError("模型没有返回合法 JSON") from e
         if not isinstance(data, dict):
-            raise LLMError("模型返回的不是 JSON 对象")
+            raise ContentError("模型返回的不是 JSON 对象")
         return data

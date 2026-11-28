@@ -34,7 +34,7 @@ from pathlib import Path
 
 from trigpoint import config, graph
 from trigpoint.ai import prompts
-from trigpoint.ai.llm import LLM, LLMError, RateLimited, Usage, price
+from trigpoint.ai.llm import LLM, ContentError, LLMError, RateLimited, Usage, price
 from trigpoint.ai.llm import model as ai_model
 from trigpoint.indexer.store import SCHEMA_VERSION, IndexStore
 
@@ -364,6 +364,8 @@ class AiLayer:
 
         ``auto`` (startup, re-index, key saved) does not resume a run the budget paused;
         only the user's explicit enable/continue does."""
+        if self.state == "running" and self._stop.is_set():
+            self.wait(10)  # off then straight back on: let the stopped run finish (stop cut its requests)
         if self.state == "running" or not enabled(self.root):
             return False
         if auto and self._paused():
@@ -476,14 +478,20 @@ class AiLayer:
                             failed += 1
                             streak += 1
                             self.errors.append(f"{mid}: {e}")
-                            fk = "fail:" + plan.module_keys[mid]
-                            self.cache.set_meta(fk, str(int(self.cache.get_meta(fk) or 0) + 1))
+                            if isinstance(e, ContentError) or not isinstance(e, LLMError):
+                                # only failures this content causes count towards giving up on it
+                                fk = "fail:" + plan.module_keys[mid]
+                                self.cache.set_meta(fk, str(int(self.cache.get_meta(fk) or 0) + 1))
                             if (isinstance(e, LLMError) and "key" in str(e)) or streak >= MAX_CONSECUTIVE_FAILURES:
                                 queue.clear()  # a bad key, no network, no such model: every request would fail
                         self.progress = {**self.progress, "done": done_m + failed}
                         self.detail = f"解释模块 {done_m + failed}/{len(todo_m)}"
                         if done_m and done_m % 20 == 0 and not stop.is_set():
                             self._show(plan)  # let the map fill in while the run continues
+                for f, mid in running.items():  # stopped: keep answers already paid for
+                    if f.done() and not f.cancelled() and f.exception() is None:
+                        self.cache.put(plan.module_keys[mid], "module", f.result(), llm.model)
+                        done_m += 1
             except BaseException:  # Ctrl+C in `trigpoint explain`: cut the requests off and leave
                 stop.set()
                 llm.close()
@@ -500,6 +508,7 @@ class AiLayer:
                   "cost_usd": usage.cost_usd}
         self.last_run = record
         self._llm = None
+        llm.close()
         if stop.is_set():
             self.state, self.detail = "idle", "已停止"
         elif paused:
@@ -511,6 +520,8 @@ class AiLayer:
             self.state, self.detail = "error", self.errors[-1] if self.errors else "全部失败"
         else:
             self.state, self.detail = "done", ""
+            if self.store.get_meta("indexed_at") != plan.indexed_at:
+                self.start(auto=True)  # files changed during the run: fill those in too (waits for the lock)
         return record
 
     # -- one module ----------------------------------------------------------------

@@ -512,3 +512,18 @@ def test_line_numbers_match_the_index_past_a_form_feed(tmp_path, claude):
     explain(p)
     rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
     assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("w.start", "w.loop", 9)]
+
+
+def test_a_bad_key_does_not_count_against_the_content(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+    claude.RESPOND = lambda body: {"__status__": 401}
+    p = project_for(sample_root)
+    ai.set_enabled(p.root, True)
+    p.ai.run()
+    p.ai.run()
+    assert p.ai.state == "error"
+    claude.RESPOND = mock_claude.default_respond
+    n = len(claude.LOG)
+    assert p.ai.start(auto=True) is True  # e.g. after the right key is saved
+    p.ai.wait(30)
+    assert p.ai.state == "done" and len(claude.LOG) - n >= 7
