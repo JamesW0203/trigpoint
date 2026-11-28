@@ -54,7 +54,8 @@ export function App() {
 
   // While the AI layer runs, poll; reload the map whenever more AI notes have landed.
   const aiState = status?.ai?.state;
-  const aiNotes = status?.summary?.ai?.notes;
+  const aiSum = status?.summary?.ai;
+  const aiNotes = aiSum ? `${aiSum.notes}/${aiSum.picked}/${aiSum.links}` : undefined;
   const prevNotes = useRef(aiNotes);
   useEffect(() => {
     const was = prevNotes.current;

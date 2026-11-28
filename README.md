@@ -115,7 +115,7 @@ Make 项目可以用 `bear -- make` 生成，Meson 会在构建目录里自动�
 
 **成本和速度。** 每个模块一次请求，摘要、符号摘要、调用点判断和隐藏依赖一起问，源码只发一次（单个文件最多约 6 万字符）；目录命名按层级批量问。最多 4 个请求并行，连接最多的模块先问。结果按**内容哈希**缓存在 `~/.trigpoint/projects/<仓库>/ai.db`：文件不变就不会再花钱，改了哪个文件只重问哪个；目录名只跟目录里有哪些文件有关，所以不会因为改代码而变来变去。开启后每次启动或文件变化时自动在后台补齐；精确解析在跑时会先等它跑完，只问 SCIP 也解决不了的调用点。测试文件（和地图上“隐藏测试”的规则一样）不解释。每次运行有预算（默认 $3，`TRIGPOINT_AI_BUDGET` 或 `config.json` 里的 `ai_budget_usd` 可改），超出就暂停，点“继续”再跑。开启前弹窗会显示要解释多少个模块、预计花多少钱；`trigpoint explain` 在终端里会先问一句（`--yes` 跳过），在脚本里运行这个命令本身就算同意。目录里有模块没解释成功时，这个目录先不起名，下次补齐后再起。Trigpoint 自己这个仓库（40 个非测试模块）的估算是 $1.6 左右。
 
-**模型和 key。** 直接用官方 Anthropic SDK 调用 Claude API（不经过 pi，所以不需要 Node.js），用的是和问答同一个 key；没有 key 时地图照常可用，弹窗里可以直接填。默认模型 `claude-opus-5-5`（low effort，`TRIGPOINT_AI_EFFORT` 可改；设成 `off` 就发最朴素的请求，不带 effort 和服务端降级参数，万一某个模型不认这些参数时用），可以用环境变量 `TRIGPOINT_AI_MODEL` 或 `config.json` 里的 `ai_model` 换成 `claude-sonnet-5-5`、`claude-haiku-5-5` 等。输出语言默认简体中文（`TRIGPOINT_AI_LANG`）。`TRIGPOINT_AI=0` 在所有仓库关闭这个功能。
+**模型和 key。** 直接用官方 Anthropic SDK 调用 Claude API（不经过 pi，所以不需要 Node.js），用的是和问答同一个 key；没有 key 时地图照常可用，弹窗里可以直接填。默认模型 `claude-opus-5-5`（low effort，`TRIGPOINT_AI_EFFORT` 可改；设成 `off` 就发最朴素的请求，不带 effort 和服务端降级参数，万一某个模型不认这些参数时用；请求格式目前只对着模拟服务器测过，还没有用真实 key 跑过），可以用环境变量 `TRIGPOINT_AI_MODEL` 或 `config.json` 里的 `ai_model` 换成 `claude-sonnet-5-5`、`claude-haiku-5-5` 等。输出语言默认简体中文（`TRIGPOINT_AI_LANG`）。`TRIGPOINT_AI=0` 在所有仓库关闭这个功能。
 
 **发送什么。** 每个非测试源文件的内容、它的符号列表、没能确定的调用点所在行和候选函数的签名，以及目录结构和模块摘要。关闭 AI 解释后地图上的 AI 内容立即消失，缓存保留，再开启不会重复花钱。
 

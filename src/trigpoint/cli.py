@@ -284,10 +284,38 @@ def cmd_precise(args) -> int:
 
 
 def _post(url: str) -> dict:
+    # enable/continue re-index first, which can take a while on a big repo that changed
     req = urllib.request.Request(url, data=b"{}", method="POST",
                                  headers={"X-Trigpoint": "1", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=10) as r:
+    with urllib.request.urlopen(req, timeout=300) as r:
         return json.loads(r.read())
+
+
+def _get(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=300) as r:
+        return json.loads(r.read())
+
+
+def _confirm_send(ai_mod, root: Path, st: dict, yes: bool) -> bool:
+    """Say what a run covers, costs and sends; in a terminal, ask (``--yes`` skips).
+    Off a terminal, running ``trigpoint explain`` is itself the consent."""
+    p = st["pending"]
+    est = f"，预计约 ${p['est_usd']:.2f}" if p.get("est_usd") is not None else ""
+    print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录{est}"
+          f"（模型 {st['model']}，本次预算 ${ai_mod.budget():g}）")
+    if not st.get("priced", True):
+        print("  不知道这个模型的价格：预算按已知最贵的模型折算，花费显示为未知。")
+    print(ai_mod.WHAT_IS_SENT)
+    if p["modules"] == 0 and p["groups"] == 0 or yes or not sys.stdin.isatty():
+        return True
+    try:
+        ans = input("开始吗？[Y/n] ").strip().lower()
+    except EOFError:
+        ans = "n"
+    if ans in ("", "y", "yes", "是"):
+        return True
+    print("已取消，没有发送任何内容。")
+    return False
 
 
 def cmd_explain(args) -> int:
@@ -316,11 +344,12 @@ def cmd_explain(args) -> int:
     url = _running_instance(root)
     if url:
         # one process per repo: let the open map do the run, so the two don't race on the cache
-        print(ai.WHAT_IS_SENT)
         try:
+            if not _confirm_send(ai, root, _get(f"{url}/api/ai/plan"), args.yes):
+                return 1
             st = _post(f"{url}/api/ai/enable")
         except Exception as e:
-            print(f"trigpoint: 通知正在运行的 Trigpoint（{url}）失败：{e}")
+            print(f"trigpoint: 连接正在运行的 Trigpoint（{url}）失败：{e}")
             return 1
         print(f"Trigpoint 已经在为 {root} 运行：AI 解释已开启，进度在页面右上角（{url}）。"
               f"当前状态：{st.get('detail') or st.get('state')}")
@@ -333,26 +362,14 @@ def cmd_explain(args) -> int:
         if project.precise.run() is None:
             print(f"  精确解析失败，继续：{project.precise.detail}")
     project.ai.refresh(estimate=True)
+    if not _confirm_send(ai, root, project.ai.status(), args.yes):
+        return 1
     p = project.ai.pending
-    est = f"，预计约 ${p['est_usd']:.2f}" if p["est_usd"] is not None else ""
-    print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录{est}"
-          f"（模型 {project.ai.status()['model']}，本次预算 ${ai.budget():g}）")
-    if not project.ai.status()["priced"]:
-        print("  不知道这个模型的价格：预算按已知最贵的模型折算，花费显示为未知。")
-    print(ai.WHAT_IS_SENT)
     if p["modules"] == 0 and p["groups"] == 0:
         ai.set_enabled(root, True)
         project.ai.refresh()
         print("全部命中缓存，不需要调用模型。")
         return 0
-    if not args.yes and sys.stdin.isatty():
-        try:
-            ans = input("开始吗？[Y/n] ").strip().lower()
-        except EOFError:
-            ans = "n"
-        if ans not in ("", "y", "yes", "是"):
-            print("已取消，没有发送任何内容。")
-            return 1
     ai.set_enabled(root, True)
     last = ""
 

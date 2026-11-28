@@ -341,8 +341,54 @@ def test_explain_cli_hands_off_to_an_open_map(sample_root, claude, monkeypatch, 
     from trigpoint import cli
     posted = []
     monkeypatch.setattr(cli, "_running_instance", lambda root: "http://127.0.0.1:1")
+    monkeypatch.setattr(cli, "_get", lambda url: {"pending": {"modules": 0, "groups": 0, "est_usd": 0.0}, "model": "m"})
     monkeypatch.setattr(cli, "_post", lambda url: posted.append(url) or {"state": "running", "detail": "准备中"})
     assert cli.main(["explain", str(sample_root)]) == 0
     assert posted == ["http://127.0.0.1:1/api/ai/enable"] and not claude.LOG
     out = capsys.readouterr().out
     assert ai.WHAT_IS_SENT in out and "已经在为" in out
+
+
+def test_a_directory_of_only_tests_does_not_hold_up_its_parents(sample_root, claude, tmp_path):
+    root = tmp_path / "sample"
+    shutil.copytree(sample_root, root)
+    (root / "shop" / "checks").mkdir()
+    (root / "shop" / "checks" / "test_smoke.py").write_text("def test_ok():\n    assert True\n")
+    p = project_for(root)
+    explain(p)
+    assert p.ai.pending["groups"] == 0 and p.ai.state == "done"
+    ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
+    named = {g["id"]: g["ai_name"] for g in ov["groups"]}
+    assert named["pkg:shop/payments"] and not named.get("pkg:shop/checks")
+
+
+def test_rate_limits_are_retried_not_failed(sample_root, claude, monkeypatch):
+    from trigpoint.ai.llm import LLM, RateLimited
+    monkeypatch.setattr(ai, "RATE_LIMIT_WAIT", 0)
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+    real = LLM.json
+    hits = {"n": 0}
+
+    def flaky(self, *a, **k):
+        hits["n"] += 1
+        if hits["n"] <= 6:
+            raise RateLimited("模型服务限流，稍后重试")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(LLM, "json", flaky)
+    p = project_for(sample_root)
+    rec = explain(p)
+    assert p.ai.state == "done" and rec["failed"] == 0 and rec["modules"] == 7
+
+
+def test_explain_cli_asks_before_handing_off(sample_root, claude, monkeypatch, capsys):
+    from trigpoint import cli
+    posted = []
+    monkeypatch.setattr(cli, "_running_instance", lambda root: "http://127.0.0.1:1")
+    monkeypatch.setattr(cli, "_get", lambda url: {"pending": {"modules": 3, "groups": 1, "est_usd": 0.2},
+                                                  "model": "claude-opus-5-5", "priced": True})
+    monkeypatch.setattr(cli, "_post", lambda url: posted.append(url) or {"state": "running"})
+    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: "n")
+    assert cli.main(["explain", str(sample_root)]) == 1 and posted == []
+    assert "预计约 $0.20" in capsys.readouterr().out

@@ -39,6 +39,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class RateLimited(LLMError):
+    """429 even after the SDK's own retries."""
+
+
 def model() -> str:
     return os.environ.get("TRIGPOINT_AI_MODEL") or config.load_config().get("ai_model") or DEFAULT_MODEL
 
@@ -127,7 +131,7 @@ class LLM:
         except a.NotFoundError as e:
             raise LLMError(f"模型 {self.model} 不存在或不可用") from e
         except a.RateLimitError as e:
-            raise LLMError("模型服务限流，稍后重试") from e
+            raise RateLimited("模型服务限流，稍后重试") from e
         except a.APIStatusError as e:
             raise LLMError(f"模型服务返回 {e.status_code}：{e.message}") from e
         except a.APIConnectionError as e:

@@ -34,7 +34,7 @@ from pathlib import Path
 
 from trigpoint import config, graph
 from trigpoint.ai import prompts
-from trigpoint.ai.llm import LLM, LLMError, Usage, price
+from trigpoint.ai.llm import LLM, LLMError, RateLimited, Usage, price
 from trigpoint.ai.llm import model as ai_model
 from trigpoint.indexer.store import SCHEMA_VERSION, IndexStore
 
@@ -45,6 +45,7 @@ WHAT_IS_SENT = (
 
 DEFAULT_BUDGET = 3.0
 MAX_CONSECUTIVE_FAILURES = 5  # network down, model missing…: stop instead of failing every module
+RATE_LIMIT_WAIT = 15  # seconds, times the attempt, before a rate-limited module is asked again
 
 
 class Stopped(Exception):
@@ -161,6 +162,16 @@ class Plan:
         for n in ov["nodes"]:
             if n["group"] in self.groups and n["id"] in self.module_keys:
                 self.groups[n["group"]]["modules"].append(n["id"])
+        # a directory with nothing explained anywhere below it (e.g. only test files) gets no name and
+        # does not hold up its parents
+        live: set[str] = set()
+        for gid, g in self.groups.items():
+            if g["modules"]:
+                x = gid
+                while x in self.groups and x not in live:
+                    live.add(x)
+                    x = self.groups[x]["parent"]
+        self.groups = {gid: g for gid, g in self.groups.items() if gid in live}
         for g in self.groups.values():
             if g["parent"] in self.groups:
                 self.groups[g["parent"]]["children"].append(g["id"])
@@ -311,14 +322,27 @@ class AiLayer:
             return None
         n_sym = {r["module"]: r["n"] for r in self.store.query(
             "SELECT module, COUNT(*) n FROM symbols WHERE kind!='module' GROUP BY module")}
-        n_sites = {r["module"]: r["n"] for r in self.store.query(
-            "SELECT module, COUNT(*) n FROM call_sites WHERE tier IN ('ambiguous','unresolved') GROUP BY module")}
+        # each undecided site is sent with its candidates' ids and signatures (~50 tokens each)
+        by_name = {r["name"]: r["n"] for r in self.store.query(
+            "SELECT name, COUNT(*) n FROM symbols WHERE kind IN ('function','method','class') GROUP BY name")}
+        n_sites: dict[str, int] = {}
+        site_tok: dict[str, int] = {}
+        for r in self.store.query("SELECT module, name, tier, targets FROM call_sites "
+                                  "WHERE tier IN ('ambiguous','unresolved')"):
+            k = (len([t for t in (r["targets"] or "").split("\n") if t]) if r["tier"] == "ambiguous"
+                 else by_name.get(r["name"], 0))
+            if k == 0 or (r["tier"] == "unresolved" and k > prompts.MAX_CANDIDATES):
+                continue  # not sent
+            if n_sites.get(r["module"], 0) >= prompts.MAX_SITES:
+                continue
+            n_sites[r["module"]] = n_sites.get(r["module"], 0) + 1
+            site_tok[r["module"]] = site_tok.get(r["module"], 0) + 40 + 50 * k
         tin = tout = 0
         for mid in todo_m:
             chars = min(len(plan.sources.get(mid, "")), prompts.SOURCE_CHARS)
             s = min(n_sym.get(mid, 0), prompts.MAX_SYMBOL_SUMMARIES)
             c = min(n_sites.get(mid, 0), prompts.MAX_SITES)
-            tin += 900 + chars // 3 + 40 * n_sym.get(mid, 0) + 120 * c
+            tin += 900 + chars // 3 + 40 * n_sym.get(mid, 0) + site_tok.get(mid, 0)
             tout += 150 + 60 * s + 45 * c
         tin += 600 * len(todo_g)
         tout += 60 * len(todo_g)
@@ -401,6 +425,7 @@ class AiLayer:
             self.detail = f"解释模块 0/{len(todo_m)}"
             with ThreadPoolExecutor(max_workers=max(1, CONCURRENCY)) as pool:
                 queue = list(todo_m)
+                limited: dict[str, int] = {}
                 running: dict = {}
                 while queue or running:
                     while queue and len(running) < CONCURRENCY and not paused and not stop.is_set():
@@ -420,6 +445,15 @@ class AiLayer:
                             streak = 0
                         except Stopped:
                             continue
+                        except RateLimited as e:
+                            # the SDK already backed off; wait longer and try again later, not a failure
+                            limited[mid] = limited.get(mid, 0) + 1
+                            if limited[mid] <= 3:
+                                queue.append(mid)
+                                stop.wait(RATE_LIMIT_WAIT * limited[mid])
+                                continue
+                            failed += 1
+                            self.errors.append(f"{mid}: {e}")
                         except Exception as e:
                             failed += 1
                             streak += 1
