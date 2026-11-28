@@ -355,6 +355,8 @@ class Precise:
         if not force and self.store.precise_info():
             self.state = "done"
             return
+        if force:  # the user asked (the enable/retry button): retry a failed CMake configure too
+            clang.clear_failure(self.state_dir)
         self.state, self.detail = "running", "准备中"
         self._thread = threading.Thread(target=self.run, daemon=True, name="trigpoint-precise")
         self._thread.start()
@@ -403,13 +405,13 @@ def run_precise(root: Path, store, state_dir: Path, progress=None) -> dict:
             try:
                 outputs += run_typescript(root, node, work, progress)
                 ran.append("scip-typescript")
-            except PreciseError as e:
+            except Exception as e:  # per indexer: an OSError here must not skip the others
                 errors["scip-typescript"] = str(e)
         if node is not None and "python" in langs:
             try:
                 outputs += run_python(root, node, work, progress)
                 ran.append("scip-python")
-            except PreciseError as e:
+            except Exception as e:
                 errors["scip-python"] = str(e)
         if langs & C_LANGS:
             files = {r["file"] for r in store.query(

@@ -282,6 +282,10 @@ def test_failed_cmake_configure_is_not_rerun_until_cmake_changes(tmp_path, monke
     with pytest.raises(precise.PreciseError):
         clang.compdb_for(tmp_path, tmp_path / "state")
     assert calls == [1, 1]
+    clang.clear_failure(tmp_path / "state")  # an explicit retry: try again without a CMake change
+    with pytest.raises(precise.PreciseError):
+        clang.compdb_for(tmp_path, tmp_path / "state")
+    assert calls == [1, 1, 1]
 
 
 def test_one_indexer_failing_keeps_the_others(sample_root, tmp_path, monkeypatch):

@@ -92,7 +92,7 @@ def cmake_compdb(root: Path, build_dir: Path, progress=None) -> Path:
     if cmake is None:
         raise PreciseError("没有找到 compile_commands.json，电脑上也没有 cmake 可以生成它")
     if progress:
-        progress("用 CMake 生成 compile_commands.json（只配置，不编译）")
+        progress("运行 CMake 配置来生成 compile_commands.json（会执行项目的 CMake 脚本，不构建目标）")
     build_dir.mkdir(parents=True, exist_ok=True)
     try:
         proc = subprocess.run(
@@ -119,7 +119,12 @@ def _cmake_inputs_mtime(root: Path) -> float:
                 if p.name == "CMakeLists.txt" or p.suffix == ".cmake"), default=0.0)
 
 
-FAILED_MARK = ".trigpoint-configure-failed"
+FAILED_MARK = "cmake-configure-failed.txt"
+
+
+def clear_failure(state_dir: Path) -> None:
+    """An explicit retry (the CLI command, the retry button) tries CMake again."""
+    (state_dir / FAILED_MARK).unlink(missing_ok=True)
 
 
 def compdb_for(root: Path, state_dir: Path, progress=None) -> tuple[Path, str]:
@@ -132,17 +137,18 @@ def compdb_for(root: Path, state_dir: Path, progress=None) -> tuple[Path, str]:
         return db, "existing"
     if (root / "CMakeLists.txt").is_file() and os.environ.get("TRIGPOINT_CMAKE", "1") not in ("0", "false", "no"):
         build = state_dir / "cmake-build"
-        cached, failed = build / "compile_commands.json", build / FAILED_MARK
+        cached, failed = build / "compile_commands.json", state_dir / FAILED_MARK
         inputs = _cmake_inputs_mtime(root)
         if failed.is_file() and failed.stat().st_mtime >= inputs:
             # the same configure failed before; it can take minutes, so only retry after a CMake change
-            raise PreciseError(failed.read_text() + "（CMake 文件改动后会重试）")
+            raise PreciseError(failed.read_text() + "（CMake 文件改动、点击重试或运行 trigpoint precise 时会重新配置）")
         if cached.is_file() and cached.stat().st_mtime >= inputs:
             return cached, "cmake"  # no CMake file changed since the last configure
         try:
             db = cmake_compdb(root, build, progress)
         except PreciseError as e:
-            build.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(build, ignore_errors=True)  # no half-written CMakeCache.txt for the next try
+            state_dir.mkdir(parents=True, exist_ok=True)
             failed.write_text(str(e))
             raise
         failed.unlink(missing_ok=True)

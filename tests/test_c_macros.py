@@ -43,6 +43,16 @@ def test_blanking_keeps_positions_and_real_code():
     assert lines[:15] == SRC.splitlines()[:15]  # directives and their continuations are untouched
 
 
+def test_crlf_continuation_lines_stay_untouched():
+    src = b"#define API\r\n#define BODY \\\r\n    API int x\r\nclass API w {};\r\n"
+    m = Macros()
+    m.scan(src.decode())
+    out = m.compile().apply(src)
+    lines = out.split(b"\r\n")
+    assert lines[2] == b"    API int x"  # inside a multi-line #define
+    assert lines[3] == b"class     w {};"
+
+
 def test_closer_needs_a_rewritten_opener():
     m = Macros()
     m.scan("#define X_BEGIN namespace a_very_long_namespace_name {\n#define X_END }\nX_BEGIN\nX_END\n")

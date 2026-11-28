@@ -94,7 +94,7 @@ scip-clang 是一个单文件程序，锁定 0.4.3 版本并校验 SHA256，第�
 
 1. 环境变量 `TRIGPOINT_COMPDB`（文件或所在目录）；
 2. 仓库根目录，或往下两层的构建目录（`build/`、`out/Debug/`、`cmake-build-debug/` 等，取最新的）；
-3. 都没有、但仓库根目录有 `CMakeLists.txt` 时，用 CMake **只配置不编译**，生成到 `~/.trigpoint/projects/<仓库>/cmake-build`。这一步会运行项目的 CMake 脚本（和你自己配置项目一样）；不想要可以设 `TRIGPOINT_CMAKE=0`。
+3. 都没有、但仓库根目录有 `CMakeLists.txt` 时，运行一次 CMake 配置（不构建目标），生成到 `~/.trigpoint/projects/<仓库>/cmake-build`。**这一步会执行项目的 CMake 脚本**，包括 `try_compile`、`execute_process` 和 `FetchContent` 下载，和你自己配置项目一样；不想要可以设 `TRIGPOINT_CMAKE=0`。配置失败会记下来，CMake 文件改动、页面上点重试或运行 `trigpoint precise` 时才重新配置。
 
 Make 项目可以用 `bear -- make` 生成，Meson 会在构建目录里自动生成。没有的话页面会提示，C/C++ 继续用规则结果，其他语言照常精确解析。只分析仓库里、我们也解析的源文件（不分析 `_deps`、`third_party` 等）。
 
