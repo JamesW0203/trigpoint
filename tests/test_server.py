@@ -76,3 +76,16 @@ def test_tool_endpoint_requires_token(sample_root):
     r = c.post("/api/agent/tool/tp_grep", json={"pattern": "def charge"},
                headers={"X-Trigpoint-Token": project.agent.token})
     assert r.status_code == 200 and "gateway.py" in r.text
+
+
+def test_status_recheck_asks_the_backend_again(sample_root):
+    project = Project(sample_root)
+    project.ensure_index()
+    calls = []
+    project.agent.backend.forget_auth = lambda: calls.append(1)
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    c.get("/api/status")
+    assert calls == []
+    assert c.post("/api/agent/recheck").status_code == 403 and calls == []  # it starts pi: not for other pages
+    r = c.post("/api/agent/recheck", headers={"X-Trigpoint": "1"})
+    assert r.status_code == 200 and calls == [1] and r.json()["agent"]["backend"] == "pi"

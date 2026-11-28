@@ -199,7 +199,7 @@ function RuntimeGate({ status, onStatus }: { status: AgentStatus; onStatus: (s: 
         <p className="error">{status.runtime.detail}</p>
         <p className="muted">
           {pi
-            ? "可以点重试，或在终端运行 trigpoint setup-agent 查看详细输出。已经装了 Node ≥ 22.19 的话，也可以用环境变量 TRIGPOINT_NODE 指定它。"
+            ? "可以点重试，或在终端运行 trigpoint setup-agent 查看详细输出。也可以自己装 pi（brew install pi-coding-agent），Trigpoint 会直接用它；已经装了 Node ≥ 22.19 的话，也可以用环境变量 TRIGPOINT_NODE 指定它。"
             : "装好之后点重试。也可以用环境变量 TRIGPOINT_AGENT=pi 换回默认的 pi。"}
         </p>
         <button className="primary" onClick={() => api.consent().then(onStatus)}>
@@ -313,7 +313,8 @@ export function AskPanel({
         <p className="muted">{status.runtime_note}</p>
         <p className="muted">
           agent：{status.backend_label}
-          {status.runtime.pi_version ? ` ${status.runtime.pi_version}` : ""} · 模型 {status.model}。这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。
+          {status.runtime.pi_version ? ` ${status.runtime.pi_version}` : ""}
+          {status.runtime.source === "local" ? "（本机）" : ""} · 模型 {status.model}。这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。
         </p>
         <button className="primary" onClick={() => api.consent().then(onStatus)}>
           我知道了，开启问答
@@ -325,13 +326,13 @@ export function AskPanel({
   if (!status.has_key) {
     return (
       <div className="detail">
-        <h3>还差一个模型 API key</h3>
-        <p>agent 已就绪。问答使用你自己的 Anthropic API key，在这里填一次就行：</p>
+        <h3>{status.backend_label} 还没有能用的模型</h3>
+        <p>{status.login_hint || "agent 已就绪。问答使用你自己的 Anthropic API key，在这里填一次就行："}</p>
         <KeyForm status={status} onStatus={onStatus} />
         <p className="muted small">
-          也可以在终端运行 trigpoint set-key。想用其他模型服务商，可以设置 TRIGPOINT_MODEL（例如 openai/gpt-5）和对应的 key 环境变量。
+          也可以在终端运行 trigpoint set-key。想让 Trigpoint 用另一个模型，可以设置 TRIGPOINT_MODEL（例如 openai/gpt-5）。
         </p>
-        <button onClick={() => api.status().then((s) => onStatus(s.agent))}>我已经在终端设置好了</button>
+        <button onClick={() => api.recheckAgent().then((s) => onStatus(s.agent))}>我已经在终端登录好了</button>
       </div>
     );
   }

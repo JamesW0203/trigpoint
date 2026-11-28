@@ -13,6 +13,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG: list[dict] = []
+HEADERS: list[dict] = []  # request headers, alongside LOG
 SUBMIT: dict[str, dict] = {}
 
 def sse(event, data):
@@ -34,6 +35,7 @@ class H(BaseHTTPRequestHandler):
         ours = [d for d in declared if "tp_" in d]
         if ours:
             LOG.append(body)
+            HEADERS.append({k.lower(): v for k, v in self.headers.items()})
         n_results = sum(1 for m in body["messages"] if m["role"] == "user" and isinstance(m["content"], list)
                         and any(c.get("type") == "tool_result" for c in m["content"]))
         self.send_response(200)

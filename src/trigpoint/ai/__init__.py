@@ -260,6 +260,7 @@ class AiLayer:
             "available": not globally_off() and self.backend is not None,
             "backend": self.backend.label if self.backend else "",
             "has_key": has_key,
+            "login_hint": self.backend.login_hint() if self.backend else "",
             "state": self.state,
             "detail": self.detail,
             "progress": self.progress,

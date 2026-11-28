@@ -99,6 +99,13 @@ def create_app(project: Project) -> FastAPI:
                 "summary": project.store.summary(), "agent": project.agent.status(),
                 "precise": project.precise.status(), "ai": project.ai.status()}
 
+    @app.post("/api/agent/recheck")
+    def agent_recheck(request: Request):
+        """"I've logged in now": ask the backend again instead of using its cached answer."""
+        _require_local_header(request)  # it starts pi processes: not for other pages to trigger
+        project.agent.forget_auth()
+        return {"agent": project.agent.status()}
+
     @app.get("/api/overview")
     def overview():
         return graph.overview(project.store)

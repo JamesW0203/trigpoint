@@ -1,12 +1,14 @@
-"""Provision the agent runtime: Node.js and the pi coding agent.
+"""Find or provision the pi coding agent.
 
-pi is a Node program (needs Node >= 22.19). To keep `trigpoint` zero-setup:
-
-1. Use the system Node if it is new enough (or ``TRIGPOINT_NODE``).
-2. Otherwise download an official portable Node build from nodejs.org into
-   ``~/.trigpoint/runtime``, verified against the release's SHA256SUMS.
-3. Install pi there with ``npm ci`` from a lockfile shipped inside this
-   package, so every user gets the exact same pi and dependency versions.
+1. A pi the user installed themselves (``pi`` on PATH, e.g. from Homebrew,
+   pi.dev's installer or npm; or ``TRIGPOINT_PI``) is used as it is, together
+   with the user's own pi config, model and logins.
+2. Only without one does Trigpoint bring its own: pi is a Node program (needs
+   Node >= 22.19), so use the system Node if it is new enough (or
+   ``TRIGPOINT_NODE``), otherwise download an official portable Node build
+   from nodejs.org into ``~/.trigpoint/runtime``, verified against the
+   release's SHA256SUMS, and install pi there with ``npm ci`` from a lockfile
+   shipped inside this package.
 
 Nothing is downloaded until the user turns the agent on.
 """
@@ -29,6 +31,7 @@ from trigpoint import config
 
 NODE_VERSION = "24.22.3"  # LTS "Krypton"
 MIN_NODE = (22, 19, 0)  # required by pi
+MIN_PI = (1, 1, 0)  # --no-mcp, agent_settled.aborted
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 NODE_DIST = os.environ.get("TRIGPOINT_NODE_MIRROR", "https://nodejs.org/dist").rstrip("/")
 
@@ -54,7 +57,7 @@ def pi_version() -> str:
 # --------------------------------------------------------------------------- #
 
 def _parse_version(text: str) -> tuple[int, ...] | None:
-    text = text.strip().lstrip("v")
+    text = text.strip().lstrip("v").split("-")[0].split("+")[0]  # 1.8.0-beta.1, 1.7.0+build
     try:
         return tuple(int(x) for x in text.split(".")[:3])
     except ValueError:
@@ -178,6 +181,66 @@ def download_node(progress=None) -> Path:
 # pi
 # --------------------------------------------------------------------------- #
 
+def _version_text(v: tuple[int, ...]) -> str:
+    return ".".join(map(str, v))
+
+
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
+def _which(name: str) -> str | None:
+    """shutil.which, except that on Windows a bare name is never found in the current directory
+    (which Windows searches first): `trigpoint` runs in the repo, which must not get to supply pi."""
+    if not _on_windows() or os.sep in name or (os.altsep and os.altsep in name):
+        return shutil.which(name)
+    cwd = Path.cwd().resolve()
+    exts = [""] if Path(name).suffix else [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d.strip():
+            continue
+        try:
+            if Path(d).resolve() == cwd:
+                continue
+        except OSError:
+            continue
+        for ext in exts:
+            p = Path(d) / (name + ext)
+            if p.is_file():
+                return str(p)
+    return None
+
+
+def _explicit_pi() -> bool:
+    want = os.environ.get("TRIGPOINT_PI", "").strip()
+    return bool(want) and want.lower() != "bundled"
+
+
+def local_pi() -> tuple[Path | None, str]:
+    """The user's own pi, if usable: (path, "") or (None, why not).
+
+    ``TRIGPOINT_PI`` names one explicitly; ``TRIGPOINT_PI=bundled`` skips it
+    and always uses the copy Trigpoint installs."""
+    want = os.environ.get("TRIGPOINT_PI", "").strip()
+    if want.lower() == "bundled":
+        return None, ""
+    found = _which(str(Path(want).expanduser()) if want else "pi")
+    if not found:
+        return None, f"找不到 TRIGPOINT_PI 指定的 pi：{want}" if want else ""
+    try:
+        out = subprocess.run([found, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+                             env={**os.environ, "PI_SKIP_VERSION_CHECK": "1", "PI_OFFLINE": "1"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None, f"本机的 {found} 运行不了"
+    lines = (out.stdout or "").strip().splitlines()
+    v = _parse_version(lines[-1]) if out.returncode == 0 and lines else None
+    if v is None:
+        return None, f"本机的 {found} 看起来不是 pi"
+    if v < MIN_PI:
+        return None, (f"本机 pi {_version_text(v)} 太旧（需要 {_version_text(MIN_PI)} 以上），"
+                      "运行 pi update 或 brew upgrade pi-coding-agent 更新")
+    return Path(found), _version_text(v)
+
 def pi_dir() -> Path:
     return runtime_dir() / f"pi-{pi_version()}"
 
@@ -218,8 +281,22 @@ def install_pi(node: Path, progress=None) -> Path:
 # background preparation, observable by the UI
 # --------------------------------------------------------------------------- #
 
+def local_command(pi: Path) -> list[str]:
+    """How to start a local pi. npm's Windows shim (pi.cmd) runs pi under cmd.exe, which a kill
+    would leave node behind; start the script it points at with Node directly when we can."""
+    if os.name == "nt" and pi.suffix.lower() in (".cmd", ".bat"):
+        cli = pi.parent / "node_modules" / "@earendil-works" / "pi-coding-agent" / "dist" / "bundle" / "cli.js"
+        node = find_node()
+        if cli.exists() and node:
+            return [str(node), str(cli)]
+    return [str(pi)]
+
+
 class Runtime:
-    """Thread-safe state machine: idle → preparing → ready | error."""
+    """Thread-safe state machine: idle → preparing → ready | error.
+
+    Ready means either the user's own pi (``local``) or Trigpoint's copy
+    (``node`` + ``cli``); :meth:`command` is how to start whichever it is."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -227,14 +304,43 @@ class Runtime:
         self.detail = ""
         self.node: Path | None = None
         self.cli: Path | None = None
+        self.local: Path | None = None
+        self.local_version = ""
+        self.local_cmd: list[str] = []
+        self.note = ""  # why a pi on PATH was not used
+        if self._use_local() or self.state == "error":
+            return
         if pi_installed():
             node = find_node()
             if node:
                 self.state, self.node, self.cli = "ready", node, pi_cli()
 
+    def _use_local(self) -> bool:
+        path, info = local_pi()
+        if path is None:
+            self.note = info
+            if _explicit_pi():  # the user named a pi: don't quietly download another one instead
+                self.state, self.detail = "error", info or "TRIGPOINT_PI 指定的 pi 用不了"
+            return False
+        self.local, self.local_version, self.note = path, info, ""
+        self.local_cmd = local_command(path)  # once: on Windows it looks for Node
+        self.state, self.detail = "ready", ""
+        return True
+
+    def command(self) -> list[str]:
+        """argv prefix that starts pi."""
+        if self.local:
+            return self.local_cmd
+        if self.node and self.cli:
+            return [str(self.node), str(self.cli)]
+        raise RuntimeSetupError("pi 还没准备好")
+
     def snapshot(self) -> dict:
         return {"state": self.state, "detail": self.detail,
-                "node": str(self.node) if self.node else None, "pi_version": pi_version()}
+                "source": "local" if self.local else "bundled",
+                "pi_path": str(self.local) if self.local else None, "note": self.note,
+                "node": str(self.node) if self.node else None,
+                "pi_version": self.local_version if self.local else pi_version()}
 
     def _progress(self, msg: str) -> None:
         self.detail = msg
@@ -244,8 +350,11 @@ class Runtime:
         with self._lock:
             if self.state == "ready":
                 return
-            self.state, self.detail = "preparing", "检查 Node.js"
+            self.state, self.detail = "preparing", "检查 pi"
+            if self._use_local() or self.state == "error":  # installed since we last looked, or named
+                return
             try:
+                self.detail = "检查 Node.js"
                 node = find_node() or download_node(self._progress)
                 cli = install_pi(node, self._progress)
                 self.node, self.cli = node, cli

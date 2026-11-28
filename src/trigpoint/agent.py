@@ -33,9 +33,20 @@ WHAT_IS_SENT = (
 )
 
 RUNTIME_NOTE = (
-    "pi 需要 Node.js ≥ 22.19。如果电脑上没有合适的 Node，Trigpoint 会从 nodejs.org 下载官方便携版"
-    "（校验 SHA256），并按锁定版本安装 pi，全部放在 ~/.trigpoint/runtime，约 200 MB，只需一次。"
+    "电脑上没有 pi，所以 Trigpoint 会自己装一份：需要 Node.js ≥ 22.19，没有合适的 Node 就从 nodejs.org "
+    "下载官方便携版（校验 SHA256），再按锁定版本安装 pi，全部放在 ~/.trigpoint/runtime，约 200 MB，只需一次。"
+    "也可以自己装 pi（brew install pi-coding-agent），Trigpoint 会直接用它。"
 )
+LOCAL_PI_NOTE = "用你电脑上的 pi {version}（{path}），以及它自己的配置、登录和默认模型。"
+
+
+def runtime_note(backend) -> str:
+    if backend.name != "pi":
+        return ""
+    snap = backend.runtime_snapshot()
+    if snap.get("source") == "local":
+        return LOCAL_PI_NOTE.format(version=snap.get("pi_version"), path=snap.get("pi_path"))
+    return RUNTIME_NOTE + (f"（{snap['note']}）" if snap.get("note") else "")
 
 SYSTEM = """You are Trigpoint's code-reading agent. You help a developer understand one \
 repository (Python, JavaScript, TypeScript, C and/or C++) through a code map. You can only read; you cannot run commands or change files.
@@ -179,19 +190,23 @@ class Agent:
             "consented": config.has_consent(self.root),
             "runtime": self.backend.runtime_snapshot(),
             "has_key": self.has_credentials(),
+            "login_hint": self.backend.login_hint(),
             "key_source": config.key_source(),
             "key_hint": config.key_hint(),
             "model": self.backend.model(),
             "what_is_sent": WHAT_IS_SENT.format(backend=self.backend.label),
-            "runtime_note": RUNTIME_NOTE if self.backend.name == "pi" else "",
+            "runtime_note": runtime_note(self.backend),
         }
+
+    def forget_auth(self) -> None:
+        forget = getattr(self.backend, "forget_auth", None)
+        if forget:
+            forget()
 
     def set_key(self, key: str | None) -> None:
         """Save (or forget) the key; the next question starts the agent with it."""
         config.save_api_key(key)
-        forget = getattr(self.backend, "forget_auth", None)
-        if forget:
-            forget()
+        self.forget_auth()
 
     # -- session -----------------------------------------------------------------
     def _ensure_session(self) -> Session:
@@ -221,7 +236,8 @@ class Agent:
             snap = self.backend.runtime_snapshot()
             raise AgentUnavailable(f"agent 运行环境还没准备好：{snap.get('detail') or snap.get('state')}")
         if not self.has_credentials():
-            raise AgentUnavailable("没有模型 API key：在页面“问答”里填写，或运行 trigpoint set-key")
+            raise AgentUnavailable(self.backend.login_hint()
+                                   or f"{self.backend.label} 还没有能用的模型：先登录，或运行 trigpoint set-key")
         if not self._run_lock.acquire(blocking=False):
             raise AgentUnavailable("上一个问题还在回答中")
         try:

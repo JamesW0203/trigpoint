@@ -88,6 +88,10 @@ class Backend(ABC):
     def model(self) -> str:
         ...
 
+    def login_hint(self) -> str:
+        """What to tell the user when :meth:`has_credentials` is False."""
+        return ""
+
     @abstractmethod
     def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str = "medium",
                      model: str | None = None, callback: tuple[str, str] | None = None) -> Session:

@@ -18,6 +18,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -72,6 +73,21 @@ def _summary_line(summary: dict) -> str:
 # single instance per repository
 # --------------------------------------------------------------------------- #
 
+def _alive(pid) -> bool:
+    """Whether the process that wrote server.json still runs (POSIX; elsewhere: don't know, so no)."""
+    if os.name != "posix" or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, someone else's
+    except OSError:
+        return False
+    return True
+
+
 def _running_instance(root: Path) -> str | None:
     """URL of a Trigpoint already serving this repo, if any."""
     info_path = config.project_dir(root) / "server.json"
@@ -81,9 +97,15 @@ def _running_instance(root: Path) -> str | None:
         return None
     url = f"http://127.0.0.1:{info['port']}"
     try:
-        with urllib.request.urlopen(f"{url}/api/status", timeout=1) as r:
+        with urllib.request.urlopen(f"{url}/api/status", timeout=3) as r:
             status = json.loads(r.read())
         if status.get("root") == str(root):
+            return url
+    except TimeoutError:
+        if _alive(info.get("pid")):
+            return url  # it is there but busy: a second server on the same index would be worse
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, TimeoutError) and _alive(info.get("pid")):
             return url
     except Exception:
         pass
@@ -162,7 +184,7 @@ def cmd_serve(args) -> int:
         elif project.ai.state == "paused":
             print(_c("33", f"  AI     {project.ai.detail}：在页面里点“继续”再跑"))
         else:
-            print(_c("33", f"  AI     已开启，但{project.ai.detail or '没有运行'}：在页面里填 key 后会自动继续"))
+            print(_c("33", f"  AI     已开启，但{project.ai.detail or '没有运行'}：模型登录好（或在页面里填 key）后会自动继续"))
     elif not ai.globally_off():
         print(_c("2", "  AI     未开启：在页面右上角开启 AI 解释，或运行 trigpoint explain"))
 
@@ -187,7 +209,8 @@ def cmd_serve(args) -> int:
         fix = "（trigpoint setup-agent 重试）" if agent["backend"] == "pi" else ""
         agent_txt = _c("33", f"{name} 不可用：{agent['runtime']['detail']}{fix}")
     elif not agent["has_key"]:
-        agent_txt = _c("33", f"{name} 已就绪，还没有模型 API key：在页面“问答”里填一次即可，之后自动保存")
+        agent_txt = _c("33", f"{name} 已就绪，还没有能用的模型登录：" + (
+            agent["login_hint"] or "在页面“问答”里填一次 key 即可，之后自动保存"))
     elif agent["key_source"]:
         src = "环境变量" if agent["key_source"] == "env" else "已保存的 key"
         agent_txt = f"{name} · {agent['model']} 已就绪（{src} {agent['key_hint']}）"
@@ -370,8 +393,9 @@ def cmd_explain(args) -> int:
             print(f"trigpoint: agent 运行环境不可用：{rt.detail}")
             return 1
     if not backend.has_credentials():
-        print(f"trigpoint: {backend.label} 没有模型 API key 或登录：运行 trigpoint set-key"
-              + ("，或用 pi 登录（TRIGPOINT_PI_AGENT_DIR）" if backend.name == "pi" else "，或先登录 Claude Code"))
+        print(f"trigpoint: {backend.label} 没有能用的模型登录。"
+              + (backend.login_hint().replace("在这里填", "运行 trigpoint set-key 填")
+                 or "先登录 Claude Code，或运行 trigpoint set-key"))
         return 1
     project.ensure_index(progress=_progress)
     if precise.enabled() and not project.store.precise_info():
@@ -434,7 +458,7 @@ def cmd_doctor(args) -> int:
     print(f"  {ok if built else bad} 前端{'已打包' if built else '未打包（源码安装需 npm run build）'}")
     src = {"env": "来自环境变量 ANTHROPIC_API_KEY", "saved": f"已保存在 {config.home() / 'config.json'}"}
     ks = config.key_source()
-    print(f"  {ok if ks else bad} API key {f'{config.key_hint()}，{src[ks]}' if ks else '未配置（在页面里填写，或 trigpoint set-key）'}")
+    print(f"  {ok} Anthropic key {f'{config.key_hint()}，{src[ks]}' if ks else '未配置（可选：pi / Claude Code 用自己的登录时不需要）'}")
     from trigpoint import backends
     try:
         b = backends.make()
@@ -442,14 +466,24 @@ def cmd_doctor(args) -> int:
         detail = b.runtime_snapshot().get("detail") or ""
         print(f"  {ok if b_ok or b.name == 'pi' else bad} agent 后端 {b.label}（TRIGPOINT_AGENT 可改：{'、'.join(backends.NAMES)}）"
               f"，模型 {b.model()}{'' if b_ok or b.name == 'pi' else '：' + detail}")
+        if b_ok and not b.has_credentials():
+            print(f"  {bad} " + (b.login_hint().replace("在这里填", "运行 trigpoint set-key 填")
+                                 or f"{b.label} 还没有登录"))
     except backends.BackendUnavailable as e:
         print(f"  {bad} agent 后端：{e}")
     from trigpoint import runtime
-    node = runtime.find_node()
-    nv = ".".join(map(str, runtime.node_version(node) or ())) if node else ""
-    print(f"  {ok if node else bad} Node.js {f'{nv} ({node})' if node else '未找到合适版本（开启问答时会自动下载便携版）'}")
-    pi_ok = runtime.pi_installed()
-    print(f"  {ok if pi_ok else bad} pi {runtime.pi_version()} {'已安装' if pi_ok else '未安装（开启问答时自动安装，或运行 trigpoint setup-agent）'}")
+    local, info = runtime.local_pi()
+    if local:
+        print(f"  {ok} pi {info}（本机 {local}，用它自己的配置和登录）")
+    else:
+        if info:
+            print(f"  {bad} {info}")
+        node = runtime.find_node()
+        nv = ".".join(map(str, runtime.node_version(node) or ())) if node else ""
+        pi_ok = runtime.pi_installed()
+        print(f"  {ok if pi_ok else bad} 本机没有 pi，用内置的 pi {runtime.pi_version()}："
+              f"{'已安装' if pi_ok else '未安装（开启问答时自动安装，或运行 trigpoint setup-agent；也可以 brew install pi-coding-agent）'}")
+        print(f"  {ok if node else bad} Node.js {f'{nv} ({node})' if node else '未找到合适版本（内置 pi 需要；brew install node，或开启问答时自动下载便携版）'}")
     from trigpoint import precise
     p_ok = precise.installed()
     print(f"  {ok if p_ok else bad} SCIP 索引器 {'已安装' if p_ok else '未安装（trigpoint precise 或页面上开启精确解析时自动安装）'}"
@@ -468,6 +502,9 @@ def cmd_doctor(args) -> int:
 def cmd_setup_agent(args) -> int:
     from trigpoint.runtime import Runtime
     rt = Runtime()
+    if rt.local:
+        print(f"用本机的 pi {rt.local_version}（{rt.local}），不需要安装")
+        return 0
     if rt.state == "ready":
         print(f"pi 已就绪（Node: {rt.node}）")
         return 0

@@ -9,3 +9,44 @@ def test_index_command(sample_root, capsys):
 
 def test_serve_refuses_dir_without_python(tmp_path, capsys):
     assert cli.main([str(tmp_path), "--no-open"]) == 1
+
+
+def _server_json(root, port, pid):
+    import json
+
+    from trigpoint import config
+    path = config.project_dir(root) / "server.json"
+    path.write_text(json.dumps({"port": port, "pid": pid}))
+    return path
+
+
+def test_a_busy_trigpoint_counts_as_running_but_a_stale_file_does_not(sample_root, monkeypatch):
+    import os
+    import socket
+    import subprocess
+    import sys
+
+    def slow(*a, **k):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", slow)
+    path = _server_json(sample_root, 7999, os.getpid())  # this process: alive
+    assert cli._running_instance(sample_root) == "http://127.0.0.1:7999" and path.exists()
+    import urllib.error
+
+    def slow_connect(*a, **k):
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", slow_connect)
+    assert cli._running_instance(sample_root) == "http://127.0.0.1:7999" and path.exists()
+    monkeypatch.setattr(cli.urllib.request, "urlopen", slow)
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    path = _server_json(sample_root, 7999, dead.pid)  # left behind by a killed Trigpoint
+    assert cli._running_instance(sample_root) is None and not path.exists()
+    monkeypatch.undo()
+    with socket.socket() as s:  # nothing listening: refused, so not running
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    path = _server_json(sample_root, port, os.getpid())
+    assert cli._running_instance(sample_root) is None and not path.exists()

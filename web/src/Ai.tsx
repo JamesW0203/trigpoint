@@ -105,7 +105,7 @@ export function AiChip({
   if (!ai.enabled) chip = { cls: "off", text: "开启 AI 解释" };
   else if (ai.state === "running")
     chip = { cls: "busy", text: ai.progress.total ? `AI 解释 ${ai.progress.done}/${ai.progress.total}` : ai.detail || "AI 解释中" };
-  else if (ai.state === "no_key" || !ai.has_key) chip = { cls: "err", text: "AI 解释需要 key" };
+  else if (ai.state === "no_key" || !ai.has_key) chip = { cls: "err", text: "AI 解释需要模型登录" };
   else if (ai.state === "error") chip = { cls: "err", text: "AI 解释失败" };
   else if (ai.state === "paused") chip = { cls: "ok warn", text: "AI 解释已暂停" };
   else chip = { cls: "ok", text: "AI 解释" };
@@ -167,8 +167,14 @@ export function AiChip({
           <div className="ai-actions">
             {!ai.has_key ? (
               <div className="ai-key">
-                <p className="small">需要你自己的模型 API key（和问答共用，只填一次）：</p>
+                <p className="small">{ai.login_hint || "需要你自己的模型 API key（和问答共用，只填一次）："}</p>
                 {keyForm(() => api.aiPlan().then(onStatus, () => undefined))}
+                <button
+                  className="link small"
+                  onClick={() => api.recheckAgent().then(() => api.aiPlan()).then(onStatus, () => undefined)}
+                >
+                  我已经在终端登录好了
+                </button>
               </div>
             ) : !ai.enabled ? (
               <button className="primary" onClick={act(api.aiEnable)}>

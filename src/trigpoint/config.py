@@ -90,9 +90,10 @@ def check_api_key(key: str) -> str:
     return key
 
 
-def model() -> str:
-    """A pi model pattern (``provider/id``), e.g. ``openai/gpt-5`` to use another provider."""
-    return os.environ.get("TRIGPOINT_MODEL") or load_config().get("model") or "anthropic/claude-opus-5-5"
+def model() -> str | None:
+    """A pi model pattern (``provider/id``, e.g. ``openai/gpt-5``) the user chose for Trigpoint;
+    None means use pi's own default model."""
+    return os.environ.get("TRIGPOINT_MODEL") or load_config().get("model") or None
 
 
 def has_consent(root: Path) -> bool:

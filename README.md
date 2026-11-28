@@ -21,8 +21,8 @@ trigpoint
 ```
 trigpoint [PATH] [--port N] [--no-open] [--reindex]
 trigpoint index [PATH] [--json]   # 只建索引
-trigpoint set-key                 # 保存你自己的 Anthropic API key（问答用，也可以直接在页面里填；--clear 删除）
-trigpoint setup-agent             # 提前装好 Node.js + pi（不装也行，开启问答时会自动装）
+trigpoint set-key                 # 可选：保存一个 Anthropic API key（pi / Claude Code 已经登录就不需要；--clear 删除）
+trigpoint setup-agent             # 本机没有 pi 时提前装好内置的 Node.js + pi（不装也行，开启问答时会自动装）
 trigpoint precise [PATH]          # 开启 SCIP 精确解析并立即跑一次（之后每次启动自动在后台跑）
 trigpoint explain [PATH]          # 开启 AI 解释并立即补齐（--off 关闭），打印花费
 trigpoint doctor                  # 检查环境
@@ -125,26 +125,35 @@ Make 项目可以用 `bear -- make` 生成，Meson 会在构建目录里自动�
 
 | 后端 | 怎么接 | 模型和登录 |
 |---|---|---|
-| `pi`（默认） | `pi --mode rpc` 子进程；Trigpoint 的工具通过一个 pi 扩展注册进去 | pi 的：`TRIGPOINT_MODEL`（`provider/model`），key 见下面“问答” |
+| `pi`（默认） | `pi --mode rpc` 子进程；Trigpoint 的工具通过一个 pi 扩展注册进去 | 你自己的 pi：它的配置、登录和默认模型，见下面“问答” |
 | `claude-code` | `claude -p` 的 stream-json 模式常驻进程；Trigpoint 的工具作为一个 MCP 服务（`python -m trigpoint.mcp_server`）接进去 | Claude Code 自己的登录；在 Trigpoint 里存了 key（或设了 `ANTHROPIC_API_KEY`）时用这个 key。模型 `TRIGPOINT_CLAUDE_MODEL`，默认 `claude-opus-5-5`。`claude` 不在 PATH 上时用 `TRIGPOINT_CLAUDE` 指定 |
 
 工具只定义一次（`agent_tools.py`），两个后端拿到的是同一份。两个后端都被锁死在这些工具上：pi 自带的 bash/edit/write/read、扩展、MCP、skills 都关掉；Claude Code 用 `--tools ""` 关掉全部内置工具、`--strict-mcp-config` 只加载 Trigpoint 的 MCP 服务、在一个空目录里运行（被分析仓库的 `CLAUDE.md`、设置、hooks 都不会加载），并关掉你自己的全局 `CLAUDE.md` 和自动记忆，不让它们跟着每个问题发出去。用户级设置仍然读取，所以你给 Claude Code 装的插件和 hooks 仍然生效，Claude Code 也会在系统提示前面加上它自己的一段开头。以后加 OpenCode 之类，只要在 `backends/` 里写一个 `Backend` 和 `Session`。
 
 ## 问答（agent）
 
-右侧“问答”页由 agent 后端驱动（默认 [pi](https://pi.dev)）。Trigpoint 在后台为问答常驻一个 agent 进程，同一个对话里可以连续追问，“新对话”会清空上下文。下面讲 pi 的情况；用 Claude Code 时不需要 Node 运行时，装好 `claude` 并登录即可。
+右侧“问答”页由 agent 后端驱动（默认 [pi](https://pi.dev)）。Trigpoint 在后台为问答常驻一个 agent 进程，同一个对话里可以连续追问，“新对话”会清空上下文。下面讲 pi 的情况；用 Claude Code 时装好 `claude`（`brew install --cask claude-code`）并登录即可。
 
-**Node.js 怎么来的。** pi 是 Node 程序（需要 Node ≥ 22.19）。为了保持 `trigpoint` 一条命令就能用，Node 和 pi 都不需要手动安装：
+**用你自己的 pi。** 和 Claude Code 一样，电脑上装了 pi，Trigpoint 就直接用它：PATH 上的 `pi`（或 `TRIGPOINT_PI` 指定的，需要 pi ≥ 1.1），连同它自己的配置目录（`~/.pi/agent`，或 `PI_CODING_AGENT_DIR`）、登录（`/login`、`pi auth login`、环境变量里的 key）和默认模型（`settings.json` 里的 `defaultProvider` / `defaultModel`）。不需要给 Trigpoint 填 key。只用 Homebrew 的话：
 
-1. 先找系统里的 Node（或 `TRIGPOINT_NODE` 指定的），版本够就直接用；
-2. 不够或没有，就从 nodejs.org 下载官方便携版 Node 24 LTS，按官方 SHASUMS256 校验后解压到 `~/.trigpoint/runtime`；
+```bash
+brew install pi-coding-agent   # 装 pi（会一起装上 Node）
+pi                             # 第一次运行，输入 /login 登录一个模型服务商
+```
+
+页面上会显示用的是哪个 pi、哪个模型；pi 还没有能用的模型时，页面会提示你去登录。
+
+**本机没有 pi 时。** Trigpoint 自己装一份，放在 `~/.trigpoint/runtime`，不影响系统：
+
+1. 先找系统里的 Node ≥ 22.19（或 `TRIGPOINT_NODE` 指定的；`brew install node` 装的就行），版本够就直接用；
+2. 不够或没有，就从 nodejs.org 下载官方便携版 Node 24 LTS，按官方 SHASUMS256 校验后解压；
 3. 用包内自带的 lockfile 执行 `npm ci --ignore-scripts` 安装锁定版本的 pi（目前 1.7.0），所有人装到的依赖完全一致。
 
-这些只在你第一次点“开启问答”时发生（约 200 MB，网络正常时十几秒），之后启动直接可用；不开问答就不会下载任何东西。也可以用 `trigpoint setup-agent` 提前装好。地图本身完全不依赖 Node。
+这些只在你第一次点“开启问答”时发生（约 200 MB，网络正常时十几秒），之后启动直接可用；不开问答就不会下载任何东西。也可以用 `trigpoint setup-agent` 提前装好。即使本机有 pi，也可以用 `TRIGPOINT_PI=bundled` 强制用内置的这份。地图本身完全不依赖 Node。
 
-**模型和 key。** 默认模型 `anthropic/claude-opus-5-5`。key 只需要填一次：第一次打开“问答”时页面会让你粘贴，或者在终端运行 `trigpoint set-key`。它保存在 `~/.trigpoint/config.json`（权限 600，仅当前用户可读），以后每次启动自动使用；页面底部的“key …xxxx”可以更换或删除。设置了环境变量 `ANTHROPIC_API_KEY` 时以环境变量为准。想换服务商，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`），并设置对应的 key 环境变量。pi 的配置目录默认隔离在 `~/.trigpoint/pi-agent`；想复用 `pi auth login` 的登录，把 `TRIGPOINT_PI_AGENT_DIR` 设为 `~/.pi/agent`。
+**模型和 key。** 默认用 pi 自己的默认模型。想让 Trigpoint 用别的，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`）。key 是可选的：在页面里或用 `trigpoint set-key` 存一个 Anthropic key 后，Trigpoint 启动 pi 时会带上它（`ANTHROPIC_API_KEY`），pi 没有自己的默认模型时就用 `anthropic/claude-opus-5-5`。key 保存在 `~/.trigpoint/config.json`（权限 600，仅当前用户可读），页面底部的“key …xxxx”可以更换或删除；设置了环境变量 `ANTHROPIC_API_KEY` 时以环境变量为准。想给 Trigpoint 单独一个 pi 配置目录，设 `TRIGPOINT_PI_AGENT_DIR`。
 
-**发送什么。** 第一次在某个仓库里使用前，页面会说明会发送什么，确认后才开启。pi 被限制为只能使用 Trigpoint 的只读工具：`tp_search_symbols`、`tp_get_symbol`、`tp_read_file`（只能读仓库内文件，每次最多 400 行）、`tp_grep`、`tp_module_dependencies`。pi 自带的 bash/edit/write/read、扩展、MCP、skills、`AGENTS.md` 等上下文文件，以及被分析仓库里的 `.pi/` 配置都被关闭。每次工具调用都按顺序显示在回答里。
+**发送什么。** 第一次在某个仓库里使用前，页面会说明会发送什么，确认后才开启。pi 被限制为只能使用 Trigpoint 的只读工具：`tp_search_symbols`、`tp_get_symbol`、`tp_read_file`（只能读仓库内文件，每次最多 400 行）、`tp_grep`、`tp_module_dependencies`。pi 自带的 bash/edit/write/read、扩展、MCP、skills、`AGENTS.md` 等上下文文件，以及被分析仓库里的 `.pi/` 配置都被关闭（你 pi 配置目录里的扩展、MCP 服务和 skills 也不会加载）。系统提示整个由 Trigpoint 提供，你 pi 配置目录里的 `SYSTEM.md` / `APPEND_SYSTEM.md` 不会混进来。这些都在内置的 pi 版本上端到端验证过；用你自己的 pi 时，靠的是它支持同样的开关（pi 1.1 起都有）。每次工具调用都按顺序显示在回答里。
 
 ## 开发
 
@@ -200,7 +209,7 @@ src/trigpoint/
   ai/                 AI 解释：按内容哈希缓存、每模块一次请求、核对答案后写进索引
   ai/prompts.py           提示词、答案 JSON schema、核对规则
   ai/llm.py               后端会话池：用提交工具拿结构化答案、计费
-  runtime.py          自动准备 Node.js 和 pi
+  runtime.py          找本机的 pi；没有就自动准备 Node.js 和 pi
   pi_ext/             pi 扩展：把只读工具注册给 pi，回调本地服务
   pi_runtime/         锁定的 pi 版本（package.json + package-lock.json）
 web/                  前端源码

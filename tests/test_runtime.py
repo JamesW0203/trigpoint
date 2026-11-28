@@ -49,3 +49,22 @@ def test_runtime_reports_error(monkeypatch):
     rt = runtime.Runtime()
     rt.prepare()
     assert rt.state == "error" and "offline" in rt.detail
+
+
+def test_versions_with_suffixes_parse():
+    assert runtime._parse_version("1.8.0-beta.1") == (1, 8, 0)
+    assert runtime._parse_version("v1.7.0+build.5\n") == (1, 7, 0)
+
+
+def test_a_named_pi_that_does_not_work_is_an_error_not_a_download(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRIGPOINT_PI", str(tmp_path / "no-such-pi"))
+
+    def no_download(progress=None):
+        raise AssertionError("must not download")
+
+    monkeypatch.setattr(runtime, "download_node", no_download)
+    monkeypatch.setattr(runtime, "install_pi", no_download)
+    rt = runtime.Runtime()
+    assert rt.state == "error" and "TRIGPOINT_PI" in rt.detail
+    rt.prepare()
+    assert rt.state == "error" and "TRIGPOINT_PI" in rt.detail

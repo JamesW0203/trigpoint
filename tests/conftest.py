@@ -14,6 +14,10 @@ def sample_root() -> Path:
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("TRIGPOINT_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("TRIGPOINT_PI", "bundled")  # never the developer's own pi
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-agent"))  # nor their pi config
+    monkeypatch.delenv("TRIGPOINT_PI_AGENT_DIR", raising=False)
+    monkeypatch.delenv("TRIGPOINT_MODEL", raising=False)
 
 
 WEBAPP = Path(__file__).parent / "fixtures" / "webapp"
