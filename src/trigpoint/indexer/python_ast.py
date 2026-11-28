@@ -39,12 +39,20 @@ def iter_python_files(root: Path):
 
 
 def module_name_for(path: Path, root: Path) -> str:
-    """Dotted module name: walk up while the parent directory is a package."""
-    parts = [path.stem] if path.name != "__init__.py" else []
+    """Dotted module name, up to the outermost package that contains the file.
+
+    Directories without ``__init__.py`` that sit inside a regular package are
+    namespace subpackages (PEP 420) and keep their name, so
+    ``src/flask/sansio/app.py`` is ``flask.sansio.app``, not ``app``.
+    """
+    stem = [path.stem] if path.name != "__init__.py" else []
+    dirs: list[Path] = []
     d = path.parent
-    while d != root and (d / "__init__.py").exists():
-        parts.insert(0, d.name)
+    while d != root and root in d.parents:
+        dirs.append(d)
         d = d.parent
+    top = max((i for i, d in enumerate(dirs) if (d / "__init__.py").exists()), default=-1)
+    parts = [d.name for d in reversed(dirs[: top + 1])] + stem
     if not parts:  # a root-level __init__.py
         parts = [root.name]
     return ".".join(parts)

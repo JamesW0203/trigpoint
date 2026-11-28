@@ -16,9 +16,10 @@ import type { ModuleNode, ModuleView, Overview, Tier } from "./api";
 import { layoutGraph } from "./layout";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
-// Python ids are dotted (pkg.tests.test_x); JS/TS ids are paths (src/__tests__/a.test.ts)
-const isTestModule = (id: string) =>
-  id.split(/[./#]/).some((p) => TEST_PARTS.has(p) || p.startsWith("test_") || p.endsWith("_test"));
+/** Judge by file path, not id: a Python id drops directories that are not packages
+ * (tests/test_apps/cliapp/app.py is `cliapp.app`), so the id alone misses most test trees. */
+export const isTestModule = (file: string) =>
+  file.split(/[./#]/).some((p) => TEST_PARTS.has(p) || p.startsWith("test_") || p.endsWith("_test"));
 
 export const LANG_SHORT: Record<string, string> = { python: "py", typescript: "ts", javascript: "js", c: "c", cpp: "c++" };
 
@@ -202,7 +203,7 @@ const MOD_W = 184;
 const MOD_H = 66;
 
 async function layoutOverview(ov: Overview, hideTests: boolean, showAmbiguous: boolean): Promise<Laid> {
-  const mods = ov.nodes.filter((n) => !(hideTests && isTestModule(n.id)));
+  const mods = ov.nodes.filter((n) => !(hideTests && isTestModule(n.file)));
   const keep = new Set(mods.map((m) => m.id));
   const edgesIn = ov.edges.filter(
     (e) => keep.has(e.source) && keep.has(e.target) && (showAmbiguous || e.tier !== "ambiguous"),
@@ -258,7 +259,7 @@ const SYM_W = 170;
 const SYM_H = 30;
 
 async function layoutModule(mvIn: ModuleView, showAmbiguous: boolean, hideTests: boolean): Promise<Laid> {
-  const testExt = new Set(mvIn.external.filter((x) => hideTests && isTestModule(x.module)).map((x) => x.id));
+  const testExt = new Set(mvIn.external.filter((x) => hideTests && isTestModule(x.file ?? x.module)).map((x) => x.id));
   const edgesKept = mvIn.edges.filter(
     (e) => (showAmbiguous || e.tier !== "ambiguous") && !testExt.has(e.source) && !testExt.has(e.target),
   );
