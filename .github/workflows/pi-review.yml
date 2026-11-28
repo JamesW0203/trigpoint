@@ -1,0 +1,160 @@
+name: PR review (pi + GLM)
+
+# A pi agent running a Zhipu GLM model reviews every PR and posts one
+# comment, updated in place on each push, with a hidden verdict marker
+#   <!-- pi-review-verdict: approve|minor|changes|unknown sha=<head sha> -->
+# The Claude thread that owns the PR reads it and decides to accept (merge)
+# or reject (fix and push); see CLAUDE.md. The bot itself never approves,
+# requests changes or merges.
+#
+# Setup (repo Settings > Secrets and variables > Actions):
+#   secret   GLM_API_KEY         your Zhipu (bigmodel.cn) API key — required
+#   variable PI_REVIEW_MODEL     optional, default zai-coding-cn/glm-5.4
+#   variable PI_REVIEW_BASE_URL  optional; set https://open.bigmodel.cn/api/paas/v4
+#                                when the key is a pay-as-you-go key rather than
+#                                a GLM Coding Plan key
+#
+# Uses `pull_request` (not `pull_request_target`), so PRs from forks get no
+# secrets and are skipped. pi gets only read-only tools and never sees
+# GITHUB_TOKEN.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: pi-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MODEL: ${{ vars.PI_REVIEW_MODEL || 'zai-coding-cn/glm-5.4' }}
+      BASE_URL: ${{ vars.PI_REVIEW_BASE_URL }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check for the GLM key
+        id: key
+        env:
+          GLM_API_KEY: ${{ secrets.GLM_API_KEY }}
+        run: |
+          if [ -z "$GLM_API_KEY" ]; then
+            echo "::warning::GLM_API_KEY secret is not set; skipping the pi review."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.key.outputs.ok == 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        if: steps.key.outputs.ok == 'true'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/trigpoint/pi_runtime/package-lock.json
+
+      - name: Install pi (same pinned version the app uses)
+        if: steps.key.outputs.ok == 'true'
+        run: |
+          # pi's grep/find tools shell out to rg and fd; with --offline it can't
+          # download them, so install the system packages (pi also accepts fdfind).
+          sudo apt-get install -y -qq ripgrep fd-find > /dev/null
+          mkdir -p "$RUNNER_TEMP/pi"
+          cp src/trigpoint/pi_runtime/package.json src/trigpoint/pi_runtime/package-lock.json "$RUNNER_TEMP/pi/"
+          npm ci --prefix "$RUNNER_TEMP/pi" --ignore-scripts --no-audit --no-fund
+
+      - name: Collect the PR
+        if: steps.key.outputs.ok == 'true'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          mkdir -p .pi-review
+          printf '# %s\n\n%s\n' "$TITLE" "$BODY" > .pi-review/pr.md
+          git diff --name-status "$BASE_SHA...$HEAD_SHA" > .pi-review/files.txt
+          git diff "$BASE_SHA...$HEAD_SHA" -- . ':(exclude)*package-lock.json' ':(exclude)*.lock' > .pi-review/pr.diff
+          size=$(wc -c < .pi-review/pr.diff)
+          if [ "$size" -gt 300000 ]; then
+            head -c 300000 .pi-review/pr.diff > .pi-review/pr.diff.tmp && mv .pi-review/pr.diff.tmp .pi-review/pr.diff
+            printf '\n\n[diff truncated at 300 KB of %s bytes; read the files directly for the rest]\n' "$size" >> .pi-review/pr.diff
+          fi
+          echo "diff bytes: $size"; cat .pi-review/files.txt
+
+      - name: Run pi
+        if: steps.key.outputs.ok == 'true'
+        env:
+          ZAI_CODING_CN_API_KEY: ${{ secrets.GLM_API_KEY }}
+          ZAI_API_KEY: ${{ secrets.GLM_API_KEY }}
+          PI_CODING_AGENT_DIR: ${{ runner.temp }}/pi-agent
+        run: |
+          mkdir -p "$PI_CODING_AGENT_DIR"
+          if [ -n "$BASE_URL" ]; then
+            provider="${MODEL%%/*}"
+            jq -n --arg p "$provider" --arg u "$BASE_URL" '{providers: {($p): {baseUrl: $u}}}' > "$PI_CODING_AGENT_DIR/models.json"
+          fi
+          set +e
+          node "$RUNNER_TEMP/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" \
+            -p --no-session --offline \
+            --model "$MODEL" --thinking high \
+            --tools read,grep,find,ls \
+            --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --no-approve \
+            "@.github/pi-review/prompt.md" "请开始审查。" < /dev/null \
+            > "$RUNNER_TEMP/review.md" 2> "$RUNNER_TEMP/pi.err"
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/pi.err" >&2
+          if [ $code -ne 0 ] || [ ! -s "$RUNNER_TEMP/review.md" ]; then
+            echo "::error::pi exited with $code"
+            exit 1
+          fi
+
+      - name: Post or update the review comment
+        if: steps.key.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          marker='<!-- pi-review -->'
+          # Machine-readable verdict for the Claude thread that owns the PR.
+          first=$(grep -m1 '结论' "$RUNNER_TEMP/review.md" || true)
+          case "$first" in
+            *需要修改*) verdict=changes ;;
+            *建议修改后合并*) verdict=minor ;;
+            *可以合并*) verdict=approve ;;
+            *) verdict=unknown ;;
+          esac
+          echo "verdict: $verdict"
+          {
+            echo "$marker"
+            echo "<!-- pi-review-verdict: $verdict sha=$HEAD_SHA -->"
+            echo "## 🤖 pi 自动审查（\`$MODEL\`）"
+            echo
+            cat "$RUNNER_TEMP/review.md"
+            echo
+            echo "---"
+            echo "<sub>审查的提交：${HEAD_SHA:0:7}。这是给 Claude 的审查意见：由负责这个 PR 的 Claude 逐条核实后决定接受（合并）还是打回修改。机器人本身不会批准或合并。</sub>"
+          } > "$RUNNER_TEMP/comment.md"
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+                 --jq "map(select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\")))) | .[0].id // empty" | head -n1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+            echo "updated comment $id"
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@"$RUNNER_TEMP/comment.md" > /dev/null
+            echo "created comment"
+          fi
