@@ -39,6 +39,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class AuthError(LLMError):
+    """The key is wrong or lacks access: every request would fail the same way."""
+
+
 class ContentError(LLMError):
     """Caused by what was sent (refused, too long, malformed answer, rejected request): likely to
     happen again for the same content, unlike a bad key or a network outage."""
@@ -141,9 +145,9 @@ class LLM:
         try:
             resp = self.client.beta.messages.create(**kwargs)
         except a.AuthenticationError as e:
-            raise LLMError("API key 无效或已过期") from e
+            raise AuthError("API key 无效或已过期") from e
         except a.PermissionDeniedError as e:
-            raise LLMError(f"这个 key 没有权限调用 {self.model}") from e
+            raise AuthError(f"这个 key 没有权限调用 {self.model}") from e
         except a.NotFoundError as e:
             raise LLMError(f"模型 {self.model} 不存在或不可用") from e
         except a.RateLimitError as e:

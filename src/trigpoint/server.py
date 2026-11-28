@@ -166,6 +166,7 @@ def create_app(project: Project) -> FastAPI:
     def ai_disable(request: Request):
         _require_local_header(request)
         project.ai.stop()
+        project.ai.wait(10)  # stop cut its requests off; let the thread settle its state first
         ai.set_enabled(project.root, False)
         project.ai.refresh()  # takes the AI notes and edges off the map; the cache is kept
         project.ai.state, project.ai.detail = "idle", ""

@@ -527,3 +527,46 @@ def test_a_bad_key_does_not_count_against_the_content(sample_root, claude, monke
     assert p.ai.start(auto=True) is True  # e.g. after the right key is saved
     p.ai.wait(30)
     assert p.ai.state == "done" and len(claude.LOG) - n >= 7
+
+
+def test_a_link_cannot_cite_a_multiline_import(tmp_path, claude):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "calc.py").write_text("def add_numbers(x):\n    return x + 1\n")
+    (root / "ops.py").write_text("from calc import (\n    add_numbers,\n)\n\n\ndef run(x):\n    return x\n")
+
+    def respond(body):
+        if "Name each directory" in body["messages"][0]["content"]:
+            return {"groups": []}
+        return {"summary": "", "symbols": [], "calls": [], "links": [
+            {"from": "ops", "to": "calc.add_numbers", "kind": "other", "line": 2,
+             "quote": "add_numbers,", "reason": "an import continuation line"}]}
+
+    claude.RESPOND = respond
+    p = project_for(root)
+    explain(p)
+    assert p.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
+
+
+def test_off_and_straight_back_on_really_runs(sample_root, claude, monkeypatch):
+    import threading
+    gate = threading.Event()
+
+    def respond(body):
+        gate.wait(5)
+        return mock_claude.default_respond(body)
+
+    claude.RESPOND = respond
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    assert c.post("/api/ai/enable", headers=H).json()["state"] == "running"
+    for _ in range(100):
+        if claude.LOG:
+            break
+        gate.wait(0.05)
+    c.post("/api/ai/disable", headers=H)
+    claude.RESPOND = mock_claude.default_respond
+    gate.set()
+    assert c.post("/api/ai/enable", headers=H).json()["state"] == "running"
+    p.ai.wait(30)
+    assert p.ai.state == "done" and p.ai.pending["modules"] == 0

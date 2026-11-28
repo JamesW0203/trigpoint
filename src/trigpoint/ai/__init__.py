@@ -34,7 +34,7 @@ from pathlib import Path
 
 from trigpoint import config, graph
 from trigpoint.ai import prompts
-from trigpoint.ai.llm import LLM, ContentError, LLMError, RateLimited, Usage, price
+from trigpoint.ai.llm import LLM, AuthError, ContentError, LLMError, RateLimited, Usage, price
 from trigpoint.ai.llm import model as ai_model
 from trigpoint.indexer.store import SCHEMA_VERSION, IndexStore
 
@@ -285,6 +285,7 @@ class AiLayer:
         static = {(r["src"], r["dst"]) for r in store.query("SELECT DISTINCT src, dst FROM edges WHERE source='static'")}
         notes: list[dict] = []
         edges: list[dict] = []
+        by_name: dict[str, list[str]] = {}
         for mid, key in plan.module_keys.items():
             res = mod_hits.get(key)
             if not res:
@@ -299,8 +300,19 @@ class AiLayer:
                 site = sites.get((mid, p["caller"], p["line"], p["name"]))
                 if site is None or p["target"] not in known or p["target"] == p["caller"]:
                     continue  # the site is resolved now (e.g. by SCIP) or the code moved
-                if site["tier"] == "ambiguous" and p["target"] not in (site["targets"] or "").split("\n"):
+                if site["tier"] == "ambiguous":
+                    cands = [t for t in (site["targets"] or "").split("\n") if t]
+                else:  # unresolved: candidates are the same-named symbols, which other files can change
+                    if site["name"] not in by_name:
+                        by_name[site["name"]] = [r["id"] for r in store.query(
+                            "SELECT id FROM symbols WHERE name=? AND kind IN ('function','method','class') LIMIT ?",
+                            (site["name"], prompts.MAX_CANDIDATES + 1))]
+                    cands = by_name[site["name"]]
+                    if len(cands) > prompts.MAX_CANDIDATES:
+                        continue
+                if p["target"] not in cands:
                     continue
+                p = {**p, "candidates": cands}
                 edges.append({"src": p["caller"], "dst": p["target"], "line": p["line"], "note": {
                     "type": "pick", "module": mid, "file": p.get("file"), "line": p["line"], "code": p.get("code", ""),
                     "name": p["name"], "candidates": p.get("candidates", []), "confidence": p["confidence"],
@@ -364,7 +376,7 @@ class AiLayer:
 
         ``auto`` (startup, re-index, key saved) does not resume a run the budget paused;
         only the user's explicit enable/continue does."""
-        if self.state == "running" and self._stop.is_set():
+        if self._stop.is_set() and self._thread is not None and self._thread.is_alive():
             self.wait(10)  # off then straight back on: let the stopped run finish (stop cut its requests)
         if self.state == "running" or not enabled(self.root):
             return False
@@ -482,7 +494,7 @@ class AiLayer:
                                 # only failures this content causes count towards giving up on it
                                 fk = "fail:" + plan.module_keys[mid]
                                 self.cache.set_meta(fk, str(int(self.cache.get_meta(fk) or 0) + 1))
-                            if (isinstance(e, LLMError) and "key" in str(e)) or streak >= MAX_CONSECUTIVE_FAILURES:
+                            if isinstance(e, AuthError) or streak >= MAX_CONSECUTIVE_FAILURES:
                                 queue.clear()  # a bad key, no network, no such model: every request would fail
                         self.progress = {**self.progress, "done": done_m + failed}
                         self.detail = f"解释模块 {done_m + failed}/{len(todo_m)}"
@@ -619,6 +631,8 @@ class AiLayer:
                         return done, failed, False  # cut off by stop(), not a failure
                     self.errors.append(f"目录命名：{e}")
                     failed += len(batch)
+                    if isinstance(e, LLMError) and not isinstance(e, ContentError):
+                        return done, failed, False  # bad key, outage…: the other batches would fail too
                     continue
                 wanted = {b["id"] for b in batch}
                 for g in data.get("groups") or []:
@@ -699,6 +713,20 @@ IMPORT_LINE = re.compile(r"\s*(from\s+\S+\s+import\b|import\b|#\s*include\b|expo
                          r"(const|let|var)\s+.*=\s*require\s*\()")
 
 
+_IMPORT_OPEN = re.compile(r"\s*(from\s+\S+\s+import\s*\(|import\s*(type\s*)?\{|export\s*\{)")
+
+
+def _inside_import(lines: list[str], line: int, reach: int = 200) -> bool:
+    """Is ``line`` a continuation of a parenthesised / braced multi-line import?"""
+    for i in range(line - 1, max(0, line - 1 - reach), -1):
+        text = lines[i - 1]
+        if ")" in text or "}" in text:
+            return False
+        if _IMPORT_OPEN.match(text):
+            return True
+    return False
+
+
 def _names_target(lines: list[str], line: int, span: tuple[int, int], dst: str, kind: str) -> int | None:
     """The line that names the target: the cited one, or for tables and events the nearest one
     within a few lines inside `from`. That line is what the UI shows as evidence."""
@@ -760,7 +788,7 @@ def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[st
         if store.query("SELECT 1 FROM call_sites WHERE module=? AND line=? AND name=? LIMIT 1",
                        (mod["id"], line, _short_name(dst))):
             continue  # a direct call static analysis recorded: only a pick among its candidates may settle it
-        if IMPORT_LINE.match(lines[line - 1]):
+        if IMPORT_LINE.match(lines[line - 1]) or _inside_import(lines, line):
             continue  # an import: static analysis already has that edge
         seen_links.add((src, dst))
         out["links"].append({"src": src, "dst": dst, "kind": ln["kind"], "line": line,
