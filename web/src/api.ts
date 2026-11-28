@@ -119,6 +119,7 @@ export interface ExternalNode {
   label: string;
   kind: "external";
   module: string;
+  file: string;
   direction: "in" | "out";
 }
 

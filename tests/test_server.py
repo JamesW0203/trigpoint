@@ -29,6 +29,7 @@ def test_module_symbol_search(sample_root):
     c = client_for(sample_root)
     mv = c.get("/api/module/shop.models").json()
     assert {n["id"] for n in mv["nodes"]} >= {"shop.models.Order", "shop.models.Order.total"}
+    assert mv["external"] and all(x["file"].endswith(".py") for x in mv["external"])  # UI hides tests by path
     sym = c.get("/api/symbol/shop.payments.gateway.charge").json()
     assert "def charge" in sym["code"]
     assert any(x["id"] == "shop.api.checkout" for x in sym["callers"])

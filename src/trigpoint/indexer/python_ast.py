@@ -38,13 +38,27 @@ def iter_python_files(root: Path):
         yield p
 
 
-def module_name_for(path: Path, root: Path) -> str:
-    """Dotted module name: walk up while the parent directory is a package."""
-    parts = [path.stem] if path.name != "__init__.py" else []
+def module_name_for(path: Path, root: Path, is_pkg: dict[Path, bool] | None = None) -> str:
+    """Dotted module name, up to the outermost package that contains the file.
+
+    Directories without ``__init__.py`` that sit inside a regular package are
+    namespace subpackages (PEP 420) and keep their name, so
+    ``src/flask/sansio/app.py`` is ``flask.sansio.app``, not ``app``.
+    ``is_pkg`` caches "has __init__.py" per directory for one indexing run.
+    """
+    if is_pkg is None:
+        is_pkg = {}
+    stem = [path.stem] if path.name != "__init__.py" else []
+    dirs: list[Path] = []
     d = path.parent
-    while d != root and (d / "__init__.py").exists():
-        parts.insert(0, d.name)
+    while d != root and root in d.parents:
+        dirs.append(d)
         d = d.parent
+    for d in dirs:
+        if d not in is_pkg:
+            is_pkg[d] = (d / "__init__.py").exists()
+    top = max((i for i, d in enumerate(dirs) if is_pkg[d]), default=-1)
+    parts = [d.name for d in reversed(dirs[: top + 1])] + stem
     if not parts:  # a root-level __init__.py
         parts = [root.name]
     return ".".join(parts)
@@ -429,6 +443,7 @@ def index_python(root: Path, paths: list[Path] | None = None, progress=None) -> 
 
     if paths is None:
         paths = list(iter_python_files(root))
+    is_pkg: dict[Path, bool] = {}
     for i, path in enumerate(paths):
         rel = path.relative_to(root).as_posix()
         try:
@@ -437,7 +452,7 @@ def index_python(root: Path, paths: list[Path] | None = None, progress=None) -> 
             source = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        name = module_name_for(path, root)
+        name = module_name_for(path, root, is_pkg)
         if name in modules:  # two roots define the same module name; keep the first
             continue
         tree, err = None, ""

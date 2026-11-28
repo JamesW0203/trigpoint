@@ -46,3 +46,22 @@ def test_imports_and_inheritance(sample_root):
     assert ("shop.payments.gateway", "shop.payments.fees") in imports
     assert ("shop.api", "shop.payments.gateway") in imports
     assert ("shop.models.Order", "shop.models.Base", "resolved") in edges_of(r, "inherits")
+
+
+def test_namespace_subpackages_keep_their_package(tmp_path):
+    """flask's src/flask/sansio/ has no __init__.py but is still flask.sansio (PEP 420)."""
+    pkg = tmp_path / "src" / "pkg"
+    (pkg / "sansio").mkdir(parents=True)
+    (pkg / "__init__.py").write_text("")
+    (pkg / "sansio" / "app.py").write_text("class App:\n    def route(self):\n        pass\n")
+    (pkg / "app.py").write_text(
+        "from .sansio.app import App\n\nclass Flask(App):\n    def run(self):\n        self.route()\n"
+    )
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "tool.py").write_text("")
+    res = index_repository(tmp_path)
+    assert "pkg.sansio.app" in res.symbols and "app" not in res.symbols
+    assert "tool" in res.symbols  # loose scripts outside any package keep a bare name
+    assert ("pkg.app.Flask", "pkg.sansio.app.App") in {(e.src, e.dst) for e in res.edges if e.kind == "inherits"}
+    calls = {(e.src, e.dst, e.tier) for e in res.edges if e.kind == "calls"}
+    assert ("pkg.app.Flask.run", "pkg.sansio.app.App.route", "resolved") in calls

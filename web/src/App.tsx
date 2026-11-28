@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { api, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
-import { MapView } from "./MapView";
+import { isTestModule, MapView } from "./MapView";
 import { AskPanel, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
 
 type Tab = "detail" | "ask";
@@ -110,7 +110,20 @@ export function App() {
   );
 
   const s = status?.summary;
-  const cov = s?.coverage;
+  // The headline rate follows the map: with tests hidden, test code (pytest fixtures, mocks)
+  // doesn't drag the number down. flask is 33% with its tests and 55% without.
+  const shownCov = useMemo(() => {
+    if (!overview || !hideTests) return null;
+    let res = 0;
+    let internal = 0;
+    for (const n of overview.nodes) {
+      if (isTestModule(n.file)) continue;
+      res += n.call_sites.resolved;
+      internal += n.call_sites.resolved + n.call_sites.ambiguous + n.call_sites.unresolved;
+    }
+    return internal ? res / internal : null;
+  }, [overview, hideTests]);
+  const cov = hideTests && overview ? shownCov : s?.coverage;
   return (
     <div className="app">
       <header>
@@ -158,6 +171,9 @@ export function App() {
             className="stats"
             title={[
               "调用边解析率 = 已解析调用点 /（已解析 + 多候选 + 未解析）。外部库和内置函数的调用不计入。",
+              ...(hideTests && overview
+                ? [`这里不含测试代码（和地图一致）；含测试是 ${s.coverage == null ? "—" : `${(s.coverage * 100).toFixed(0)}%`}，下面按语言的数字也含测试。`]
+                : []),
               ...(s.languages ?? []).map(
                 (l) => `${LANG_NAME[l.lang] ?? l.lang}：${l.modules} 个文件，解析率 ${l.coverage == null ? "—" : `${(l.coverage * 100).toFixed(0)}%`}`,
               ),
