@@ -25,9 +25,10 @@ Before a PR you own is merged:
      without either fixing or explicitly rebutting each serious finding.
    - If the `review` check was skipped (no `GLM_API_KEY`) or the verdict is
      `unknown`, say so; do not treat it as an approval.
-4. Accepting means merging only when James has authorized merging for this
-   project (his own message or the project instructions). Otherwise tell James it
-   is accepted and ready, with the reasons, and wait for his go-ahead.
+4. Accepting means merging. James authorized this on 2026-11-28: when you accept,
+   merge the PR yourself, then tell him what was merged and which findings you
+   rejected. Merging still needs the GLM review on the current head; a skipped or
+   `unknown` review means wait or ask, not merge.
 
 In your reply to James, give the verdict, which findings you fixed, which you
 rejected and why, in a few lines.
