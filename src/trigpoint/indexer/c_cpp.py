@@ -108,12 +108,19 @@ def _plain(name: str) -> str:
     return "".join(out).strip()
 
 
-def _doc_before(node) -> str:
+def _comment_text(node, raw: bytes) -> str:
+    """A comment as written: from the original bytes, not the macro-blanked ones."""
+    if raw:
+        return raw[node.start_byte:node.end_byte].decode("utf-8", errors="replace")
+    return _text(node)
+
+
+def _doc_before(node, raw: bytes = b"") -> str:
     prev = node.prev_sibling
     if prev is None or prev.type != "comment" or prev.end_point[0] < node.start_point[0] - 1:
         return ""
-    for raw in _text(prev).splitlines():
-        line = raw.strip().lstrip("/*!<").strip().rstrip("*/").strip()
+    for raw_line in _comment_text(prev, raw).splitlines():
+        line = raw_line.strip().lstrip("/*!<").strip().rstrip("*/").strip()
         if line and not line.startswith(("@", "\\")):
             return line[:200]
     return ""
@@ -201,6 +208,7 @@ class CModule:
     root_node: object
     includes: list[tuple[str, int]] = field(default_factory=list)  # (repo file, line)
     def_nodes: dict[tuple[int, int], tuple[str, str, str]] = field(default_factory=dict)  # -> (sid, scope, ns)
+    raw: bytes = b""  # the source before macro blanking, for comments
 
 
 class CIndexer:
@@ -295,7 +303,7 @@ class CIndexer:
         kw = {"class_specifier": "class", "struct_specifier": "struct", "union_specifier": "union"}[node.type]
         sid = self.add_symbol(mod, node, qual, name, "class", parent, _doc_before(node.parent if
                               node.parent is not None and node.parent.type in ("declaration", "type_definition")
-                              else node), _signature(node) or f"{kw} {name}")
+                              else node, mod.raw), _signature(node) or f"{kw} {name}")
         if sid is None:
             return
         self.classes.setdefault(qual, sid)
@@ -341,7 +349,7 @@ class CIndexer:
             id=fdef.sid, kind="method" if cls else "function", name=name, module=mod.rel,
             parent=cls[0] if cls else mod.rel, file=mod.rel, line=_line(node), end_line=node.end_point[0] + 1,
             doc=_doc_before(node.parent if node.parent is not None and node.parent.type == "template_declaration"
-                            else node), signature=_signature(node), lang=mod.lang)
+                            else node, mod.raw), signature=_signature(node), lang=mod.lang)
 
     def finish_defs(self) -> None:
         for f in self.funcs:
@@ -694,13 +702,13 @@ def index_c_cpp(root: Path, paths: list[tuple[Path, str]], progress=None) -> Ind
             alt = _parser(lang).parse(raw)
             if _error_bytes(alt.root_node) < bad:
                 src, tree = raw, alt
-        mod = CModule(rel, lang, tree.root_node)
+        mod = CModule(rel, lang, tree.root_node, raw=raw)
         ix.modules[rel] = mod
         first = tree.root_node.named_children[0] if tree.root_node.named_children else None
         doc = ""
         if first is not None and first.type == "comment":
-            for raw in _text(first).splitlines():
-                line = raw.strip().lstrip("/*!").strip().rstrip("*/").strip()
+            for raw_line in _comment_text(first, raw).splitlines():
+                line = raw_line.strip().lstrip("/*!").strip().rstrip("*/").strip()
                 if line and not line.startswith(("@", "\\")) and "copyright" not in line.lower():
                     doc = line[:200]
                     break

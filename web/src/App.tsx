@@ -284,8 +284,15 @@ function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }
       "",
       INDEXER_NOTE,
     ];
+    if (errs.length) {
+      return (
+        <button className="precise ok warn" title={`${lines.join("\n")}\n\n点击重试`} onClick={onEnable}>
+          已精确解析（部分）
+        </button>
+      );
+    }
     return (
-      <span className={`precise ok ${errs.length ? "warn" : ""}`} title={lines.join("\n")}>
+      <span className="precise ok" title={lines.join("\n")}>
         已精确解析
       </span>
     );

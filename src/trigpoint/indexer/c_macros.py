@@ -159,6 +159,8 @@ class Macros:
     def scan(self, text: str) -> None:
         if "define" not in text:
             return
+        # a #define inside a block comment (docs, commented-out code) defines nothing
+        text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group().count("\n"), text, flags=re.DOTALL)
         for line in _logical_lines(text):
             m = _DEFINE.match(line)
             if m:

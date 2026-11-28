@@ -81,6 +81,19 @@ def test_falls_back_to_the_raw_parse_when_blanking_hurts(tmp_path, monkeypatch):
     assert "a.cpp#g" in r.symbols
 
 
+def test_defines_in_comments_define_nothing():
+    m = Macros()
+    m.scan("/* to export, add:\n#define WIDGET inline\n*/\nWIDGET f();\n")
+    assert not m.compile()
+
+
+def test_doc_comments_keep_their_macro_names(tmp_path):
+    (tmp_path / "a.hpp").write_text("#define API\n/** Returns the API version. */\nAPI int version();\n"
+                                    "/** Holds API state. */\nclass API State {};\n")
+    r = index_repository(tmp_path)
+    assert r.symbols["a.hpp#State"].doc == "Holds API state."
+
+
 def test_conflicting_definitions_are_left_alone():
     m = Macros()
     m.scan("#ifdef A\n#define MAYBE inline\n#else\n#define MAYBE int\n#endif\nMAYBE f();\n")

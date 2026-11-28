@@ -355,18 +355,17 @@ class Precise:
         if not force and self.store.precise_info():
             self.state = "done"
             return
-        if force:  # the user asked (the enable/retry button): retry a failed CMake configure too
-            clang.clear_failure(self.state_dir)
         self.state, self.detail = "running", "准备中"
-        self._thread = threading.Thread(target=self.run, daemon=True, name="trigpoint-precise")
+        # force = the user clicked enable/retry: that click also allows a CMake configure
+        self._thread = threading.Thread(target=self.run, args=(force,), daemon=True, name="trigpoint-precise")
         self._thread.start()
 
-    def run(self) -> dict | None:
+    def run(self, asked: bool = True) -> dict | None:
         """Blocking. Returns the stored result, or None on error."""
         with self._lock:
             try:
                 self.state = "running"
-                result = run_precise(self.root, self.store, self.state_dir, self._progress)
+                result = run_precise(self.root, self.store, self.state_dir, self._progress, allow_cmake=asked)
                 self.state, self.detail = "done", ""
                 return result
             except Exception as e:  # surfaced in the UI and the CLI
@@ -382,7 +381,7 @@ NODE_LANGS = {"typescript", "javascript", "python"}
 C_LANGS = {"c", "cpp"}
 
 
-def run_precise(root: Path, store, state_dir: Path, progress=None) -> dict:
+def run_precise(root: Path, store, state_dir: Path, progress=None, allow_cmake: bool = True) -> dict:
     """Run every indexer the repository's languages call for, installing each on
     first use. One indexer failing does not stop the others."""
     langs = {r["lang"] for r in store.query("SELECT DISTINCT lang FROM module_stats")}
@@ -417,7 +416,7 @@ def run_precise(root: Path, store, state_dir: Path, progress=None) -> dict:
             files = {r["file"] for r in store.query(
                 "SELECT file FROM symbols WHERE kind = 'module' AND lang IN ('c', 'cpp')")}
             try:
-                out, info = clang.run(root.resolve(), work, state_dir, progress, files)
+                out, info = clang.run(root.resolve(), work, state_dir, progress, files, allow_cmake)
                 outputs += out
                 ran.append("scip-clang")
                 extra["clang"] = info

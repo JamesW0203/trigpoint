@@ -47,6 +47,11 @@ def asset() -> tuple[str, str, int] | None:
     return ASSETS.get((platform.system(), machine))
 
 
+def _unsupported() -> str:
+    return (f"scip-clang 没有 {platform.system()} {platform.machine()} 版本"
+            "（只有 Linux x86_64 和 macOS Apple 芯片），C/C++ 保持规则解析")
+
+
 def binary() -> Path:
     return runtime.runtime_dir() / f"scip-clang-{VERSION}" / ("scip-clang.exe" if os.name == "nt" else "scip-clang")
 
@@ -60,8 +65,7 @@ def install(progress=None) -> Path:
         return binary()
     a = asset()
     if a is None:
-        raise PreciseError(f"scip-clang 没有 {platform.system()} {platform.machine()} 版本"
-                           "（只有 Linux x86_64 和 macOS Apple 芯片），C/C++ 保持规则解析")
+        raise PreciseError(_unsupported())
     name, sha, mb = a
     target = binary()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -122,13 +126,14 @@ def _cmake_inputs_mtime(root: Path) -> float:
 FAILED_MARK = "cmake-configure-failed.txt"
 
 
-def clear_failure(state_dir: Path) -> None:
-    """An explicit retry (the CLI command, the retry button) tries CMake again."""
-    (state_dir / FAILED_MARK).unlink(missing_ok=True)
+NEEDS_ASK = ("仓库里没有 compile_commands.json。点“重试”或运行 trigpoint precise，会用 CMake 配置项目来生成它"
+             "（会执行这个项目的 CMake 脚本，所以每个仓库第一次都要你点一下）")
 
 
-def compdb_for(root: Path, state_dir: Path, progress=None) -> tuple[Path, str]:
-    """(database, where it came from)."""
+def compdb_for(root: Path, state_dir: Path, progress=None, allow_cmake: bool = True) -> tuple[Path, str]:
+    """(database, where it came from). ``allow_cmake`` is True only when the user
+    asked for this run (the enable/retry button, ``trigpoint precise``): running a
+    repository's CMake scripts needs that click, per repository."""
     env = os.environ.get("TRIGPOINT_COMPDB")
     db = find_compdb(root)
     if env and db is None:  # asked for explicitly: don't fall back to anything else
@@ -138,10 +143,12 @@ def compdb_for(root: Path, state_dir: Path, progress=None) -> tuple[Path, str]:
     if (root / "CMakeLists.txt").is_file() and os.environ.get("TRIGPOINT_CMAKE", "1") not in ("0", "false", "no"):
         build = state_dir / "cmake-build"
         cached, failed = build / "compile_commands.json", state_dir / FAILED_MARK
+        if not allow_cmake:  # a background start: reuse what an earlier, asked-for configure made
+            if cached.is_file():
+                return cached, "cmake"
+            raise PreciseError(failed.read_text() if failed.is_file() else NEEDS_ASK)
+        failed.unlink(missing_ok=True)  # asked for: retry a failed configure too
         inputs = _cmake_inputs_mtime(root)
-        if failed.is_file() and failed.stat().st_mtime >= inputs:
-            # the same configure failed before; it can take minutes, so only retry after a CMake change
-            raise PreciseError(failed.read_text() + "（CMake 文件改动、点击重试或运行 trigpoint precise 时会重新配置）")
         if cached.is_file() and cached.stat().st_mtime >= inputs:
             return cached, "cmake"  # no CMake file changed since the last configure
         try:
@@ -149,7 +156,7 @@ def compdb_for(root: Path, state_dir: Path, progress=None) -> tuple[Path, str]:
         except PreciseError as e:
             shutil.rmtree(build, ignore_errors=True)  # no half-written CMakeCache.txt for the next try
             state_dir.mkdir(parents=True, exist_ok=True)
-            failed.write_text(str(e))
+            failed.write_text(str(e) + "（点“重试”或运行 trigpoint precise 时会重新配置）")
             raise
         failed.unlink(missing_ok=True)
         return db, "cmake"
@@ -210,8 +217,11 @@ def failed_units(log: str) -> int:
 
 
 def run(root: Path, work: Path, state_dir: Path, progress=None,
-        files: set[str] | None = None) -> tuple[list[Path], dict]:
-    db, source = compdb_for(root, state_dir, progress)  # before the download: it may say there is nothing to do
+        files: set[str] | None = None, allow_cmake: bool = True) -> tuple[list[Path], dict]:
+    if not installed() and asset() is None:  # before CMake runs for nothing
+        raise PreciseError(_unsupported())
+    # before the download, which a repository without a compdb doesn't need
+    db, source = compdb_for(root, state_dir, progress, allow_cmake)
     exe = install(progress)
     filtered = work / "compile_commands.json"
     n = filter_compdb(root, db, filtered, files)

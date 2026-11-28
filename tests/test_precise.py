@@ -261,11 +261,14 @@ def test_explicit_compdb_path_must_exist(tmp_path, monkeypatch):
         clang.compdb_for(tmp_path, tmp_path / "state")
 
 
-def test_failed_cmake_configure_is_not_rerun_until_cmake_changes(tmp_path, monkeypatch):
-    import time
-
+def test_cmake_runs_only_when_asked(tmp_path, monkeypatch):
+    """Running a repository's CMake scripts needs the user's click (per repository);
+    a background start reuses what an asked-for configure produced."""
     monkeypatch.delenv("TRIGPOINT_COMPDB", raising=False)
-    (tmp_path / "CMakeLists.txt").write_text("project(p)\n")
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "CMakeLists.txt").write_text("project(p)\n")
+    state = tmp_path / "state"
     calls = []
 
     def failing(root, build, progress=None):
@@ -273,19 +276,45 @@ def test_failed_cmake_configure_is_not_rerun_until_cmake_changes(tmp_path, monke
         raise precise.PreciseError("CMake 配置失败：boom")
 
     monkeypatch.setattr(clang, "cmake_compdb", failing)
-    for _ in range(2):
-        with pytest.raises(precise.PreciseError, match="boom"):
-            clang.compdb_for(tmp_path, tmp_path / "state")
+    with pytest.raises(precise.PreciseError, match="重试"):
+        clang.compdb_for(root, state, allow_cmake=False)
+    assert calls == []
+    with pytest.raises(precise.PreciseError, match="boom"):
+        clang.compdb_for(root, state)  # asked for
+    with pytest.raises(precise.PreciseError, match="boom"):
+        clang.compdb_for(root, state, allow_cmake=False)  # the remembered failure, no rerun
     assert calls == [1]
-    time.sleep(0.01)
-    (tmp_path / "CMakeLists.txt").write_text("project(p2)\n")  # a CMake change: try again
-    with pytest.raises(precise.PreciseError):
-        clang.compdb_for(tmp_path, tmp_path / "state")
+    with pytest.raises(precise.PreciseError, match="boom"):
+        clang.compdb_for(root, state)  # asked again: retried
     assert calls == [1, 1]
-    clang.clear_failure(tmp_path / "state")  # an explicit retry: try again without a CMake change
-    with pytest.raises(precise.PreciseError):
+
+    def working(root, build, progress=None):
+        build.mkdir(parents=True, exist_ok=True)
+        (build / "compile_commands.json").write_text("[]")
+        return build / "compile_commands.json"
+
+    monkeypatch.setattr(clang, "cmake_compdb", working)
+    db, _ = clang.compdb_for(root, state)
+    monkeypatch.setattr(clang, "cmake_compdb", lambda *a: pytest.fail("ran CMake in the background"))
+    assert clang.compdb_for(root, state, allow_cmake=False) == (db, "cmake")
+
+
+def test_no_cmake_on_platforms_without_scip_clang(tmp_path, monkeypatch):
+    (tmp_path / "CMakeLists.txt").write_text("project(p)\n")
+    monkeypatch.setattr(clang, "installed", lambda: False)
+    monkeypatch.setattr(clang, "asset", lambda: None)
+    monkeypatch.setattr(clang, "cmake_compdb", lambda *a: pytest.fail("configured for nothing"))
+    with pytest.raises(precise.PreciseError, match="没有"):
+        clang.run(tmp_path, tmp_path, tmp_path / "state")
+
+
+def test_cmake_can_be_turned_off(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRIGPOINT_COMPDB", raising=False)
+    monkeypatch.setenv("TRIGPOINT_CMAKE", "0")
+    (tmp_path / "CMakeLists.txt").write_text("project(p)\n")
+    monkeypatch.setattr(clang, "cmake_compdb", lambda *a: pytest.fail("TRIGPOINT_CMAKE=0 ignored"))
+    with pytest.raises(precise.PreciseError, match="bear"):
         clang.compdb_for(tmp_path, tmp_path / "state")
-    assert calls == [1, 1, 1]
 
 
 def test_one_indexer_failing_keeps_the_others(sample_root, tmp_path, monkeypatch):
@@ -313,7 +342,7 @@ def test_c_only_repo_needs_no_node(native_root, tmp_path, monkeypatch):
     monkeypatch.setattr(precise, "install", lambda *a: pytest.fail("Node indexers installed for a C/C++ repo"))
     calls = []
 
-    def fake_clang(root, work, state_dir, progress=None, files=None):
+    def fake_clang(root, work, state_dir, progress=None, files=None, allow_cmake=True):
         calls.append((root, files))
         raise OSError("noexec")  # not only PreciseError: any failure is per indexer
 

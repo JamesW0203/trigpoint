@@ -252,8 +252,6 @@ def cmd_precise(args) -> int:
                 print(f"  {last}")
             time.sleep(0.2)
 
-    from trigpoint.precise import clang
-    clang.clear_failure(project.precise.state_dir)  # an explicit run retries a failed CMake configure
     project.precise.state = "running"
     t = threading.Thread(target=watch, daemon=True)
     t.start()
