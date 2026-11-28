@@ -3,20 +3,24 @@
 Started by the backend with ``python -m trigpoint.mcp_server``. Same contract as
 the pi extension: specs from ``TRIGPOINT_TOOL_SPECS``; read tools forward to the
 local Trigpoint server (``TRIGPOINT_URL`` / ``TRIGPOINT_TOKEN``); submit tools
-only acknowledge, since Trigpoint reads their arguments from the agent's event
-stream. Newline-delimited JSON-RPC 2.0 on stdin/stdout, no dependencies.
+check their arguments against the schema (an invalid answer is a tool error the
+model sees and can correct) and otherwise only acknowledge, since Trigpoint
+reads the arguments from the agent's event stream. Newline-delimited JSON-RPC 2.0 on stdin/stdout, no dependencies.
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
 from trigpoint import __version__
+from trigpoint.agent_tools import validate
 
 PROTOCOL = "2025-06-18"
+HOLD_ACCEPTED = 3.0  # seconds
 
 
 def _load_specs() -> list[dict]:
@@ -62,13 +66,20 @@ def handle(req: dict, specs: dict[str, dict]) -> dict | None:
         if spec is None:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"}}
         if spec.get("kind") == "submit":
-            text, err = "Received.", False
+            problems = validate(spec["parameters"], params.get("arguments") or {})
+            text, err = ("Received.", False) if not problems else (
+                "Invalid answer, call the tool again with a corrected one: " + "; ".join(problems[:10]), True)
         else:
             text, err = _call_read_tool(spec["name"], params.get("arguments") or {})
         result = {"content": [{"type": "text", "text": text}], "isError": err}
     else:
         return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"method not found: {method}"}}
     return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+
+def _accepted_submit(req: dict, resp: dict, specs: dict[str, dict]) -> bool:
+    spec = specs.get((req.get("params") or {}).get("name")) if req.get("method") == "tools/call" else None
+    return bool(spec and spec.get("kind") == "submit" and resp.get("result", {}).get("isError") is False)
 
 
 def main() -> None:
@@ -83,6 +94,10 @@ def main() -> None:
         except ValueError:
             continue
         resp = handle(req, specs)
+        if resp is not None and _accepted_submit(req, resp, specs):
+            # Trigpoint stops the agent as soon as it sees a valid answer; hold the reply a moment so
+            # the agent can't start (and bill) another turn first. It ends this process with it.
+            time.sleep(HOLD_ACCEPTED)
         if resp is not None:
             out.write(json.dumps(resp, ensure_ascii=False) + "\n")
             out.flush()

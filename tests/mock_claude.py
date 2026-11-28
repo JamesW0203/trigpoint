@@ -61,7 +61,9 @@ class FakeSession(Session):
             yield {"type": "done", "aborted": False}
             return
         tool = "tp_submit_groups" if "Name each directory" in message else "tp_submit_module"
-        yield {"type": "tool", "name": tool, "input": data}
+        yield {"type": "tool", "id": "call-1", "name": tool, "input": data}
+        # like a backend that doesn't report what it accepted: Trigpoint checks the schema itself
+        yield {"type": "tool_end", "id": "call-1", "name": tool, "ok": True, "answer": None}
         yield {"type": "done", "aborted": self.aborted}
 
     def reset(self):

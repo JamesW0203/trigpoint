@@ -6,8 +6,10 @@
 //
 // * "read" tools forward to the local Trigpoint server, which answers from its
 //   index and confines file reads to the repository (TRIGPOINT_URL, TRIGPOINT_TOKEN).
-// * "submit" tools only acknowledge: their arguments are the structured answer,
-//   which Trigpoint reads from the RPC event stream.
+// * "submit" tools carry the structured answer as their arguments. pi checks them
+//   against the schema before execute() (an invalid answer goes back to the model
+//   as a tool error); a valid one ends the run (terminate), and Trigpoint takes
+//   it from the tool_execution_end event.
 
 import { readFileSync } from "node:fs";
 
@@ -22,7 +24,7 @@ export default function (pi) {
       ...tool,
       async execute(_toolCallId, params, signal) {
         if (kind === "submit") {
-          return { content: [{ type: "text", text: "Received." }], details: undefined };
+          return { content: [{ type: "text", text: "Received." }], details: { answer: params }, terminate: true };
         }
         if (!BASE) throw new Error("TRIGPOINT_URL is not set; start pi through trigpoint");
         const r = await fetch(`${BASE}/api/agent/tool/${tool.name}`, {

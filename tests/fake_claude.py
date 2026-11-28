@@ -2,8 +2,9 @@
 
 Starts the MCP server from ``--mcp-config`` the way Claude Code would and lists
 its tools (logged to ``FAKE_CLAUDE_LOG`` with the argv). A message mentioning
-"fail" ends in an auth error. With a submit tool on offer, it calls it and waits
-to be stopped; otherwise it calls ``tp_grep`` and answers in two text chunks.
+"fail" ends in an auth error. With a submit tool on offer, it calls it (first
+with an invalid answer if the message says "retry"), passes the MCP server's
+verdict on as a tool result, and waits to be stopped; otherwise it calls ``tp_grep`` and answers in two text chunks.
 """
 import json
 import os
@@ -23,7 +24,8 @@ def opt(name):
     return argv[argv.index(name) + 1] if name in argv else None
 
 
-server = json.loads(opt("--mcp-config"))["mcpServers"]["trigpoint"]
+with open(opt("--mcp-config"), encoding="utf-8") as f:  # a file: the token stays off the command line
+    server = json.load(f)["mcpServers"]["trigpoint"]
 mcp = subprocess.Popen([server["command"], *server["args"]], env={**os.environ, **server["env"]},
                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
@@ -51,10 +53,15 @@ for line in sys.stdin:
               "result": "Invalid API key · Please run /login", "usage": {}, "total_cost_usd": 0})
         continue
     if submit:
-        args = {"summary": "Does things.", "symbols": [], "links": []} if submit == "tp_submit_module" else {"groups": []}
-        emit({"type": "assistant", "message": {"id": "m1", "model": model, "usage": usage, "content": [
-            {"type": "tool_use", "id": "t1", "name": f"mcp__trigpoint__{submit}", "input": args}]}})
-        rpc(3, "tools/call", {"name": submit, "arguments": args})
+        good = {"summary": "Does things.", "symbols": [], "calls": [], "links": []} \
+            if submit == "tp_submit_module" else {"groups": []}
+        attempts = [{"summary": "Does thi"}, good] if "retry" in msg else [good]
+        for n, args in enumerate(attempts):
+            emit({"type": "assistant", "message": {"id": f"m{n}", "model": model, "usage": usage, "content": [
+                {"type": "tool_use", "id": f"t{n}", "name": f"mcp__trigpoint__{submit}", "input": args}]}})
+            res = rpc(3 + n, "tools/call", {"name": submit, "arguments": args})["result"]
+            emit({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": f"t{n}", "is_error": res["isError"], "content": res["content"]}]}})
         continue  # a real Claude Code would go on to its next turn; Trigpoint stops it first
     emit({"type": "assistant", "message": {"id": "m1", "model": model, "usage": usage, "content": [
         {"type": "tool_use", "id": "t1", "name": "mcp__trigpoint__tp_grep", "input": {"pattern": "x"}}]}})

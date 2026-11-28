@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 from trigpoint import agent_tools, backends, config, mcp_server
-from trigpoint.ai.llm import LLM, AuthError
+from trigpoint.ai.llm import LLM, AuthError, ContentError
+from trigpoint.backends import Session
 from trigpoint.backends.claude_code import ClaudeCodeBackend
 from trigpoint.backends.pi import PiBackend
 from trigpoint.runtime import Runtime
@@ -62,15 +63,65 @@ def test_pi_answers_through_the_submit_tool_and_keeps_its_process(tmp_path, monk
         a = llm.submit("sys", "explain a", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
         pid = llm._all[0].proc.proc.pid
         b = llm.submit("sys", "explain b", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
-        assert a == b == {"summary": "Does things.", "symbols": [], "links": []}
+        assert a == b == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
         assert llm._all[0].proc.proc.pid == pid  # one long-lived pi process, reused
     finally:
         llm.close()
     cmds = [c["type"] for c in read_log(tmp_path / "pi.log")]
-    # each answer stops pi straight away, and each question starts a fresh conversation
+    # pi ends the run on the answer by itself (the abort is only a backstop), and each
+    # question starts a fresh conversation
     assert cmds == ["get_state", "prompt", "abort", "new_session", "prompt", "abort", "new_session"]
     assert llm.usage.calls == 2 and llm.usage.cost_usd == pytest.approx(0.0024)  # pi's reported cost
     assert llm.usage.input_tokens == 210
+
+
+def test_an_invalid_answer_is_not_taken(tmp_path, monkeypatch):
+    # pi checks the schema after announcing the call: a rejected (e.g. cut-off) answer must not
+    # be used, the model's corrected one must
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    try:
+        assert llm.submit("sys", "retry please", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS) == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
+        with pytest.raises(ContentError, match="不符合格式"):
+            llm.submit("sys", "garbage", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+    finally:
+        llm.close()
+
+
+def test_an_answer_the_backend_accepted_is_still_checked(tmp_path):
+    class Lax(Session):  # a backend whose plugin doesn't check the schema
+        def prompt(self, message, timeout):
+            yield {"type": "tool", "id": "1", "name": agent_tools.SUBMIT_MODULE, "input": {"summary": "x"}}
+            yield {"type": "tool_end", "id": "1", "name": agent_tools.SUBMIT_MODULE, "ok": True, "answer": None}
+            yield {"type": "done", "aborted": False}
+
+        def reset(self): pass
+        def abort(self): pass
+        def close(self): pass
+
+    class LaxBackend(PiBackend):
+        def open_session(self, **kw):
+            return Lax()
+
+    llm = LLM(LaxBackend(fake_pi_backend().runtime), tmp_path, size=1)
+    with pytest.raises(ContentError):
+        llm.submit("sys", "m", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
+
+
+def test_removing_the_saved_key_restarts_pi_without_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
+    config.save_api_key("sk-ant-saved-0000000000000000")
+    s = fake_pi_backend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        list(s.prompt("hi", timeout=30))
+        assert s.proc.proc.args and s.key == "sk-ant-saved-0000000000000000"
+        config.save_api_key(None)
+        list(s.prompt("hi again", timeout=30))
+        assert s.key is None
+        env = Path(f"/proc/{s.proc.proc.pid}/environ").read_bytes().split(b"\0")
+        assert not any(e.startswith(b"ANTHROPIC_API_KEY=") for e in env)
+    finally:
+        s.close()
 
 
 def test_pi_errors_are_classified(tmp_path, monkeypatch):
@@ -116,7 +167,8 @@ def test_the_pool_does_not_mix_up_setups(tmp_path, monkeypatch):
 
 def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
     backend = ClaudeCodeBackend()
-    s = backend.open_session(system="sys", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    s = backend.open_session(system="sys", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path,
+                             callback=("http://127.0.0.1:1", "tok"))
     try:
         events = list(s.prompt("hi", timeout=30))
     finally:
@@ -125,6 +177,7 @@ def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
     [run] = read_log(claude_cli)
     argv = run["argv"]
     assert argv[argv.index("--tools") + 1] == ""  # no shell, no file edits
+    assert "tok" not in " ".join(argv)  # the callback token stays off the command line (ps shows it)
     assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
     assert argv[argv.index("--allowedTools") + 1] == "mcp__trigpoint"
     assert sorted(run["tools"]) == sorted(agent_tools.READ_TOOL_NAMES)
@@ -138,7 +191,7 @@ def test_claude_code_answers_questions(tmp_path, claude_cli):
         again = list(s.prompt("再说说", timeout=30))
     finally:
         s.close()
-    assert {"type": "tool", "name": "tp_grep", "input": {"pattern": "x"}} in events  # prefix stripped
+    assert {"type": "tool", "id": "t1", "name": "tp_grep", "input": {"pattern": "x"}} in events  # prefix stripped
     assert "".join(e["delta"] for e in events if e["type"] == "text_delta") == "答案是 `shop.api.checkout`"
     [usage] = [e for e in events if e["type"] == "usage"]
     assert usage["input_tokens"] == 100 and usage["cost_usd"] == 0.0021
@@ -153,12 +206,20 @@ def test_claude_code_answers_through_the_submit_tool(tmp_path, claude_cli):
         b = llm.submit("sys", "explain b", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
     finally:
         llm.close()
-    assert a == b == {"summary": "Does things.", "symbols": [], "links": []}
+    assert a == b == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
     runs = read_log(claude_cli)
     # stopped after each answer; a fresh conversation (process) is started while the session is idle
     assert len(runs) >= 2
     assert sorted(runs[0]["tools"]) == sorted(SUBMIT_TOOLS)
     assert llm.usage.calls == 2 and llm.usage.input_tokens == 200
+
+
+def test_claude_code_retries_an_answer_the_mcp_server_rejected(tmp_path, claude_cli):
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        assert llm.submit("sys", "retry please", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS) == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
+    finally:
+        llm.close()
 
 
 def test_claude_code_errors_are_classified(tmp_path, claude_cli):
@@ -218,8 +279,14 @@ def test_mcp_server_lists_forwards_and_acknowledges(tmp_path, monkeypatch):
 
         n = len(_Tools.calls)
         sub = mcp_server.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                                 "params": {"name": "tp_submit_module", "arguments": {"summary": "x"}}}, specs)
+                                 "params": {"name": "tp_submit_module", "arguments": {"summary": "Does things.", "symbols": [], "calls": [], "links": []}}}, specs)
         assert sub["result"]["isError"] is False and len(_Tools.calls) == n  # nothing forwarded
+        # an answer that doesn't fit the schema goes back to the model as an error it can fix
+        bad = mcp_server.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                                 "params": {"name": "tp_submit_module", "arguments": {"summary": 3}}}, specs)
+        assert bad["result"]["isError"] is True
+        assert "$.summary: expected string" in bad["result"]["content"][0]["text"]
+        assert "$.symbols: missing" in bad["result"]["content"][0]["text"]
 
         monkeypatch.setenv("TRIGPOINT_TOKEN", "wrong")
         denied = mcp_server.handle({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
@@ -240,3 +307,14 @@ def test_tool_specs_are_shared_by_both_backends():
     assert sub["kind"] == "submit" and "summary" in sub["parameters"]["properties"]
     with pytest.raises(KeyError):
         agent_tools.specs(["bash"])
+
+
+def test_the_schema_check_covers_what_the_answers_use():
+    ok = {"summary": "s", "symbols": [{"id": "a", "summary": "b"}],
+          "calls": [{"site": 1, "target": "", "confidence": "high", "reason": "r"}], "links": []}
+    assert agent_tools.check_answer(agent_tools.SUBMIT_MODULE, ok) == []
+    bad = {**ok, "calls": [{"site": True, "target": "", "confidence": "sure", "reason": "r", "x": 1}]}
+    assert sorted(agent_tools.check_answer(agent_tools.SUBMIT_MODULE, bad)) == [
+        "$.calls[0].confidence: must be one of ['high', 'medium', 'low']",
+        "$.calls[0].site: expected integer", "$.calls[0].x: not allowed"]
+    assert agent_tools.check_answer(agent_tools.SUBMIT_GROUPS, []) == ["$: expected object"]

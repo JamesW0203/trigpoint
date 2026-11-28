@@ -4,8 +4,10 @@
   plugin (a pi extension, or an MCP server for Claude Code) forwards each call
   to the local Trigpoint server.
 * Submit tools (``tp_submit_*``) are how the AI layer gets structured answers
-  from any model: their parameters are the answer's JSON schema, the plugin just
-  acknowledges the call, and Trigpoint reads the arguments from the event stream.
+  from any model: their parameters are the answer's JSON schema. The plugin
+  checks the arguments against it (an invalid answer goes back to the model as a
+  tool error, so it can try again) and ends the turn on a valid one; Trigpoint
+  takes the answer from the event stream once the call has succeeded.
 
 The specs are written to a JSON file whose path the plugin gets in
 ``TRIGPOINT_TOOL_SPECS``, so the pi extension and the MCP server never carry a
@@ -101,3 +103,37 @@ def write_specs(names: list[str], directory: Path) -> Path:
     path = directory / "tools.json"
     path.write_text(json.dumps(specs(names), ensure_ascii=False), encoding="utf-8")
     return path
+
+
+_TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "number": (int, float), "integer": int}
+
+
+def validate(schema: dict, value, path: str = "$") -> list[str]:
+    """Check ``value`` against the subset of JSON Schema the tool specs use
+    (type, properties, required, additionalProperties: false, items, enum)."""
+    t = schema.get("type")
+    if t:
+        ok = isinstance(value, _TYPES[t]) and not (t in ("integer", "number") and isinstance(value, bool))
+        if not ok:
+            return [f"{path}: expected {t}"]
+    if "enum" in schema and value not in schema["enum"]:
+        return [f"{path}: must be one of {schema['enum']}"]
+    errors: list[str] = []
+    if isinstance(value, dict):
+        props = schema.get("properties") or {}
+        errors += [f"{path}.{k}: missing" for k in schema.get("required") or [] if k not in value]
+        for k, v in value.items():
+            if k in props:
+                errors += validate(props[k], v, f"{path}.{k}")
+            elif schema.get("additionalProperties") is False:
+                errors.append(f"{path}.{k}: not allowed")
+    elif isinstance(value, list) and "items" in schema:
+        for i, v in enumerate(value):
+            errors += validate(schema["items"], v, f"{path}[{i}]")
+    return errors
+
+
+def check_answer(name: str, args) -> list[str]:
+    """Problems with a submit tool's arguments; [] when they match its schema."""
+    spec = next((t for t in _submit_tools() if t["name"] == name), None)
+    return validate(spec["parameters"], args) if spec else [f"unknown submit tool {name}"]

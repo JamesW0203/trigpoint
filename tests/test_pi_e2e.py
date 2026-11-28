@@ -80,7 +80,7 @@ def test_pi_explains_through_the_submit_tool(tmp_path, monkeypatch):
     monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(agent_dir))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("PI_OFFLINE", "1")
-    answer = {"summary": "Charges cards.", "symbols": [{"id": "s1", "summary": "Charges."}], "links": []}
+    answer = {"summary": "Charges cards.", "symbols": [{"id": "s1", "summary": "Charges."}], "calls": [], "links": []}
     mock_anthropic.SUBMIT.clear()
     mock_anthropic.SUBMIT[agent_tools.SUBMIT_MODULE] = answer
     mock_anthropic.LOG.clear()
@@ -100,3 +100,36 @@ def test_pi_explains_through_the_submit_tool(tmp_path, monkeypatch):
     # each question is its own conversation: the second request carries no trace of the first
     assert [sum(m["role"] == "user" for m in b["messages"]) for b in mock_anthropic.LOG] == [1, 1]
     assert llm.usage.calls == 2
+
+
+def test_pi_sends_an_invalid_answer_back_to_the_model(tmp_path, monkeypatch):
+    from tests import mock_anthropic
+    from trigpoint import agent_tools
+    from trigpoint.ai.llm import LLM
+    from trigpoint.backends.pi import PiBackend
+
+    monkeypatch.setenv("TRIGPOINT_HOME", E2E_HOME)
+    mock = mock_anthropic.serve()
+    agent_dir = tmp_path / "pi-agent"
+    agent_dir.mkdir()
+    (agent_dir / "models.json").write_text(json.dumps(
+        {"providers": {"anthropic": {"baseUrl": f"http://127.0.0.1:{mock.server_port}"}}}))
+    monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(agent_dir))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("PI_OFFLINE", "1")
+    good = {"summary": "Charges cards.", "symbols": [], "calls": [], "links": []}
+    mock_anthropic.SUBMIT.clear()
+    mock_anthropic.SUBMIT[agent_tools.SUBMIT_MODULE] = [{"summary": "Charges"}, good]  # first one cut off
+    mock_anthropic.LOG.clear()
+    llm = LLM(PiBackend(), tmp_path, size=1)
+    try:
+        got = llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
+    finally:
+        llm.close()
+        mock.shutdown()
+        mock_anthropic.SUBMIT.clear()
+    assert got == good
+    assert len(mock_anthropic.LOG) == 2  # the rejected answer, then the fixed one; nothing after it
+    results = [c for m in mock_anthropic.LOG[1]["messages"] if isinstance(m["content"], list)
+               for c in m["content"] if c.get("type") == "tool_result"]
+    assert results and results[0].get("is_error")

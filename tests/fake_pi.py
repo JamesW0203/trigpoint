@@ -1,8 +1,11 @@
 """Stand-in for `pi --mode rpc`: speaks the JSONL protocol with scripted events.
 
 A prompt mentioning "fail" ends in a model error. When a submit tool
-(``tp_submit_*``) is among ``--tools``, the fake answers by calling it, then waits
-for Trigpoint's ``abort``, the way the real pi would sit in its next turn.
+(``tp_submit_*``) is among ``--tools``, the fake answers by calling it, the way
+pi 1.7 does: ``tool_execution_start``, then ``tool_execution_end`` (an error when
+the arguments don't fit the schema, which pi checks before running the tool),
+and a valid call ends the run (the tool returns ``terminate``). "retry" in the
+prompt makes the first answer invalid; "garbage" makes every answer invalid.
 """
 import json
 import sys
@@ -26,7 +29,6 @@ def log(rec):
 
 
 usage = {"input": 100, "output": 20, "cacheRead": 5, "cacheWrite": 0, "cost": {"total": 0.0012}}
-waiting_abort = False
 for raw in sys.stdin.buffer:
     cmd = json.loads(raw)
     t, cid = cmd["type"], cmd.get("id")
@@ -39,12 +41,21 @@ for raw in sys.stdin.buffer:
                                                      "errorMessage": "401 invalid x-api-key"}})
             emit({"type": "agent_settled", "aborted": False})
         elif submit:
-            args = {"summary": "Does things.", "symbols": [], "links": []} if submit == "tp_submit_module" \
-                else {"groups": []}
-            emit({"type": "message_end", "message": {"role": "assistant", "model": "claude-haiku-5-5",
-                                                     "usage": usage, "stopReason": "toolUse"}})
-            emit({"type": "tool_execution_start", "toolCallId": "s1", "toolName": submit, "args": args})
-            waiting_abort = True
+            good = {"summary": "Does things.", "symbols": [], "calls": [], "links": []} \
+                if submit == "tp_submit_module" else {"groups": []}
+            bad = {"summary": "Does thi"}  # e.g. cut off by the token limit
+            attempts = [bad] * 5 if "garbage" in cmd["message"] else [bad, good] if "retry" in cmd["message"] else [good]
+            for n, args in enumerate(attempts):
+                emit({"type": "message_end", "message": {"role": "assistant", "model": "claude-haiku-5-5",
+                                                         "usage": usage, "stopReason": "toolUse"}})
+                emit({"type": "tool_execution_start", "toolCallId": f"s{n}", "toolName": submit, "args": args})
+                ok = args is good
+                emit({"type": "tool_execution_end", "toolCallId": f"s{n}", "toolName": submit, "isError": not ok,
+                      "result": {"content": [{"type": "text", "text": "Received." if ok else "Validation failed"}],
+                                 "details": {"answer": args} if ok else None}})
+                if ok:
+                    break
+            emit({"type": "agent_settled", "aborted": False})
         else:
             emit({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "tp_grep", "args": {"pattern": "x"}})
             for d in ["答案是 ", "`shop.api.checkout`"]:
@@ -53,6 +64,3 @@ for raw in sys.stdin.buffer:
             emit({"type": "agent_settled", "aborted": False})
     else:
         emit({"id": cid, "type": "response", "command": t, "success": True, "data": {}})
-        if t == "abort" and waiting_abort:
-            waiting_abort = False
-            emit({"type": "agent_settled", "aborted": True})

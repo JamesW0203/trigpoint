@@ -12,7 +12,10 @@ Pick one with ``TRIGPOINT_AGENT`` (or ``agent_backend`` in config.json):
 Sessions yield normalised events:
 
 * ``{"type": "text_delta", "delta": str}``
-* ``{"type": "tool", "name": str, "input": dict}`` (a tool call started; names without any prefix)
+* ``{"type": "tool", "id": str, "name": str, "input": dict}`` (a tool call started; names without any prefix)
+* ``{"type": "tool_end", "id": str, "name": str, "ok": bool, "answer": dict | None}`` (it finished; ``ok``
+  is False when the tool failed, e.g. arguments that don't match its schema; ``answer`` is a submit
+  tool's arguments as the plugin accepted them, when the backend reports them)
 * ``{"type": "status", "text": str}``
 * ``{"type": "usage", "model": str, "input_tokens": int, "output_tokens": int, "cost_usd": float | None}``
 * ``{"type": "error", "message": str}``
@@ -58,6 +61,10 @@ class Session(ABC):
 class Backend(ABC):
     name: str = ""
     label: str = ""
+    # True when the backend's plugin checks submit answers with exactly agent_tools.check_answer
+    # (Trigpoint's own MCP server): a call that passes can be taken the moment it is made, before
+    # the agent hears back and starts another turn. Otherwise wait for its ``tool_end``.
+    submit_checked_like_trigpoint: bool = False
 
     @abstractmethod
     def ready(self) -> bool:

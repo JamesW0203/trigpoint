@@ -4,8 +4,9 @@ The AI layer asks many small, independent questions (one per module, a few for
 directory names). Each goes to a session of the agent backend (pi or Claude
 Code, see :mod:`trigpoint.backends`) that has no tools but one submit tool,
 whose parameters are the answer's JSON schema: tool calling gives a structured
-answer on any model the backend supports. The session is stopped as soon as the
-submit call arrives, so no extra turn is paid for.
+answer on any model the backend supports. The tool checks the answer against
+the schema (an invalid one goes back to the model, which tries again), and the
+session stops as soon as a valid one is in, so no extra turn is paid for.
 
 Sessions are long-lived processes in a small pool (``TRIGPOINT_AI_CONCURRENCY``,
 default 4): one agent process runs one conversation at a time, so the pool size
@@ -20,11 +21,12 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from trigpoint import config
+from trigpoint import agent_tools, config
 from trigpoint.backends import Backend, BackendUnavailable, Session
 
 DEFAULT_THINKING = "low"  # short, factual summaries; raise with TRIGPOINT_AI_THINKING
 REQUEST_TIMEOUT = 10 * 60
+MAX_REJECTED = 3  # invalid answers per question before giving up on it
 
 # USD per million tokens (input, output), list prices, for estimates and for backends that
 # don't report a cost. Keys are model ids without the provider prefix.
@@ -194,11 +196,28 @@ class LLM:
         try:
             got: dict | None = None
             err: str | None = None
+            calls: dict = {}  # tool call id -> the arguments the model sent
+            rejected: list[str] = []  # why submit calls were turned down
+            early = self.backend.submit_checked_like_trigpoint
             for ev in session.prompt(prompt, timeout=REQUEST_TIMEOUT):
                 t = ev["type"]
-                if t == "tool" and ev.get("name") == tool and got is None:
-                    got = ev.get("input") if isinstance(ev.get("input"), dict) else {}
-                    session.abort()  # the answer is in: don't pay for another turn
+                if t == "tool" and ev.get("name") == tool:
+                    calls[ev.get("id")] = ev.get("input")
+                    if early and got is None and not agent_tools.check_answer(tool, ev.get("input")):
+                        got = ev.get("input")  # the plugin will accept it too: stop before another turn
+                        session.abort()
+                elif t == "tool_end" and ev.get("name") == tool and got is None:
+                    # only a call the tool accepted: pi and the MCP server check the schema first and
+                    # send an invalid (or cut-off) answer back to the model, which then tries again
+                    args = ev.get("answer") if ev.get("answer") is not None else calls.get(ev.get("id"))
+                    problems = ["the tool rejected it"] if not ev.get("ok") else agent_tools.check_answer(tool, args)
+                    if problems:
+                        rejected.append("; ".join(problems[:3]))
+                        if len(rejected) >= MAX_REJECTED:
+                            session.abort()  # it isn't converging: stop paying for attempts
+                    else:
+                        got = args
+                        session.abort()  # the answer is in (pi already stops by itself): no other turn
                 elif t == "usage":
                     self.usage.add(ev.get("model") or self.model, int(ev.get("input_tokens") or 0),
                                    int(ev.get("output_tokens") or 0), ev.get("cost_usd"))
@@ -210,6 +229,8 @@ class LLM:
                 return got
             if err:
                 raise classify(err)
+            if rejected:
+                raise ContentError(f"{tool} 的答案不符合格式（{len(rejected)} 次）：{rejected[-1]}")
             raise ContentError(f"模型没有调用 {tool} 提交结果")
         finally:
             self._release(setup, session)

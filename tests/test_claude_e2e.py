@@ -1,9 +1,10 @@
 """End-to-end through the real Claude Code CLI, against a scripted Anthropic API.
 
-Runs when TRIGPOINT_E2E_CLAUDE is the path of a `claude` binary. The API is
+Runs when TRIGPOINT_E2E_CLAUDE names a `claude` binary (CI installs one). The API is
 the local mock (ANTHROPIC_BASE_URL), so no real requests or costs.
 """
 import os
+import shutil
 import socket
 import threading
 import time
@@ -11,6 +12,7 @@ import time
 import pytest
 
 CLAUDE = os.environ.get("TRIGPOINT_E2E_CLAUDE")
+CLAUDE = shutil.which(CLAUDE) or CLAUDE if CLAUDE else None
 pytestmark = pytest.mark.skipif(not CLAUDE, reason="set TRIGPOINT_E2E_CLAUDE to a claude binary")
 
 
@@ -71,7 +73,7 @@ def test_claude_code_explains_through_the_submit_tool(tmp_path, mock_api):
     from trigpoint.ai.llm import LLM
     from trigpoint.backends.claude_code import ClaudeCodeBackend
 
-    answer = {"summary": "Charges cards.", "symbols": [], "links": []}
+    answer = {"summary": "Charges cards.", "symbols": [], "calls": [], "links": []}
     mock_api.SUBMIT[agent_tools.SUBMIT_MODULE] = answer
     llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
     try:
@@ -84,3 +86,21 @@ def test_claude_code_explains_through_the_submit_tool(tmp_path, mock_api):
     assert declared == {f"mcp__trigpoint__{n}" for n in agent_tools.SUBMIT_TOOL_NAMES}
     assert [sum(m["role"] == "user" for m in b["messages"]) for b in mock_api.LOG] == [1, 1]  # a fresh conversation per question
     assert llm.usage.calls == 2
+
+
+def test_claude_code_sends_an_invalid_answer_back_to_the_model(tmp_path, mock_api):
+    from trigpoint import agent_tools
+    from trigpoint.ai.llm import LLM
+    from trigpoint.backends.claude_code import ClaudeCodeBackend
+
+    good = {"summary": "Charges cards.", "symbols": [], "calls": [], "links": []}
+    mock_api.SUBMIT[agent_tools.SUBMIT_MODULE] = [{"summary": "Charges"}, good]
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        got = llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
+    finally:
+        llm.close()
+    assert got == good
+    results = [c for m in mock_api.LOG[1]["messages"] if isinstance(m["content"], list)
+               for c in m["content"] if c.get("type") == "tool_result"]
+    assert results and results[0].get("is_error")

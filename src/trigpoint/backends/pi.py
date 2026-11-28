@@ -111,6 +111,7 @@ class PiSession(Session):
                 self.proc.close()
             self.key = key
             env = dict(self.env)
+            env.pop("ANTHROPIC_API_KEY", None)  # the env was captured earlier: use the key as it is now
             if key:
                 env["ANTHROPIC_API_KEY"] = key
             self.proc = PiProcess(self.argv, self.cwd, env)
@@ -164,7 +165,13 @@ class PiSession(Session):
                     last_error = None
                     yield {"type": "text_delta", "delta": a.get("delta", "")}
             elif t == "tool_execution_start":
-                yield {"type": "tool", "name": ev.get("toolName"), "input": ev.get("args") or {}}
+                yield {"type": "tool", "id": ev.get("toolCallId"), "name": ev.get("toolName"),
+                       "input": ev.get("args") or {}}
+            elif t == "tool_execution_end":
+                details = (ev.get("result") or {}).get("details") if isinstance(ev.get("result"), dict) else None
+                answer = details.get("answer") if isinstance(details, dict) else None
+                yield {"type": "tool_end", "id": ev.get("toolCallId"), "name": ev.get("toolName"),
+                       "ok": not ev.get("isError"), "answer": answer if isinstance(answer, dict) else None}
             elif t == "message_end":
                 m = ev.get("message") or {}
                 if m.get("role") == "assistant":

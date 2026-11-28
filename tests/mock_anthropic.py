@@ -4,7 +4,8 @@ Turn 1 (no tool_result yet): call tp_search_symbols, then tp_get_symbol.
 Turn 2: answer with text that mentions a qualified name.
 
 When a submit tool is declared (the AI layer), the only turn calls it with
-``SUBMIT[<bare tool name>]``. Tool names are matched by suffix, since Claude Code
+``SUBMIT[<bare tool name>]`` (or, for a list, its n-th entry on the turn after
+n tool results, to script an invalid answer followed by a corrected one). Tool names are matched by suffix, since Claude Code
 prefixes MCP tools (``mcp__trigpoint__tp_grep``). Requests without Trigpoint's
 tools (an agent's own side requests) get a short text answer.
 """
@@ -46,7 +47,8 @@ class H(BaseHTTPRequestHandler):
         if not ours:
             calls = None
         elif submit:
-            calls = [(named(submit), SUBMIT[submit])]
+            answers = SUBMIT[submit] if isinstance(SUBMIT[submit], list) else [SUBMIT[submit]]
+            calls = [(named(submit), answers[min(n_results, len(answers) - 1)])]  # one attempt per turn
         elif n_results == 0:
             calls = [(named("tp_search_symbols"), {"query": "charge"}),
                      (named("tp_get_symbol"), {"qualname": "shop.payments.gateway.charge"})]

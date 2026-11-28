@@ -59,6 +59,7 @@ class ClaudeSession(Session):
             self.close()
         if not self.alive:
             env = dict(self.env)
+            env.pop("ANTHROPIC_API_KEY", None)  # the env was captured earlier: use the key as it is now
             if key:
                 env["ANTHROPIC_API_KEY"] = key
             self.key = key
@@ -103,6 +104,7 @@ class ClaudeSession(Session):
         events = self.events
         deadline = time.time() + timeout
         usage: dict[str, dict] = {}  # per assistant message id: the latest usage seen
+        names: dict[str, str] = {}  # tool_use id -> tool name, to label the results
         model = self.backend.model()
         while True:
             try:
@@ -135,8 +137,16 @@ class ClaudeSession(Session):
                     usage[m["id"]] = m["usage"]
                 for block in m.get("content") or []:
                     if block.get("type") == "tool_use":
-                        name = block.get("name") or ""
-                        yield {"type": "tool", "name": name.removeprefix(PREFIX), "input": block.get("input") or {}}
+                        name = (block.get("name") or "").removeprefix(PREFIX)
+                        names[block.get("id")] = name
+                        yield {"type": "tool", "id": block.get("id"), "name": name, "input": block.get("input") or {}}
+            elif t == "user":
+                content = (ev.get("message") or {}).get("content")
+                for block in content if isinstance(content, list) else []:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        tid = block.get("tool_use_id")
+                        yield {"type": "tool_end", "id": tid, "name": names.get(tid, ""),
+                               "ok": not block.get("is_error"), "answer": None}
             elif t == "system" and ev.get("subtype") == "api_retry":
                 yield {"type": "status", "text": f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）"}
             elif t == "result":
@@ -190,6 +200,7 @@ class ClaudeSession(Session):
 class ClaudeCodeBackend(Backend):
     name = "claude-code"
     label = "Claude Code"
+    submit_checked_like_trigpoint = True  # mcp_server.py checks with agent_tools.validate
 
     def ready(self) -> bool:
         return claude_path() is not None
@@ -207,7 +218,7 @@ class ClaudeCodeBackend(Backend):
     def model(self) -> str:
         return os.environ.get("TRIGPOINT_CLAUDE_MODEL") or config.load_config().get("claude_model") or DEFAULT_MODEL
 
-    def argv(self, *, system_file: Path, mcp_config: dict, thinking: str, model: str | None) -> list[str]:
+    def argv(self, *, system_file: Path, mcp_config: Path, thinking: str, model: str | None) -> list[str]:
         return [
             claude_path() or "claude", "-p",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -215,7 +226,7 @@ class ClaudeCodeBackend(Backend):
             "--model", model or self.model(), "--effort", EFFORT.get(thinking, "medium"),
             "--system-prompt-file", str(system_file),
             "--tools", "",  # no built-in tools: no shell, no file edits
-            "--strict-mcp-config", "--mcp-config", json.dumps(mcp_config),
+            "--strict-mcp-config", "--mcp-config", str(mcp_config),
             "--allowedTools", f"mcp__{MCP_NAME}",
             "--permission-mode", "dontAsk",
             "--setting-sources", "user",
@@ -236,6 +247,10 @@ class ClaudeCodeBackend(Backend):
             server_env["TRIGPOINT_URL"], server_env["TRIGPOINT_TOKEN"] = callback
         mcp = {"mcpServers": {MCP_NAME: {"type": "stdio", "command": sys.executable,
                                          "args": ["-m", "trigpoint.mcp_server"], "env": server_env}}}
+        # a file in the private session dir, not the command line: it carries the callback token
+        mcp_file = d / "mcp.json"
+        mcp_file.touch(mode=0o600)
+        mcp_file.write_text(json.dumps(mcp), encoding="utf-8")
         env = {**os.environ}
-        return ClaudeSession(self, self.argv(system_file=system_file, mcp_config=mcp, thinking=thinking, model=model),
+        return ClaudeSession(self, self.argv(system_file=system_file, mcp_config=mcp_file, thinking=thinking, model=model),
                              env, d / "cwd")

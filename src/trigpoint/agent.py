@@ -232,8 +232,10 @@ class Agent:
                 return
             message = question if not focus else f"(The user is looking at `{focus}` on the map.)\n\n{question}"
             for ev in session.prompt(message, timeout=RUN_TIMEOUT):
-                if ev["type"] == "usage":
-                    continue  # the Q&A panel doesn't show cost (yet)
+                if ev["type"] in ("usage", "tool_end"):
+                    continue  # the Q&A panel shows calls as they start, and no cost (yet)
+                if ev["type"] == "tool":
+                    ev = {"type": "tool", "name": ev["name"], "input": ev["input"]}
                 yield ev
         finally:
             self._run_lock.release()
