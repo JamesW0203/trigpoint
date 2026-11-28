@@ -43,6 +43,14 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         LOG.append(body)
         data = RESPOND(body)
+        if "__status__" in data:  # an API error, e.g. {"__status__": 400}
+            raw = json.dumps({"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}}).encode()
+            self.send_response(data["__status__"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         msg = {"id": f"msg_{len(LOG)}", "type": "message", "role": "assistant", "model": body["model"],
                "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
                "stop_reason": "end_turn", "stop_sequence": None, "usage": dict(USAGE)}

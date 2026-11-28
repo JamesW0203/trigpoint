@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS edges (
 );
 CREATE INDEX IF NOT EXISTS edges_src ON edges(src);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst);
+CREATE INDEX IF NOT EXISTS edges_source ON edges(source);
 CREATE TABLE IF NOT EXISTS call_sites (
   module TEXT, caller TEXT, line INTEGER, col INTEGER, name TEXT, tier TEXT,
   targets TEXT, via TEXT DEFAULT 'rule'

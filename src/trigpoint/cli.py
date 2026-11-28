@@ -308,6 +308,8 @@ def cmd_explain(args) -> int:
     est = f"，预计约 ${p['est_usd']:.2f}" if p["est_usd"] is not None else ""
     print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录{est}"
           f"（模型 {project.ai.status()['model']}，本次预算 ${ai.budget():g}）")
+    if not project.ai.status()["priced"]:
+        print("  不知道这个模型的价格：预算按已知最贵的模型折算，花费显示为未知。")
     print(ai.WHAT_IS_SENT)
     if p["modules"] == 0 and p["groups"] == 0:
         print("全部命中缓存，不需要调用模型。")
@@ -333,7 +335,7 @@ def cmd_explain(args) -> int:
         print()
     for err in project.ai.errors[-5:]:
         print(f"  ! {err}")
-    if rec is None:
+    if rec is None or project.ai.state == "error":
         print(f"trigpoint: AI 解释失败：{project.ai.detail}")
         return 1
     cost = f"${rec['cost_usd']:.3f}" if rec["cost_usd"] is not None else "（未知模型，无法估价）"

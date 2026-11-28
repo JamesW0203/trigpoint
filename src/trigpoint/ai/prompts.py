@@ -198,8 +198,11 @@ def quote_matches(lines: list[str], line: int, quote: str, slack: int = 2) -> in
     if len(q) < 3:
         return None
     for ln in sorted(range(line - slack, line + slack + 1), key=lambda x: abs(x - line)):
-        if 1 <= ln <= len(lines) and q in _norm(lines[ln - 1]):
-            return ln
+        if 1 <= ln <= len(lines):
+            full = _norm(lines[ln - 1])
+            # a fragment like `self.` or `return` proves nothing: the quote must be substantial
+            if q in full and (len(q) >= 8 or 2 * len(q) >= len(full)):
+                return ln
     return None
 
 

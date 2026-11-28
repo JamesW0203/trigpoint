@@ -138,6 +138,9 @@ export function AiChip({
             <dt>预算</dt>
             <dd>
               每次最多 {money(ai.budget_usd)}，超出就暂停<span className="muted">（TRIGPOINT_AI_BUDGET 可改）</span>
+              {!ai.priced && (
+                <div className="muted small">不知道 {ai.model} 的价格：预算按已知最贵的模型（每百万 token $8 / $40）折算，实际花费可能更少。</div>
+              )}
             </dd>
             {run && (
               <>

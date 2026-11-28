@@ -191,3 +191,75 @@ def test_global_off(sample_root, claude, monkeypatch):
     c = TestClient(create_app(p), base_url="http://127.0.0.1")
     assert c.post("/api/ai/enable", headers=H).status_code == 409
     assert c.get("/api/status").json()["ai"]["available"] is False
+
+
+def test_links_must_name_their_target(tmp_path, claude):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "worker.py").write_text(
+        "import threading\n\n\ndef loop():\n    return 1\n\n\ndef other():\n    return 2\n\n\ndef start():\n"
+        "    t = threading.Thread(target=loop)\n    t.start()\n    return t\n")
+
+    def respond(body):
+        if "Name each directory" in body["messages"][0]["content"]:
+            return {"groups": []}
+        return {"summary": "", "symbols": [], "calls": [], "links": [
+            # real line, but it says nothing about `other`
+            {"from": "worker.start", "to": "other", "kind": "callback", "line": 13,
+             "quote": "t = threading.Thread(target=loop)", "reason": "wrong target"},
+            # a fragment proves nothing
+            {"from": "worker.start", "to": "loop", "kind": "callback", "line": 14, "quote": "t.", "reason": "too short"}]}
+
+    claude.RESPOND = respond
+    p = project_for(root)
+    explain(p)
+    assert p.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
+
+
+def test_turning_off_globally_clears_the_map_on_next_start(sample_root, claude, monkeypatch):
+    p = project_for(sample_root)
+    explain(p)
+    assert p.store.ai_notes()
+    monkeypatch.setenv("TRIGPOINT_AI", "0")
+    p2 = Project(sample_root)  # fresh index: no re-index happens
+    assert not p2.ensure_index()
+    ov = TestClient(create_app(p2), base_url="http://127.0.0.1").get("/api/overview").json()
+    assert all(not g["ai_name"] for g in ov["groups"]) and all(not n["ai_summary"] for n in ov["nodes"])
+    assert p2.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
+
+
+def test_picks_drop_when_a_precise_pass_resolves_the_site(sample_root, claude):
+    p = project_for(sample_root)
+    explain(p)
+    assert p.store.summary()["ai"]["picked"] == 2
+    sites = p.store.call_sites()
+    for cs in sites:
+        if cs.name == "save":
+            cs.tier, cs.targets, cs.via = "resolved", ["shop.models.Base.save"], "scip"
+    p.store.replace_calls(sites, {"at": 0})
+    p.precise.on_done()  # what Precise.run calls after a pass
+    assert p.store.summary()["ai"]["picked"] == 1
+    picks = p.store.query("SELECT src, dst FROM edges WHERE source='ai'")
+    assert ("shop.api.checkout", "shop.models.Base.save") not in {(r["src"], r["dst"]) for r in picks}
+
+
+def test_explain_cli_fails_when_every_request_fails(sample_root, claude, tmp_path, capsys):
+    def respond(body):
+        return {"__status__": 400}
+
+    root = tmp_path / "sample"
+    shutil.copytree(sample_root, root)
+    claude.RESPOND = respond
+    from trigpoint.cli import main
+    assert main(["explain", str(root)]) == 1
+    assert "失败" in capsys.readouterr().out
+
+
+def test_unknown_model_still_has_a_budget(sample_root, claude, monkeypatch):
+    monkeypatch.setenv("TRIGPOINT_AI_MODEL", "some-new-model")
+    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "0.001")
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+    p = project_for(sample_root)
+    rec = explain(p)
+    assert p.ai.status()["priced"] is False
+    assert p.ai.state == "paused" and rec["modules"] == 1 and rec["cost_usd"] is None

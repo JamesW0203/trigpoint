@@ -36,7 +36,7 @@ from trigpoint import config, graph
 from trigpoint.ai import prompts
 from trigpoint.ai.llm import LLM, LLMError, Usage, price
 from trigpoint.ai.llm import model as ai_model
-from trigpoint.indexer.store import IndexStore
+from trigpoint.indexer.store import SCHEMA_VERSION, IndexStore
 
 WHAT_IS_SENT = (
     "AI 解释会把每个源文件的内容（单个文件最多约 6 万字符）、它的符号列表、静态分析没能确定的调用点及候选函数签名，"
@@ -136,8 +136,10 @@ class Plan:
             except OSError:
                 continue
             self.sources[m["id"]] = text
-            # keyed by path + content, not module id: ids can change when naming rules improve
-            self.module_keys[m["id"]] = _sha("module", prompts.PROMPT_VERSION, lang, m["file"], text)
+            # keyed by path + content + index schema: a schema bump (new naming rules) re-asks, since
+            # the cached symbol ids, picks and links would no longer match; plain re-indexing doesn't
+            self.module_keys[m["id"]] = _sha("module", prompts.PROMPT_VERSION, str(SCHEMA_VERSION), lang,
+                                             m["file"], text)
         ov = graph.overview(store)
         self.groups = {g["id"]: {**g, "modules": [], "children": []} for g in ov["groups"] if not is_test(g["full"])}
         for n in ov["nodes"]:
@@ -239,6 +241,13 @@ class AiLayer:
                         "est_usd": self._estimate(plan, todo_m, todo_g)}
         return plan
 
+    def _show(self, plan: Plan) -> None:
+        """Materialise what is cached for an existing plan (no re-reading the repository)."""
+        with self._lock:
+            if enabled(self.root):
+                self._materialise(plan, self.cache.get_many(list(plan.module_keys.values())),
+                                  self.cache.get_many(list(plan.group_keys.values())))
+
     def _materialise(self, plan: Plan, mod_hits: dict, grp_hits: dict) -> None:
         store = self.store
         known = {r["id"] for r in store.query("SELECT id FROM symbols")}
@@ -325,6 +334,7 @@ class AiLayer:
         with self._run_lock:
             try:
                 self.state = "running"
+                self._stop.clear()
                 self.errors = []
                 record = self._run()
                 return record
@@ -363,7 +373,7 @@ class AiLayer:
                 running: dict = {}
                 while queue or running:
                     while queue and len(running) < CONCURRENCY and not paused and not self._stop.is_set():
-                        if (usage.cost_usd or 0) >= cap:
+                        if usage.budget_usd >= cap:
                             paused = True
                             break
                         mid = queue.pop(0)
@@ -384,23 +394,23 @@ class AiLayer:
                         self.progress = {**self.progress, "done": done_m + failed}
                         self.detail = f"解释模块 {done_m + failed}/{len(todo_m)}"
                         if done_m and done_m % 20 == 0:
-                            self.refresh()  # let the map fill in while the run continues
-        done_g = 0
+                            self._show(plan)  # let the map fill in while the run continues
+        done_g = failed_g = 0
         if not paused and not self._stop.is_set() and plan.group_keys:
             self.detail = "给目录起名"
-            done_g = self._name_groups(llm, plan)
+            done_g, failed_g, paused = self._name_groups(llm, plan, cap)
             self.progress = {**self.progress, "done": self.progress["total"]}
         self.refresh()
         record = {"at": time.time(), "seconds": round(time.time() - t0, 1), "model": llm.model,
-                  "modules": done_m, "groups": done_g, "failed": failed, "calls": usage.calls,
+                  "modules": done_m, "groups": done_g, "failed": failed + failed_g, "calls": usage.calls,
                   "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
                   "cost_usd": usage.cost_usd}
         self.last_run = record
         if paused:
             self.state = "paused"
             self.detail = f"已达到本次预算 ${cap:g}，还有 {self.pending['modules']} 个模块没解释"
-        elif failed and not done_m:
-            self.state, self.detail = "error", self.errors[-1]
+        elif (failed or failed_g) and not (done_m or done_g):
+            self.state, self.detail = "error", self.errors[-1] if self.errors else "全部失败"
         else:
             self.state, self.detail = "done", ""
         return record
@@ -452,15 +462,16 @@ class AiLayer:
         return _check_module(data, mod, symbols, summarize, sites, lines, store, llm.model)
 
     # -- directories ---------------------------------------------------------------
-    def _name_groups(self, llm: LLM, plan: Plan) -> int:
+    def _name_groups(self, llm: LLM, plan: Plan, cap: float) -> tuple[int, int, bool]:
+        """Returns (named, failed, paused by the budget)."""
         grp_hits = self.cache.get_many(list(plan.group_keys.values()))
         todo = [gid for gid, k in plan.group_keys.items() if k not in grp_hits]
         if not todo:
-            return 0
+            return 0, 0, False
         mod_res = self.cache.get_many(list(plan.module_keys.values()))
         summary_of = {mid: (mod_res.get(k) or {}).get("summary", "") for mid, k in plan.module_keys.items()}
         names = {gid: (grp_hits.get(k) or {}).get("name", "") for gid, k in plan.group_keys.items()}
-        done = 0
+        done = failed = 0
         by_depth: dict[int, list[str]] = {}
         for gid in todo:
             by_depth.setdefault(plan.depth(gid), []).append(gid)
@@ -468,7 +479,9 @@ class AiLayer:
             ids = sorted(by_depth[depth])
             for i in range(0, len(ids), prompts.GROUP_BATCH):
                 if self._stop.is_set():
-                    return done
+                    return done, failed, False
+                if llm.usage.budget_usd >= cap:
+                    return done, failed, True
                 batch = []
                 for gid in ids[i:i + prompts.GROUP_BATCH]:
                     g = plan.groups[gid]
@@ -481,6 +494,7 @@ class AiLayer:
                                     prompts.GROUP_SCHEMA, max_tokens=4000)
                 except LLMError as e:
                     self.errors.append(f"目录命名：{e}")
+                    failed += len(batch)
                     continue
                 wanted = {b["id"] for b in batch}
                 for g in data.get("groups") or []:
@@ -492,7 +506,7 @@ class AiLayer:
                                        {"name": name, "summary": prompts.clean_text(g.get("summary"), 300),
                                         "model": llm.model}, llm.model)
                         done += 1
-        return done
+        return done, failed, False
 
 
 def _cut_line(source: str) -> int:
@@ -518,6 +532,27 @@ def _resolve_target(store: IndexStore, name: str) -> str | None:
         tail = name.rstrip("()")
         ids = [i for i in ids if i.replace("::", ".").replace("#", ".").endswith(tail.replace("::", ".").replace("#", "."))]
     return ids[0] if len(ids) == 1 else None
+
+
+# Table- or string-driven links may name the target a few lines away from the call that uses it.
+NEARBY_KINDS = {"dispatch", "registry", "http", "event"}
+NEARBY_LINES = 5
+
+
+def _short_name(sid: str) -> str:
+    return sid.replace("::", ".").replace("#", ".").split(".")[-1]
+
+
+def _names_target(lines: list[str], line: int, span: tuple[int, int], dst: str, kind: str) -> bool:
+    """The target's name must appear on the cited line (or close by, inside `from`, for tables and events)."""
+    name = _short_name(dst)
+    pat = re.compile(rf"(?<![A-Za-z0-9_$]){re.escape(name)}(?![A-Za-z0-9_$])")
+    if pat.search(lines[line - 1]):
+        return True
+    if kind not in NEARBY_KINDS:
+        return False
+    lo, hi = max(span[0], line - NEARBY_LINES), min(span[1], line + NEARBY_LINES)
+    return any(pat.search(lines[i - 1]) for i in range(lo, hi + 1))
 
 
 def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[str], sites: list[dict],
@@ -561,6 +596,8 @@ def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[st
         dst = _resolve_target(store, ln.get("to") or "")
         if dst is None or dst == src or (src, dst) in seen_links:
             continue
+        if not _names_target(lines, line, span[src], dst, ln["kind"]):
+            continue  # the cited line has nothing to do with the target
         seen_links.add((src, dst))
         out["links"].append({"src": src, "dst": dst, "kind": ln["kind"], "line": line,
                              "quote": lines[line - 1].strip()[:200], "reason": prompts.clean_text(ln.get("reason"), 300),

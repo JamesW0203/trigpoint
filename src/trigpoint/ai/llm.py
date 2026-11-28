@@ -27,6 +27,9 @@ PRICES = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-fable-5-2": (8.0, 40.0),
 }
+# Used for budget accounting when a model's price is unknown: the most expensive one above,
+# so the budget still stops a run (it overstates the cost rather than ignoring it).
+UNKNOWN_PRICE = (8.0, 40.0)
 # Models that accept the server-side refusal fallback (others simply stop on a refusal).
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -45,7 +48,11 @@ def effort() -> str:
 
 
 def price(model_id: str) -> tuple[float, float] | None:
-    return PRICES.get(model_id)
+    if model_id in PRICES:
+        return PRICES[model_id]
+    # dated or suffixed ids (`claude-opus-5-5-20261101`) price like their family
+    best = max((k for k in PRICES if model_id.startswith(k + "-")), key=len, default=None)
+    return PRICES[best] if best else None
 
 
 @dataclass
@@ -67,11 +74,17 @@ class Usage:
 
     @property
     def cost_usd(self) -> float | None:
+        """Cost at list prices, or None if some model's price is unknown."""
+        if any(price(m) is None for m in self.by_model):
+            return None
+        return self.budget_usd
+
+    @property
+    def budget_usd(self) -> float:
+        """What the budget counts: list prices, unknown models at the highest known price."""
         total = 0.0
         for m, (i, o) in self.by_model.items():
-            p = price(m)
-            if p is None:
-                return None
+            p = price(m) or UNKNOWN_PRICE
             total += i / 1e6 * p[0] + o / 1e6 * p[1]
         return round(total, 4)
 

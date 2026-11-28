@@ -51,6 +51,8 @@ class Project:
         self.precise = Precise(self.root, self.store, config.project_dir(self.root))
         self.ai = ai.AiLayer(self.root, self.store, config.project_dir(self.root), precise=self.precise)
         self.precise.on_done = self.ai.refresh  # SCIP may settle sites the AI had picked
+        if self.store.get_meta("indexed_at") is not None:
+            self.ai.refresh()  # off (e.g. TRIGPOINT_AI=0): clear what an earlier run left; on: re-check it
         if config.has_consent(self.root):
             self.agent.runtime.prepare_async()  # no-op once Node + pi are installed
         self._reindex_lock = threading.Lock()
