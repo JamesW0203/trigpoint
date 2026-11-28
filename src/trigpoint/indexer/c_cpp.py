@@ -150,10 +150,10 @@ def find_compdb(root: Path) -> Path | None:
 
 
 def _compile_db_includes(root: Path) -> list[str]:
+    """``-I`` directories (repo-relative) from the repository's compile_commands.json."""
+    out: list[str] = []
     found = find_compdb(root)
     for db in [found] if found else []:
-    db = find_compdb(root)
-    for db in [db] if db else []:
         try:
             entries = json.loads(db.read_text())
         except (OSError, ValueError):
