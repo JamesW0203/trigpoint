@@ -279,8 +279,9 @@ async function post<T>(url: string, body?: unknown): Promise<T> {
 const enc = encodeURIComponent;
 
 export const api = {
-  /** recheck: ask the agent backend again whether it has a login, not its cached answer */
-  status: (recheck = false) => get<Status>(recheck ? "/api/status?recheck=1" : "/api/status"),
+  status: () => get<Status>("/api/status"),
+  /** ask the agent backend again whether it has a login, instead of its cached answer */
+  recheckAgent: () => post<{ agent: AgentStatus }>("/api/agent/recheck"),
   overview: () => get<Overview>("/api/overview"),
   module: (id: string) => get<ModuleView>(`/api/module/${enc(id)}`),
   symbol: (id: string) => get<SymbolDetail>(`/api/symbol/${enc(id)}`),

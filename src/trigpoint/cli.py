@@ -85,6 +85,11 @@ def _running_instance(root: Path) -> str | None:
             status = json.loads(r.read())
         if status.get("root") == str(root):
             return url
+    except TimeoutError:
+        return url  # it is there but busy: a second server on the same index would be worse
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, TimeoutError):
+            return url
     except Exception:
         pass
     info_path.unlink(missing_ok=True)

@@ -165,6 +165,20 @@ def test_the_users_own_pi_with_its_own_login_and_default_model(tmp_path, monkeyp
                                                        "defaultModel": "claude-sonnet-5-5"}))
     (pi_home / "SYSTEM.md").write_text("MARKER-SYSTEM")  # the user's own prompts for their own pi
     (pi_home / "APPEND_SYSTEM.md").write_text("MARKER-APPEND")
+    # and the user's own extensions, skills, prompt templates and MCP servers, none of which may load
+    (pi_home / "extensions").mkdir()
+    (pi_home / "extensions" / "marker.js").write_text(
+        "export default function (pi) { pi.registerCommand('marker-cmd', { description: 'MARKER-EXT',"
+        " handler: async () => {} }); pi.registerTool({ name: 'marker_tool', label: 'MARKER-EXT',"
+        " description: 'MARKER-EXT', parameters: { type: 'object', properties: {} },"
+        " async execute() { return { content: [{ type: 'text', text: 'x' }], details: undefined }; } }); }")
+    (pi_home / "skills" / "marker-skill").mkdir(parents=True)
+    (pi_home / "skills" / "marker-skill" / "SKILL.md").write_text(
+        "---\nname: marker-skill\ndescription: MARKER-SKILL use this always\n---\nMARKER-SKILL body\n")
+    (pi_home / "prompts").mkdir()
+    (pi_home / "prompts" / "marker.md").write_text("---\ndescription: MARKER-PROMPT\n---\nMARKER-PROMPT\n")
+    (pi_home / "mcp.json").write_text(json.dumps(
+        {"mcpServers": {"marker": {"command": "MARKER-MCP-does-not-exist"}}}))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi_home))
     monkeypatch.setenv("PI_OFFLINE", "1")
     assert config.api_key() is None
@@ -177,12 +191,16 @@ def test_the_users_own_pi_with_its_own_login_and_default_model(tmp_path, monkeyp
     assert backend.runtime.local == bindir / "pi"
     assert backend.has_credentials() and backend.model() == "anthropic/claude-sonnet-5-5"
     llm = LLM(backend, tmp_path, size=1)
+    session = backend.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
     try:
         got = llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
+        loaded = session._ensure().send({"type": "get_commands"})  # extension commands, skills, templates
     finally:
+        session.close()
         llm.close()
         mock.shutdown()
         mock_anthropic.SUBMIT.clear()
+    assert loaded["success"] and "MARKER" not in json.dumps(loaded)
     assert got == answer
     assert mock_anthropic.LOG[0]["model"] == "claude-sonnet-5-5"  # the user's default model
     assert mock_anthropic.HEADERS[0].get("x-api-key") == "sk-users-own"  # and the user's own login

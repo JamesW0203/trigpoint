@@ -20,7 +20,7 @@ import secrets
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib import resources
 from pathlib import Path
 
@@ -106,9 +106,12 @@ class PiProcess:
 
 
 class PiSession(Session):
-    def __init__(self, backend: PiBackend, argv: list[str], cwd: Path, env: dict):
+    def __init__(self, backend: PiBackend, make_argv: Callable[[], list[str]], cwd: Path, env: dict):
         self.backend = backend
-        self.argv, self.cwd, self.env = argv, cwd, env
+        # built afresh for every pi start: which --model it gets depends on the key and on the
+        # user's pi settings, both of which can change while Trigpoint runs
+        self.make_argv, self.cwd, self.env = make_argv, cwd, env
+        self.argv: list[str] = []  # what the running process was started with
         self.proc: PiProcess | None = None
         self.key: str | None = None  # the Anthropic key the running process was started with
         self._dirty = False
@@ -116,8 +119,10 @@ class PiSession(Session):
 
     def _ensure(self) -> PiProcess:
         key = config.api_key()
-        if self.proc is not None and self.proc.alive and key != self.key:
-            self.proc.close()  # key changed (page or `trigpoint set-key`): restart with the new one
+        argv = self.make_argv()
+        if self.proc is not None and self.proc.alive and (key != self.key or argv != self.argv):
+            # key changed (page or `trigpoint set-key`), or with it the model: restart with the new ones
+            self.proc.close()
             self.proc = None
         if self.proc is None or not self.proc.alive:
             if self.proc is not None:
@@ -127,7 +132,8 @@ class PiSession(Session):
             env.pop("ANTHROPIC_API_KEY", None)  # the env was captured earlier: use the key as it is now
             if key:
                 env["ANTHROPIC_API_KEY"] = key
-            self.proc = PiProcess(self.argv, self.cwd, env)
+            self.argv = argv
+            self.proc = PiProcess(argv, self.cwd, env)
             self.proc.send({"type": "get_state"}, timeout=60)  # waits until pi is up
             self._dirty = False
         return self.proc
@@ -432,5 +438,5 @@ class PiBackend(Backend):
         env["TRIGPOINT_TOOL_SPECS"] = str(agent_tools.write_specs(tools, d))
         if callback:
             env["TRIGPOINT_URL"], env["TRIGPOINT_TOKEN"] = callback
-        return remove_with(PiSession(self, self.argv(system_file=system_file, tools=tools, thinking=thinking,
-                                                     model=model), cwd, env), d)
+        return remove_with(PiSession(self, lambda: self.argv(system_file=system_file, tools=tools,
+                                                             thinking=thinking, model=model), cwd, env), d)

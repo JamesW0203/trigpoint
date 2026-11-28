@@ -193,7 +193,7 @@ def local_pi() -> tuple[Path | None, str]:
     want = os.environ.get("TRIGPOINT_PI", "").strip()
     if want.lower() == "bundled":
         return None, ""
-    found = shutil.which(want) if want else shutil.which("pi")
+    found = shutil.which(str(Path(want).expanduser())) if want else shutil.which("pi")
     if not found:
         return None, f"找不到 TRIGPOINT_PI 指定的 pi：{want}" if want else ""
     try:

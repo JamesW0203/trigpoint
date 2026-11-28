@@ -120,6 +120,33 @@ def test_which_model_trigpoint_asks_pi_for(local_pi, monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_a_running_session_follows_a_changed_key_and_model(local_pi, tmp_path):
+    config.save_api_key("sk-ant-saved-0000000000000000")
+    b = PiBackend()
+    s = b.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        list(s.prompt("hi", timeout=30))
+        config.save_api_key(None)  # removed on the page: pi picks its own model again
+        list(s.prompt("hi again", timeout=30))
+        list(s.prompt("and again", timeout=30))  # nothing changed: same process
+        pi_settings(defaultProvider="zai", defaultModel="glm-5.4")
+        config.save_api_key("sk-ant-saved-1111111111111111")  # key back, but pi has a default now
+        list(s.prompt("once more", timeout=30))
+    finally:
+        s.close()
+    starts = [("--model" in c["argv"], c["has_key"]) for c in read_log(tmp_path / "pi.log") if c["type"] == "start"]
+    assert starts == [(True, True), (False, False), (False, True)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_trigpoint_pi_may_use_a_home_relative_path(local_pi, monkeypatch):
+    from trigpoint import runtime
+    monkeypatch.setenv("HOME", str(local_pi.parent.parent))
+    monkeypatch.setenv("TRIGPOINT_PI", "~/bin/pi")
+    assert runtime.local_pi()[0] == local_pi
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
 def test_an_explicit_agent_dir_reaches_every_pi_call(local_pi, tmp_path, monkeypatch):
     monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(tmp_path / "other"))
     monkeypatch.setenv("FAKE_PI_AUTH", "1")

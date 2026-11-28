@@ -94,12 +94,17 @@ def create_app(project: Project) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
     @app.get("/api/status")
-    def status(recheck: bool = False):
-        if recheck:  # "I've logged in now": ask the backend again instead of using its cached answer
-            project.agent.forget_auth()
+    def status():
         return {"version": __version__, "root": str(project.root), "name": project.root.name,
                 "summary": project.store.summary(), "agent": project.agent.status(),
                 "precise": project.precise.status(), "ai": project.ai.status()}
+
+    @app.post("/api/agent/recheck")
+    def agent_recheck(request: Request):
+        """"I've logged in now": ask the backend again instead of using its cached answer."""
+        _require_local_header(request)  # it starts pi processes: not for other pages to trigger
+        project.agent.forget_auth()
+        return {"agent": project.agent.status()}
 
     @app.get("/api/overview")
     def overview():

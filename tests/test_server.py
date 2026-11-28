@@ -86,4 +86,6 @@ def test_status_recheck_asks_the_backend_again(sample_root):
     c = TestClient(create_app(project), base_url="http://127.0.0.1")
     c.get("/api/status")
     assert calls == []
-    assert c.get("/api/status?recheck=1").status_code == 200 and calls == [1]
+    assert c.post("/api/agent/recheck").status_code == 403 and calls == []  # it starts pi: not for other pages
+    r = c.post("/api/agent/recheck", headers={"X-Trigpoint": "1"})
+    assert r.status_code == 200 and calls == [1] and r.json()["agent"]["backend"] == "pi"
