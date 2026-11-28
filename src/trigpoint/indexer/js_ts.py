@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 
 from trigpoint.indexer.discover import walk
 from trigpoint.indexer.model import (
+    CallSite,
     Edge,
     IndexResult,
     ModuleStats,
@@ -303,6 +304,7 @@ class JsIndexer:
         self.by_name: dict[str, list[str]] = defaultdict(list)
         self.configs: Configs | None = None
         self.edges: list[Edge] = []
+        self.sites: list[CallSite] = []
 
     # -- module resolution ----------------------------------------------------
     def _probe(self, rel: str) -> str | None:
@@ -901,8 +903,6 @@ class JsIndexer:
 
     # -- pass 2: calls -----------------------------------------------------------
     def collect_calls(self, mod: JsModule) -> None:
-        stats = self.stats[mod.rel]
-        calls: dict[tuple[str, str, str], list[int]] = defaultdict(list)
         # explicit stack: (node, enclosing symbol, enclosing class, local names)
         stack = [(mod.root_node, mod.rel, None, frozenset(), {})]
         while stack:
@@ -933,14 +933,21 @@ class JsIndexer:
                     callee = name
             if callee is not None and not (callee.type == "identifier" and _text(callee) == "require"):
                 tier, targets = self.classify(callee, mod, cls, local_names, local_types)
-                stats.add(tier)
-                for tgt in targets:
-                    if tgt != owner:
-                        calls[(owner, tgt, tier)].append(_line(node))
+                tok = _name_token(callee)
+                self.sites.append(CallSite(mod.rel, owner, _line(tok), tok.start_point[1], _text(tok),
+                                           tier, targets))
             for c in reversed(node.named_children):
                 stack.append((c, owner, cls, local_names, local_types))
-        for (src, dst, tier), lines in calls.items():
-            self.edges.append(Edge(src, dst, "calls", tier, len(lines), min(lines)))
+
+
+def _name_token(callee):
+    """The token naming the callee: `get` in a.b.get(), `X` in new X()."""
+    node = _unwrap(callee) or callee
+    if node.type == "member_expression":
+        prop = node.child_by_field_name("property")
+        if prop is not None:
+            return prop
+    return node
 
 
 def _type_name(annotation) -> str | None:
@@ -1100,5 +1107,6 @@ def index_js_ts(root: Path, paths: list[tuple[Path, str]], progress=None) -> Ind
 
     result.symbols = ix.symbols
     result.edges = ix.edges
+    result.call_sites = ix.sites
     result.stats = ix.stats
     return result

@@ -17,6 +17,7 @@ from trigpoint.indexer.discover import (  # noqa: F401 (re-export)
     iter_source_files,
 )
 from trigpoint.indexer.model import (
+    CallSite,
     Edge,
     IndexResult,
     ModuleStats,
@@ -365,8 +366,7 @@ class _CallCollector(ast.NodeVisitor):
         self.stack: list[str] = [mod.name]
         self.class_stack: list[str | None] = [None]
         self.locals_stack: list[set[str]] = [set()]
-        self.calls: dict[tuple[str, str, str], list[int]] = defaultdict(list)
-        self.stats = ModuleStats()
+        self.sites: list[CallSite] = []
 
     def _visit_def(self, node):
         sid = f"{self.stack[-1]}.{node.name}"
@@ -403,11 +403,15 @@ class _CallCollector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call):
         tier, targets = self.r.classify(node.func, self.mod, self.class_stack[-1], self.locals_stack[-1])
-        self.stats.add(tier)
-        src = self.stack[-1]
-        for t in targets:
-            if t != src:
-                self.calls[(src, t, tier)].append(node.lineno)
+        f = node.func
+        if isinstance(f, ast.Name):
+            name, col, line = f.id, f.col_offset, f.lineno
+        elif isinstance(f, ast.Attribute):
+            line = getattr(f, "end_lineno", None) or f.lineno
+            name, col = f.attr, max(0, (getattr(f, "end_col_offset", None) or 0) - len(f.attr))
+        else:
+            name, col, line = "", f.col_offset, f.lineno
+        self.sites.append(CallSite(self.mod.name, self.stack[-1], line, col, name, tier, targets))
         self.generic_visit(node)
 
 
@@ -455,6 +459,7 @@ def index_python(root: Path, paths: list[Path] | None = None, progress=None) -> 
 
     resolver = Resolver(modules, symbols)
     edges: list[Edge] = []
+    sites: list[CallSite] = []
 
     for s in symbols.values():
         if s.parent:
@@ -479,13 +484,8 @@ def index_python(root: Path, paths: list[Path] | None = None, progress=None) -> 
 
         cc = _CallCollector(mod, resolver, symbols)
         cc.visit(mod.tree)
-        stats[mod.name].resolved += cc.stats.resolved
-        stats[mod.name].ambiguous += cc.stats.ambiguous
-        stats[mod.name].unresolved += cc.stats.unresolved
-        stats[mod.name].external += cc.stats.external
-        for (src, dst, tier), lines in cc.calls.items():
-            edges.append(Edge(src, dst, "calls", tier, len(lines), min(lines)))
+        sites.extend(cc.sites)
         if progress:
             progress("resolve", i + 1, len(modules))
 
-    return IndexResult(root=root, symbols=symbols, edges=edges, stats=stats, files=files)
+    return IndexResult(root=root, symbols=symbols, edges=edges, stats=stats, files=files, call_sites=sites)

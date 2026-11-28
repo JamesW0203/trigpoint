@@ -67,6 +67,22 @@ header {
 .link { background: none; border: 0; padding: 0; color: var(--accent); text-align: left; }
 .link:hover { text-decoration: underline; }
 .stats { color: var(--muted); white-space: nowrap; }
+.precise {
+  display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font: inherit; font-size: 12px;
+  padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--muted);
+}
+button.precise { cursor: pointer; }
+.precise.off { color: var(--accent); border-color: var(--accent); background: transparent; }
+.precise.off:hover { background: var(--accent-soft); }
+.precise.ok { color: var(--muted); }
+.precise.ok::before { content: "✓"; color: var(--accent); }
+.precise.warn::before { content: "!"; color: var(--edge-ambiguous); }
+.precise.err { color: var(--error); border-color: var(--error); background: transparent; }
+.spinner {
+  width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 
 .search { position: relative; width: 280px; }
 .search input {

@@ -7,9 +7,9 @@ import threading
 import time
 from pathlib import Path
 
-from trigpoint.indexer.model import IndexResult
+from trigpoint.indexer.model import TIERS, CallSite, IndexResult, call_edges
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS edges (
 );
 CREATE INDEX IF NOT EXISTS edges_src ON edges(src);
 CREATE INDEX IF NOT EXISTS edges_dst ON edges(dst);
+CREATE TABLE IF NOT EXISTS call_sites (
+  module TEXT, caller TEXT, line INTEGER, col INTEGER, name TEXT, tier TEXT,
+  targets TEXT, via TEXT DEFAULT 'rule'
+);
+CREATE INDEX IF NOT EXISTS call_sites_module ON call_sites(module);
 CREATE TABLE IF NOT EXISTS module_stats (
   module TEXT PRIMARY KEY, resolved INTEGER, ambiguous INTEGER,
   unresolved INTEGER, external INTEGER, parse_error TEXT, lang TEXT DEFAULT 'python'
@@ -44,7 +49,8 @@ class IndexStore:
         if self.get_meta("schema_version") not in (None, str(SCHEMA_VERSION)):
             self.conn.executescript(
                 "DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS symbols; "
-                "DROP TABLE IF EXISTS edges; DROP TABLE IF EXISTS module_stats; DELETE FROM meta;"
+                "DROP TABLE IF EXISTS edges; DROP TABLE IF EXISTS module_stats; "
+                "DROP TABLE IF EXISTS call_sites; DELETE FROM meta;"
             )
             self.conn.executescript(SCHEMA)
 
@@ -63,7 +69,7 @@ class IndexStore:
     def replace(self, result: IndexResult) -> None:
         with self._lock, self.conn:
             c = self.conn
-            for t in ("files", "symbols", "module_stats"):
+            for t in ("files", "symbols", "module_stats", "call_sites"):
                 c.execute(f"DELETE FROM {t}")
             c.execute("DELETE FROM edges WHERE source='static'")  # keep AI-inferred edges
             c.executemany("INSERT INTO files VALUES (?,?,?)",
@@ -82,9 +88,47 @@ class IndexStore:
                 [(m, s.resolved, s.ambiguous, s.unresolved, s.external, s.parse_error, s.lang)
                  for m, s in result.stats.items()],
             )
+            self._insert_sites(result.call_sites)
+            c.execute("DELETE FROM meta WHERE key='precise'")  # a new index needs a new precise pass
             c.execute("INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
             c.execute("INSERT OR REPLACE INTO meta VALUES ('root', ?)", (str(result.root),))
             c.execute("INSERT OR REPLACE INTO meta VALUES ('indexed_at', ?)", (str(time.time()),))
+
+    def _insert_sites(self, sites) -> None:
+        self.conn.executemany(
+            "INSERT INTO call_sites VALUES (?,?,?,?,?,?,?,?)",
+            [(cs.module, cs.caller, cs.line, cs.col, cs.name, cs.tier, "\n".join(cs.targets), cs.via)
+             for cs in sites],
+        )
+
+    def call_sites(self) -> list[CallSite]:
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM call_sites ORDER BY module, line, col").fetchall()
+        return [CallSite(r["module"], r["caller"], r["line"], r["col"], r["name"], r["tier"],
+                         [t for t in (r["targets"] or "").split("\n") if t], r["via"]) for r in rows]
+
+    def replace_calls(self, sites: list[CallSite], precise: dict | None = None) -> None:
+        """Swap in re-tiered call sites (from the SCIP pass) and everything derived from them."""
+        edges, counts = call_edges(sites)
+        with self._lock, self.conn:
+            c = self.conn
+            c.execute("DELETE FROM call_sites")
+            self._insert_sites(sites)
+            c.execute("DELETE FROM edges WHERE source='static' AND kind='calls'")
+            c.executemany(
+                "INSERT INTO edges (src,dst,kind,tier,source,count,line) VALUES (?,?,?,?, 'static', ?,?)",
+                [(e.src, e.dst, e.kind, e.tier, e.count, e.line) for e in edges],
+            )
+            for module in [r[0] for r in c.execute("SELECT module FROM module_stats")]:
+                n = counts.get(module, dict.fromkeys(TIERS, 0))
+                c.execute("UPDATE module_stats SET resolved=?, ambiguous=?, unresolved=?, external=? "
+                          "WHERE module=?", (*(n[t] for t in TIERS), module))
+            if precise is not None:
+                c.execute("INSERT OR REPLACE INTO meta VALUES ('precise', ?)", (json.dumps(precise),))
+
+    def precise_info(self) -> dict | None:
+        raw = self.get_meta("precise")
+        return json.loads(raw) if raw else None
 
     # -- read ------------------------------------------------------------------
     def query(self, sql: str, args=()) -> list[dict]:
@@ -124,6 +168,7 @@ class IndexStore:
             "coverage": round(tiers["resolved"] / internal, 3) if internal else None,
             "parse_errors": errors,
             "languages": languages,
+            "precise": self.precise_info(),
         }
 
     def to_json(self) -> str:  # handy for debugging: `trigpoint index --json`

@@ -4,6 +4,7 @@
     trigpoint index [PATH]    only (re)build the index and print a summary
     trigpoint set-key         save your Anthropic API key once (--clear forgets it)
     trigpoint setup-agent     download/install Node.js + pi now instead of on first use
+    trigpoint precise [PATH]  turn on SCIP precise analysis and run it now
     trigpoint doctor          check the environment
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ from pathlib import Path
 from trigpoint import __version__, config
 
 DEFAULT_PORT = 7420
-SUBCOMMANDS = {"index", "set-key", "doctor", "serve", "setup-agent"}
+SUBCOMMANDS = {"index", "set-key", "doctor", "serve", "setup-agent", "precise"}
 
 
 # --------------------------------------------------------------------------- #
@@ -141,6 +142,16 @@ def cmd_serve(args) -> int:
     rebuilt = project.ensure_index(force=args.reindex, progress=_progress)
     took = f"（{time.time() - t0:.1f}s）" if rebuilt else "（缓存，未变化）"
     print(f"  索引   {_summary_line(project.store.summary())} {took}")
+    from trigpoint import precise
+    if precise.enabled():
+        project.start_precise()
+        info = project.store.precise_info()
+        if project.precise.state == "done" and info:
+            print(f"  精确   已用 {'、'.join(info.get('indexers') or []) or 'SCIP'} 精确解析（缓存）")
+        else:
+            print("  精确   正在后台用 SCIP 精确解析，完成后地图自动更新")
+    else:
+        print(_c("2", "  精确   未开启：在页面右上角开启，或运行 trigpoint precise"))
 
     port = _free_port(args.port)
     url = f"http://127.0.0.1:{port}"
@@ -220,6 +231,43 @@ def cmd_set_key(args) -> int:
     return 0
 
 
+def cmd_precise(args) -> int:
+    """Turn on the SCIP pass, install the indexers if needed, and run it now."""
+    from trigpoint import precise
+    from trigpoint.server import Project
+
+    root = _resolve_root(args.path)
+    project = Project(root)
+    project.ensure_index(progress=_progress)
+    before = project.store.summary()
+    precise.set_enabled(True)
+    print(f"{root}: 规则解析 {_summary_line(before)}")
+    last = ""
+
+    def watch():
+        nonlocal last
+        while project.precise.state in ("idle", "installing", "running"):
+            if project.precise.detail and project.precise.detail != last:
+                last = project.precise.detail
+                print(f"  {last}")
+            time.sleep(0.2)
+
+    project.precise.state = "running"
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    result = project.precise.run()
+    t.join(1)
+    if result is None:
+        print(f"trigpoint: 精确解析失败：{project.precise.detail}")
+        return 1
+    for name, err in (result.get("errors") or {}).items():
+        print(f"  ! {name}: {err}")
+    print(f"{root}: 精确解析 {_summary_line(project.store.summary())}（{result['seconds']}s，"
+          f"{result['upgraded']} 个调用点升级为已解析，{result['to_external']} 个确认是外部调用）")
+    print("以后每次启动 trigpoint 都会在后台自动精确解析。")
+    return 0
+
+
 def cmd_doctor(args) -> int:
     ok = _c("32", "✓")
     bad = _c("33", "!")
@@ -238,6 +286,10 @@ def cmd_doctor(args) -> int:
     print(f"  {ok if node else bad} Node.js {f'{nv} ({node})' if node else '未找到合适版本（开启问答时会自动下载便携版）'}")
     pi_ok = runtime.pi_installed()
     print(f"  {ok if pi_ok else bad} pi {runtime.pi_version()} {'已安装' if pi_ok else '未安装（开启问答时自动安装，或运行 trigpoint setup-agent）'}")
+    from trigpoint import precise
+    p_ok = precise.installed()
+    print(f"  {ok if p_ok else bad} SCIP 索引器 {'已安装' if p_ok else '未安装（trigpoint precise 或页面上开启精确解析时自动安装）'}"
+          f"，精确解析{'已开启' if precise.enabled() else '未开启'}")
     print(f"  {ok} 数据目录 {config.home()}")
     return 0
 
@@ -284,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     cmd = argv.pop(0) if argv and argv[0] in SUBCOMMANDS else "serve"
 
     parser = build_parser()
-    if cmd in ("serve", "index"):
+    if cmd in ("serve", "index", "precise"):
         parser.add_argument("path", nargs="?", help="仓库目录，默认当前目录")
     if cmd == "serve":
         parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"端口（默认 {DEFAULT_PORT}，被占用就顺延）")
@@ -298,7 +350,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return {"serve": cmd_serve, "index": cmd_index, "set-key": cmd_set_key, "doctor": cmd_doctor,
-                "setup-agent": cmd_setup_agent}[cmd](args)
+                "setup-agent": cmd_setup_agent, "precise": cmd_precise}[cmd](args)
     except KeyboardInterrupt:
         return 130
 

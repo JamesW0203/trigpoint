@@ -36,12 +36,31 @@ export interface AgentStatus {
   runtime_note: string;
 }
 
+export interface PreciseResult {
+  at: number;
+  seconds: number;
+  indexers: string[];
+  errors: Record<string, string>;
+  files: number;
+  upgraded: number;
+  to_external: number;
+}
+
+export interface PreciseStatus {
+  enabled: boolean;
+  installed: boolean;
+  state: "idle" | "installing" | "running" | "done" | "error";
+  detail: string;
+  result: PreciseResult | null;
+}
+
 export interface Status {
   version: string;
   root: string;
   name: string;
   summary: Summary;
   agent: AgentStatus;
+  precise: PreciseStatus;
 }
 
 export interface Group {
@@ -195,6 +214,7 @@ export const api = {
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}`),
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),
   consent: () => post<AgentStatus>("/api/agent/consent"),
+  enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
   saveKey: (key: string | null) => post<AgentStatus>("/api/agent/key", { key }),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
 

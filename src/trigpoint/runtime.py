@@ -94,7 +94,7 @@ def _node_in(d: Path) -> Path:
     return d / "node.exe" if platform.system() == "Windows" else d / "bin" / "node"
 
 
-def find_node() -> Path | None:
+def find_node(min_version: tuple[int, ...] = MIN_NODE) -> Path | None:
     """A usable Node binary, without downloading anything."""
     candidates = []
     if os.environ.get("TRIGPOINT_NODE"):
@@ -108,7 +108,7 @@ def find_node() -> Path | None:
         candidates.append(Path(found))
     for c in candidates:
         v = node_version(c)
-        if v and v >= MIN_NODE:
+        if v and v >= min_version:
             return c
     return None
 
