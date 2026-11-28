@@ -1,0 +1,570 @@
+"""The AI layer: names for directory clusters, module and symbol summaries,
+and inferred edges, all clearly marked as AI output.
+
+How it stays cheap and fast:
+
+* **One request per module** carries everything about that module: its
+  summary, summaries of its main symbols, a decision for each call site static
+  analysis could not pin down, and any hidden links. The source is sent once.
+* **Content-addressed cache** (``ai.db`` in the project's state directory). A
+  module's key is a hash of its file content and the prompt version, a
+  directory's key is its membership. Unchanged code never costs a second call,
+  results survive re-indexing, and switching branches back and forth is free.
+* **Budget per run** (default $3, ``TRIGPOINT_AI_BUDGET``), most-connected
+  modules first, a few requests in parallel. Off by default and per repository;
+  ``TRIGPOINT_AI=0`` turns it off everywhere. Without a key the map works as
+  before.
+
+What the map shows is *materialised* from the cache into the index
+(``ai_notes`` and ``edges`` with ``source='ai'``, tier ``inferred``) after every
+index, precise pass and AI run, re-checking each result against the current
+index (see ``prompts.py``).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+
+from trigpoint import config, graph
+from trigpoint.ai import prompts
+from trigpoint.ai.llm import LLM, LLMError, Usage, price
+from trigpoint.ai.llm import model as ai_model
+from trigpoint.indexer.store import IndexStore
+
+WHAT_IS_SENT = (
+    "AI 解释会把每个源文件的内容（单个文件最多约 6 万字符）、它的符号列表、静态分析没能确定的调用点及候选函数签名，"
+    "以及目录结构和模块摘要，发给 Anthropic 的模型 API（用你自己的 key）。每个文件只在内容变化后才会重新发送。"
+)
+
+DEFAULT_BUDGET = 3.0
+CONCURRENCY = int(os.environ.get("TRIGPOINT_AI_CONCURRENCY", "4"))
+
+
+def globally_off() -> bool:
+    return os.environ.get("TRIGPOINT_AI", "").lower() in ("0", "false", "no", "off")
+
+
+def enabled(root: Path) -> bool:
+    return not globally_off() and str(root.resolve()) in config.load_config().get("ai_repos", [])
+
+
+def set_enabled(root: Path, on: bool) -> None:
+    cfg = config.load_config()
+    repos = set(cfg.get("ai_repos", []))
+    (repos.add if on else repos.discard)(str(root.resolve()))
+    cfg["ai_repos"] = sorted(repos)
+    config.save_config(cfg)
+
+
+def budget() -> float:
+    raw = os.environ.get("TRIGPOINT_AI_BUDGET") or config.load_config().get("ai_budget_usd")
+    try:
+        return float(raw) if raw is not None else DEFAULT_BUDGET
+    except ValueError:
+        return DEFAULT_BUDGET
+
+
+def _sha(*parts: str) -> str:
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(p.encode("utf-8", "surrogatepass"))
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+class Cache:
+    """Content-addressed results. Never invalidated, only superseded by new keys."""
+
+    def __init__(self, path: Path):
+        self._lock = threading.Lock()
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, kind TEXT, value TEXT, "
+                          "model TEXT, at REAL)")
+        self.conn.commit()
+
+    def get_many(self, keys: list[str]) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        with self._lock:
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                q = ",".join("?" * len(chunk))
+                for k, v in self.conn.execute(f"SELECT key, value FROM cache WHERE key IN ({q})", chunk):
+                    out[k] = json.loads(v)
+        return out
+
+    def put(self, key: str, kind: str, value: dict, model: str) -> None:
+        with self._lock, self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO cache VALUES (?,?,?,?,?)",
+                              (key, kind, json.dumps(value, ensure_ascii=False), model, time.time()))
+
+
+# --------------------------------------------------------------------------- #
+# units of work
+# --------------------------------------------------------------------------- #
+
+SUMMARIZED_KINDS = ("class", "function", "method", "object")
+# Tests are hidden on the map by default, so they are not worth paying for (same rule as the UI).
+TEST_PARTS = {"tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"}
+
+
+def is_test(ident: str) -> bool:
+    parts = re.split(r"[./#:]", ident)
+    return any(p in TEST_PARTS or p.startswith("test_") or p.endswith("_test") for p in parts)
+
+
+class Plan:
+    """Every module and directory with its cache key, built from the current index."""
+
+    def __init__(self, store: IndexStore, root: Path):
+        self.store, self.root = store, root
+        lang = prompts.output_language()
+        self.modules = [m for m in store.query("SELECT * FROM symbols WHERE kind='module' ORDER BY id")
+                        if not is_test(m["id"])]
+        self.sources: dict[str, str] = {}
+        self.module_keys: dict[str, str] = {}
+        for m in self.modules:
+            try:
+                text = (root / m["file"]).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            self.sources[m["id"]] = text
+            # keyed by path + content, not module id: ids can change when naming rules improve
+            self.module_keys[m["id"]] = _sha("module", prompts.PROMPT_VERSION, lang, m["file"], text)
+        ov = graph.overview(store)
+        self.groups = {g["id"]: {**g, "modules": [], "children": []} for g in ov["groups"] if not is_test(g["full"])}
+        for n in ov["nodes"]:
+            if n["group"] in self.groups and n["id"] in self.module_keys:
+                self.groups[n["group"]]["modules"].append(n["id"])
+        for g in self.groups.values():
+            if g["parent"] in self.groups:
+                self.groups[g["parent"]]["children"].append(g["id"])
+        self.group_keys = {
+            gid: _sha("group", prompts.PROMPT_VERSION, lang, g["full"], *sorted(g["modules"]),
+                      "|", *sorted(self.groups[c]["full"] for c in g["children"]))
+            for gid, g in self.groups.items() if g["modules"] or g["children"]
+        }
+        # importance: how connected a module is (most useful first if the budget runs out)
+        deg: dict[str, int] = {}
+        for e in ov["edges"]:
+            for end in (e["source"], e["target"]):
+                deg[end] = deg.get(end, 0) + 1
+        self.degree = deg
+
+    def depth(self, gid: str) -> int:
+        d, g = 0, self.groups[gid]
+        while g["parent"] in self.groups:
+            d, g = d + 1, self.groups[g["parent"]]
+        return d
+
+
+# --------------------------------------------------------------------------- #
+# the layer
+# --------------------------------------------------------------------------- #
+
+class AiLayer:
+    """idle → running → done | paused (budget) | error, for one project."""
+
+    def __init__(self, root: Path, store: IndexStore, state_dir: Path, precise=None):
+        self.root = root
+        self.store = store
+        self.cache = Cache(state_dir / "ai.db")
+        self.precise = precise
+        self.state = "idle"
+        self.detail = ""
+        self.progress = {"done": 0, "total": 0}
+        self.pending = {"modules": 0, "groups": 0, "est_usd": None}
+        self.last_run: dict | None = None
+        self.errors: list[str] = []
+        self._lock = threading.Lock()      # one materialisation at a time (short)
+        self._run_lock = threading.Lock()  # one run at a time (long)
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    def enabled(self) -> bool:
+        return enabled(self.root)
+
+    # -- status ------------------------------------------------------------------
+    def status(self) -> dict:
+        m = ai_model()
+        has_key = bool(config.api_key())
+        if self.state == "no_key" and has_key:
+            self.state, self.detail = "idle", ""
+        return {
+            "enabled": enabled(self.root),
+            "available": not globally_off(),
+            "has_key": has_key,
+            "state": self.state,
+            "detail": self.detail,
+            "progress": self.progress,
+            "pending": self.pending,
+            "last_run": self.last_run,
+            "errors": self.errors[-5:],
+            "model": m,
+            "priced": price(m) is not None,
+            "budget_usd": budget(),
+            "what_is_sent": WHAT_IS_SENT,
+        }
+
+    # -- materialise -------------------------------------------------------------
+    def refresh(self, estimate: bool = False) -> Plan | None:
+        """Show whatever the cache already knows about the current code. No model calls.
+
+        When AI explanations are off this only clears the map, unless ``estimate``
+        asks for what turning them on would cost."""
+        with self._lock:
+            if not enabled(self.root) and not estimate:
+                self.store.replace_ai([], [])
+                return None
+            return self._refresh()
+
+    def _refresh(self) -> Plan:
+        plan = Plan(self.store, self.root)
+        mod_hits = self.cache.get_many(list(plan.module_keys.values()))
+        grp_hits = self.cache.get_many(list(plan.group_keys.values()))
+        if enabled(self.root):
+            self._materialise(plan, mod_hits, grp_hits)
+        else:  # off means off: nothing AI-made on the map (the cache is kept)
+            self.store.replace_ai([], [])
+        todo_m = [mid for mid, k in plan.module_keys.items() if k not in mod_hits]
+        todo_g = [gid for gid, k in plan.group_keys.items() if k not in grp_hits]
+        self.pending = {"modules": len(todo_m), "groups": len(todo_g),
+                        "est_usd": self._estimate(plan, todo_m, todo_g)}
+        return plan
+
+    def _materialise(self, plan: Plan, mod_hits: dict, grp_hits: dict) -> None:
+        store = self.store
+        known = {r["id"] for r in store.query("SELECT id FROM symbols")}
+        sites = {(r["module"], r["caller"], r["line"], r["name"]): r for r in store.query(
+            "SELECT module, caller, line, name, tier, targets FROM call_sites WHERE tier IN ('ambiguous','unresolved')")}
+        static = {(r["src"], r["dst"]) for r in store.query("SELECT DISTINCT src, dst FROM edges WHERE source='static'")}
+        notes: list[dict] = []
+        edges: list[dict] = []
+        for mid, key in plan.module_keys.items():
+            res = mod_hits.get(key)
+            if not res:
+                continue
+            model = res.get("model", "")
+            if res.get("summary"):
+                notes.append({"id": mid, "kind": "module", "summary": res["summary"], "model": model})
+            for sid, text in (res.get("symbols") or {}).items():
+                if sid in known and text:
+                    notes.append({"id": sid, "kind": "symbol", "summary": text, "model": model})
+            for p in res.get("picks") or []:
+                site = sites.get((mid, p["caller"], p["line"], p["name"]))
+                if site is None or p["target"] not in known:
+                    continue  # the site is resolved now (e.g. by SCIP) or the code moved
+                if site["tier"] == "ambiguous" and p["target"] not in (site["targets"] or "").split("\n"):
+                    continue
+                edges.append({"src": p["caller"], "dst": p["target"], "line": p["line"], "note": {
+                    "type": "pick", "module": mid, "file": p.get("file"), "line": p["line"], "code": p.get("code", ""),
+                    "name": p["name"], "candidates": p.get("candidates", []), "confidence": p["confidence"],
+                    "reason": p.get("reason", ""), "model": model}})
+            for ln in res.get("links") or []:
+                if ln["src"] not in known or ln["dst"] not in known or (ln["src"], ln["dst"]) in static:
+                    continue
+                edges.append({"src": ln["src"], "dst": ln["dst"], "line": ln["line"], "note": {
+                    "type": "link", "module": mid, "kind": ln["kind"], "file": ln.get("file"), "line": ln["line"],
+                    "code": ln.get("quote", ""), "reason": ln.get("reason", ""), "model": model}})
+        for gid, key in plan.group_keys.items():
+            res = grp_hits.get(key)
+            if res and res.get("name"):
+                notes.append({"id": gid, "kind": "group", "title": res["name"], "summary": res.get("summary", ""),
+                              "model": res.get("model", "")})
+        store.replace_ai(notes, edges)
+
+    def _estimate(self, plan: Plan, todo_m: list[str], todo_g: list[str]) -> float | None:
+        p = price(ai_model())
+        if p is None:
+            return None
+        n_sym = {r["module"]: r["n"] for r in self.store.query(
+            "SELECT module, COUNT(*) n FROM symbols WHERE kind!='module' GROUP BY module")}
+        n_sites = {r["module"]: r["n"] for r in self.store.query(
+            "SELECT module, COUNT(*) n FROM call_sites WHERE tier IN ('ambiguous','unresolved') GROUP BY module")}
+        tin = tout = 0
+        for mid in todo_m:
+            chars = min(len(plan.sources.get(mid, "")), prompts.SOURCE_CHARS)
+            s = min(n_sym.get(mid, 0), prompts.MAX_SYMBOL_SUMMARIES)
+            c = min(n_sites.get(mid, 0), prompts.MAX_SITES)
+            tin += 900 + chars // 3 + 40 * n_sym.get(mid, 0) + 120 * c
+            tout += 150 + 60 * s + 45 * c
+        tin += 600 * len(todo_g)
+        tout += 60 * len(todo_g)
+        return round(tin / 1e6 * p[0] + tout / 1e6 * p[1], 2)
+
+    # -- run ---------------------------------------------------------------------
+    def start(self) -> bool:
+        """Fill in what the cache lacks, in the background. False if it can't run now."""
+        if self.state == "running" or not enabled(self.root):
+            return False
+        if not config.api_key():
+            self.state, self.detail = "no_key", "没有 Anthropic API key"
+            return False
+        self.state, self.detail = "running", "准备中"
+        self._stop.clear()
+        self._thread = threading.Thread(target=self.run, daemon=True, name="trigpoint-ai")
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def wait(self, timeout: float | None = None) -> None:
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def run(self) -> dict | None:
+        """Blocking. Returns the run's record, or None on error."""
+        with self._run_lock:
+            try:
+                self.state = "running"
+                self.errors = []
+                record = self._run()
+                return record
+            except Exception as e:  # surfaced in the UI and the CLI
+                self.state, self.detail = "error", str(e)
+                return None
+
+    def _wait_for_precise(self) -> None:
+        # SCIP settles most ambiguous call sites for free; ask the model only about what's left.
+        deadline = time.time() + 15 * 60
+        while (self.precise is not None and self.precise.state in ("installing", "running")
+               and time.time() < deadline and not self._stop.is_set()):
+            self.detail = "等精确解析完成"
+            time.sleep(1)
+
+    def _run(self) -> dict:
+        key = config.api_key()
+        if not key:
+            raise LLMError("没有 Anthropic API key")
+        self._wait_for_precise()
+        plan = self.refresh(estimate=True)
+        mod_hits = self.cache.get_many(list(plan.module_keys.values()))
+        todo_m = sorted((mid for mid, k in plan.module_keys.items() if k not in mod_hits),
+                        key=lambda mid: (-plan.degree.get(mid, 0), mid))
+        usage = Usage()
+        llm = LLM(key, usage=usage)
+        cap = budget()
+        t0 = time.time()
+        self.progress = {"done": 0, "total": len(todo_m) + (1 if plan.group_keys else 0)}
+        done_m = failed = 0
+        paused = False
+        if todo_m:
+            self.detail = f"解释模块 0/{len(todo_m)}"
+            with ThreadPoolExecutor(max_workers=max(1, CONCURRENCY)) as pool:
+                queue = list(todo_m)
+                running: dict = {}
+                while queue or running:
+                    while queue and len(running) < CONCURRENCY and not paused and not self._stop.is_set():
+                        if (usage.cost_usd or 0) >= cap:
+                            paused = True
+                            break
+                        mid = queue.pop(0)
+                        running[pool.submit(self._explain_module, llm, plan, mid)] = mid
+                    if not running:
+                        break
+                    finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                    for f in finished:
+                        mid = running.pop(f)
+                        try:
+                            self.cache.put(plan.module_keys[mid], "module", f.result(), llm.model)
+                            done_m += 1
+                        except Exception as e:
+                            failed += 1
+                            self.errors.append(f"{mid}: {e}")
+                            if isinstance(e, LLMError) and "key" in str(e):
+                                queue.clear()  # a bad key fails every request: stop now
+                        self.progress = {**self.progress, "done": done_m + failed}
+                        self.detail = f"解释模块 {done_m + failed}/{len(todo_m)}"
+                        if done_m and done_m % 20 == 0:
+                            self.refresh()  # let the map fill in while the run continues
+        done_g = 0
+        if not paused and not self._stop.is_set() and plan.group_keys:
+            self.detail = "给目录起名"
+            done_g = self._name_groups(llm, plan)
+            self.progress = {**self.progress, "done": self.progress["total"]}
+        self.refresh()
+        record = {"at": time.time(), "seconds": round(time.time() - t0, 1), "model": llm.model,
+                  "modules": done_m, "groups": done_g, "failed": failed, "calls": usage.calls,
+                  "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
+                  "cost_usd": usage.cost_usd}
+        self.last_run = record
+        if paused:
+            self.state = "paused"
+            self.detail = f"已达到本次预算 ${cap:g}，还有 {self.pending['modules']} 个模块没解释"
+        elif failed and not done_m:
+            self.state, self.detail = "error", self.errors[-1]
+        else:
+            self.state, self.detail = "done", ""
+        return record
+
+    # -- one module ----------------------------------------------------------------
+    def _undecided_sites(self, mid: str) -> list[dict]:
+        store = self.store
+        rows = store.query("SELECT caller, line, col, name, tier, targets FROM call_sites WHERE module=? AND "
+                           "tier IN ('ambiguous','unresolved') ORDER BY line, col", (mid,))
+        sites = []
+        for r in rows:
+            if r["tier"] == "ambiguous":
+                ids = [t for t in (r["targets"] or "").split("\n") if t]
+            else:
+                ids = [x["id"] for x in store.query(
+                    "SELECT id FROM symbols WHERE name=? AND kind IN ('function','method','class') LIMIT ?",
+                    (r["name"], prompts.MAX_CANDIDATES + 1))]
+                if len(ids) > prompts.MAX_CANDIDATES:
+                    continue
+            if not ids:
+                continue
+            q = ",".join("?" * len(ids))
+            cands = store.query(f"SELECT id, signature FROM symbols WHERE id IN ({q})", ids)
+            sites.append({**r, "candidates": cands})
+            if len(sites) >= prompts.MAX_SITES:
+                break
+        return sites
+
+    def _explain_module(self, llm: LLM, plan: Plan, mid: str) -> dict:
+        if self._stop.is_set():
+            raise LLMError("已停止")
+        store = self.store
+        mod = next(m for m in plan.modules if m["id"] == mid)
+        source = plan.sources.get(mid, "")
+        lines = source.splitlines()
+        symbols = store.query("SELECT id, kind, name, line, end_line, loc, signature FROM symbols "
+                              "WHERE module=? AND kind!='module' ORDER BY line", (mid,))
+        cut = _cut_line(source)
+        summarize = [s["id"] for s in sorted(
+            (s for s in symbols if s["kind"] in SUMMARIZED_KINDS and s["loc"] >= 3 and s["line"] <= cut),
+            key=lambda s: -s["loc"])[:prompts.MAX_SYMBOL_SUMMARIES]]
+        sites = self._undecided_sites(mid)
+        for n, s in enumerate(sites, 1):
+            s["n"] = n
+            s["code"] = lines[s["line"] - 1].strip()[:200] if 0 < s["line"] <= len(lines) else s["name"]
+        prompt = prompts.module_prompt(self.root.name, mod, symbols, source, sites, summarize)
+        data = llm.json(prompts.system(), prompt, prompts.MODULE_SCHEMA,
+                        max_tokens=min(16000, 4000 + 150 * (len(summarize) + len(sites))))
+        return _check_module(data, mod, symbols, summarize, sites, lines, store, llm.model)
+
+    # -- directories ---------------------------------------------------------------
+    def _name_groups(self, llm: LLM, plan: Plan) -> int:
+        grp_hits = self.cache.get_many(list(plan.group_keys.values()))
+        todo = [gid for gid, k in plan.group_keys.items() if k not in grp_hits]
+        if not todo:
+            return 0
+        mod_res = self.cache.get_many(list(plan.module_keys.values()))
+        summary_of = {mid: (mod_res.get(k) or {}).get("summary", "") for mid, k in plan.module_keys.items()}
+        names = {gid: (grp_hits.get(k) or {}).get("name", "") for gid, k in plan.group_keys.items()}
+        done = 0
+        by_depth: dict[int, list[str]] = {}
+        for gid in todo:
+            by_depth.setdefault(plan.depth(gid), []).append(gid)
+        for depth in sorted(by_depth, reverse=True):  # leaves first, so parents see their children's names
+            ids = sorted(by_depth[depth])
+            for i in range(0, len(ids), prompts.GROUP_BATCH):
+                if self._stop.is_set():
+                    return done
+                batch = []
+                for gid in ids[i:i + prompts.GROUP_BATCH]:
+                    g = plan.groups[gid]
+                    batch.append({"id": gid, "full": g["full"],
+                                  "children": [{"full": plan.groups[c]["full"], "name": names.get(c, "")}
+                                               for c in g["children"]],
+                                  "modules": [{"id": m, "summary": summary_of.get(m, "")} for m in g["modules"]][:60]})
+                try:
+                    data = llm.json(prompts.system(), prompts.group_prompt(self.root.name, batch),
+                                    prompts.GROUP_SCHEMA, max_tokens=4000)
+                except LLMError as e:
+                    self.errors.append(f"目录命名：{e}")
+                    continue
+                wanted = {b["id"] for b in batch}
+                for g in data.get("groups") or []:
+                    gid = g.get("id")
+                    if gid in wanted and prompts.clean_text(g.get("name"), 40):
+                        name = prompts.clean_text(g["name"], 40)
+                        names[gid] = name
+                        self.cache.put(plan.group_keys[gid], "group",
+                                       {"name": name, "summary": prompts.clean_text(g.get("summary"), 300),
+                                        "model": llm.model}, llm.model)
+                        done += 1
+        return done
+
+
+def _cut_line(source: str) -> int:
+    used = 0
+    for i, line in enumerate(source.splitlines(), 1):
+        used += len(line) + 1
+        if used > prompts.SOURCE_CHARS:
+            return i - 1
+    return 10 ** 9
+
+
+def _resolve_target(store: IndexStore, name: str) -> str | None:
+    """A model-written target: an exact symbol id, or a name that only one symbol carries."""
+    name = name.strip().strip("`")
+    if not name:
+        return None
+    if store.symbol(name):
+        return name
+    short = name.replace("::", ".").replace("#", ".").split(".")[-1].rstrip("()")
+    rows = store.query("SELECT id FROM symbols WHERE name=? AND kind!='module' LIMIT 50", (short,))
+    ids = [r["id"] for r in rows]
+    if len(ids) > 1:  # a qualified name narrows it: `Order.total`, `api.ts#get`
+        tail = name.rstrip("()")
+        ids = [i for i in ids if i.replace("::", ".").replace("#", ".").endswith(tail.replace("::", ".").replace("#", "."))]
+    return ids[0] if len(ids) == 1 else None
+
+
+def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[str], sites: list[dict],
+                  lines: list[str], store: IndexStore, model: str) -> dict:
+    """Keep only what the index can back up (see prompts.py)."""
+    own = {s["id"] for s in symbols} | {mod["id"]}
+    wanted = set(summarize)
+    out: dict = {"summary": prompts.clean_text(data.get("summary")), "symbols": {}, "picks": [], "rejected": 0,
+                 "links": [], "model": model}
+    for s in data.get("symbols") or []:
+        if s.get("id") in wanted and prompts.clean_text(s.get("summary")):
+            out["symbols"][s["id"]] = prompts.clean_text(s["summary"], 400)
+    by_n = {s["n"]: s for s in sites}
+    seen: set[int] = set()
+    for c in data.get("calls") or []:
+        site = by_n.get(c.get("site"))
+        if site is None or c["site"] in seen:
+            continue
+        seen.add(c["site"])
+        target = (c.get("target") or "").strip().strip("`")
+        cand_ids = [x["id"] for x in site["candidates"]]
+        if not target:
+            out["rejected"] += 1
+            continue
+        if target not in cand_ids or c.get("confidence") not in ("high", "medium"):
+            continue
+        out["picks"].append({"caller": site["caller"], "line": site["line"], "name": site["name"],
+                             "target": target, "candidates": cand_ids, "confidence": c["confidence"],
+                             "reason": prompts.clean_text(c.get("reason"), 300), "code": site["code"],
+                             "file": mod["file"]})
+    span = {s["id"]: (s["line"], s["end_line"]) for s in symbols}
+    span[mod["id"]] = (1, len(lines))
+    seen_links: set[tuple[str, str]] = set()
+    for ln in data.get("links") or []:
+        src = ln.get("from")
+        if src not in own or ln.get("kind") not in prompts.LINK_KINDS:
+            continue
+        line = prompts.quote_matches(lines, int(ln.get("line") or 0), ln.get("quote") or "")
+        if line is None or not span[src][0] <= line <= span[src][1]:
+            continue  # the cited code isn't there, or not inside `from`: drop rather than trust it
+        dst = _resolve_target(store, ln.get("to") or "")
+        if dst is None or dst == src or (src, dst) in seen_links:
+            continue
+        seen_links.add((src, dst))
+        out["links"].append({"src": src, "dst": dst, "kind": ln["kind"], "line": line,
+                             "quote": lines[line - 1].strip()[:200], "reason": prompts.clean_text(ln.get("reason"), 300),
+                             "file": mod["file"]})
+    return out
+
+
+__all__ = ["AiLayer", "WHAT_IS_SENT", "enabled", "set_enabled"]

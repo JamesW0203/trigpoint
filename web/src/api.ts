@@ -15,6 +15,52 @@ export interface Summary {
   coverage: number | null;
   parse_errors: { module: string; parse_error: string }[];
   languages: { lang: string; modules: number; coverage: number | null; call_sites: CallSites }[];
+  /** AI layer: notes shown, call sites it pinned to one candidate, hidden links, coverage counting its picks */
+  ai?: { notes: number; picked: number; links: number; coverage: number | null };
+}
+
+export interface AiRun {
+  at: number;
+  seconds: number;
+  model: string;
+  modules: number;
+  groups: number;
+  failed: number;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number | null;
+}
+
+export interface AiStatus {
+  enabled: boolean;
+  available: boolean;
+  has_key: boolean;
+  state: "idle" | "running" | "done" | "paused" | "error" | "no_key";
+  detail: string;
+  progress: { done: number; total: number };
+  pending: { modules: number; groups: number; est_usd: number | null };
+  last_run: AiRun | null;
+  errors: string[];
+  model: string;
+  priced: boolean;
+  budget_usd: number;
+  what_is_sent: string;
+}
+
+/** Why the AI layer drew an inferred edge: the call site or code line it rests on. */
+export interface AiEvidence {
+  type: "pick" | "link";
+  module: string;
+  file?: string;
+  line: number;
+  code: string;
+  reason: string;
+  model: string;
+  name?: string;
+  candidates?: string[];
+  confidence?: "high" | "medium";
+  kind?: string;
 }
 
 export interface AgentRuntime {
@@ -62,6 +108,7 @@ export interface Status {
   summary: Summary;
   agent: AgentStatus;
   precise: PreciseStatus;
+  ai?: AiStatus;
 }
 
 export interface Group {
@@ -69,6 +116,8 @@ export interface Group {
   label: string;
   full: string;
   parent: string | null;
+  ai_name?: string;
+  ai_summary?: string;
 }
 
 export interface ModuleNode {
@@ -84,6 +133,8 @@ export interface ModuleNode {
   coverage: number | null;
   parse_error: string;
   lang: string;
+  ai_summary?: string;
+  ai_picked?: number;
 }
 
 export interface OverviewEdge {
@@ -112,6 +163,7 @@ export interface SymNode {
   loc: number;
   signature: string;
   doc: string;
+  ai_summary?: string;
 }
 
 export interface ExternalNode {
@@ -143,6 +195,7 @@ export interface Neighbor {
   tier: Tier;
   kind: string;
   n: number;
+  evidence?: AiEvidence[];
 }
 
 export interface SymbolDetail {
@@ -159,6 +212,8 @@ export interface SymbolDetail {
   code: string;
   callers: Neighbor[];
   callees: Neighbor[];
+  ai_summary?: string;
+  ai_model?: string;
 }
 
 export interface SearchHit {
@@ -218,6 +273,11 @@ export const api = {
   enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
   saveKey: (key: string | null) => post<AgentStatus>("/api/agent/key", { key }),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
+  aiPlan: () => get<AiStatus>("/api/ai/plan"),
+  aiEnable: () => post<AiStatus>("/api/ai/enable"),
+  aiRun: () => post<AiStatus>("/api/ai/run"),
+  aiStop: () => post<AiStatus>("/api/ai/stop"),
+  aiDisable: () => post<AiStatus>("/api/ai/disable"),
 
   /** Stream agent events (server-sent events over a POST). */
   async ask(question: string, focus: string | null, onEvent: (e: AgentEvent) => void): Promise<void> {

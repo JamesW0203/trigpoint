@@ -230,3 +230,38 @@ aside {
   .lang-javascript { background: #3a3318; color: #e5cc6a; }
   .lang-c, .lang-cpp { background: #2b2745; color: #b7acf0; }
 }
+
+/* AI layer: always purple-tagged, never mistaken for static analysis */
+.ai-note {
+  margin: 8px 0; padding: 7px 10px; border-radius: 6px; line-height: 1.55;
+  background: color-mix(in srgb, var(--edge-inferred) 8%, transparent);
+  border-left: 2px solid var(--edge-inferred);
+}
+.ai-tag {
+  display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; font-size: 11px;
+  color: var(--edge-inferred); border: 1px dotted var(--edge-inferred);
+}
+.inferred-word { color: var(--edge-inferred); }
+.ai-cov { color: var(--edge-inferred); margin-left: 2px; }
+.grp-ai { color: var(--text); }
+.grp-path { margin-left: 6px; font-weight: 400; color: var(--muted); font-size: 11px; }
+.precise.ai.ok::before { content: "AI"; font-size: 10px; color: var(--edge-inferred); font-weight: 700; }
+.precise.ai.off { color: var(--edge-inferred); border-color: var(--edge-inferred); }
+.precise.ai.off:hover { background: color-mix(in srgb, var(--edge-inferred) 10%, transparent); }
+.ai-chip { position: relative; }
+.ai-pop {
+  position: absolute; right: 0; top: 32px; z-index: 60; width: 380px; padding: 12px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.14);
+}
+.ai-pop p { margin: 0 0 8px; }
+.ai-pop .facts { grid-template-columns: 48px 1fr; }
+.ai-actions { display: flex; gap: 12px; align-items: center; margin: 6px 0 8px; }
+.ai-actions button:not(.primary):not(.link) { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; }
+.ai-errors { margin: 0 0 8px; padding-left: 16px; max-height: 90px; overflow: auto; }
+.ai-key .key-form { margin-top: 4px; }
+.evidence { list-style: none; margin: 4px 0 2px; padding: 4px 8px; width: 100%; border-left: 2px dotted var(--edge-inferred); }
+.evidence li + li { margin-top: 6px; }
+.evidence .mono { white-space: pre-wrap; word-break: break-all; }
+.evidence .link { margin-left: 6px; }
+.nbrs li:has(.evidence) { flex-wrap: wrap; }
+.nbrs .evidence li { display: block; border: 0; padding: 0; }

@@ -1,12 +1,13 @@
 """Turn the index into view payloads for the map (overview → module → symbol)."""
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
 from trigpoint.indexer.store import IndexStore
 
-TIER_RANK = {"resolved": 0, "ambiguous": 1, "inferred": 2}
+TIER_RANK = {"resolved": 0, "inferred": 1, "ambiguous": 2}
 
 
 def _dir_of(file: str) -> str | None:
@@ -76,6 +77,16 @@ def overview(store: IndexStore) -> dict:
             "lang": m.get("lang") or "python",
         })
     _compact_groups(groups, nodes)
+    notes = store.ai_notes()
+    picks = store.ai_picks()
+    for g in groups.values():
+        n = notes.get(g["id"])
+        g["ai_name"] = n["title"] if n else ""
+        g["ai_summary"] = n["summary"] if n else ""
+    for node in nodes:
+        n = notes.get(node["id"])
+        node["ai_summary"] = n["summary"] if n else ""
+        node["ai_picked"] = picks.get(node["id"], 0)
 
     mod_of = {r["id"]: r["module"] for r in store.query("SELECT id, module FROM symbols")}
     agg: dict[tuple[str, str], dict] = {}
@@ -95,12 +106,13 @@ def overview(store: IndexStore) -> dict:
     edges = []
     for (a, b), item in agg.items():
         c = item["calls"]
+        # an AI pick among ambiguous candidates outranks the unpicked candidates; it stays dotted
         if item["imports"] or item["inherits"] or c["resolved"]:
             tier = "resolved"
-        elif c["ambiguous"]:
-            tier = "ambiguous"
-        else:
+        elif c["inferred"]:
             tier = "inferred"
+        else:
+            tier = "ambiguous"
         edges.append({"id": f"{a}->{b}", "source": a, "target": b, "tier": tier, **item})
 
     return {"groups": list(groups.values()), "nodes": nodes, "edges": edges, "summary": store.summary()}
@@ -120,10 +132,12 @@ def module_view(store: IndexStore, module: str) -> dict | None:
         return None
     syms = store.query("SELECT * FROM symbols WHERE module=? AND kind!='module' ORDER BY line", (module,))
     ids = {s["id"] for s in syms} | {module}
+    notes = store.ai_notes()
     nodes = [{
         "id": s["id"], "label": s["name"], "kind": s["kind"],
         "parent": s["parent"] if s["parent"] != module else None,
         "line": s["line"], "loc": s["loc"], "signature": s["signature"], "doc": s["doc"],
+        "ai_summary": notes[s["id"]]["summary"] if s["id"] in notes else "",
     } for s in syms]
     placeholders = ",".join("?" * len(ids))
     rows = store.query(
@@ -146,8 +160,10 @@ def module_view(store: IndexStore, module: str) -> dict | None:
                       "target": r["dst"], "kind": r["kind"], "tier": r["tier"], "count": r["n"]})
     stats = store.query("SELECT * FROM module_stats WHERE module=?", (module,))
     st = stats[0] if stats else None
+    picked = store.ai_picks().get(module, 0)
     return {
         "module": {**mod, "coverage": _coverage(st) if st else None,
+                   "ai_summary": notes[module]["summary"] if module in notes else "", "ai_picked": picked,
                    "call_sites": {k: st[k] for k in ("resolved", "ambiguous", "unresolved", "external")} if st else None},
         "nodes": nodes, "external": list(external.values()), "edges": edges,
     }
@@ -170,11 +186,21 @@ def symbol_detail(store: IndexStore, root: Path, sid: str) -> dict | None:
                           "GROUP BY src, tier, kind ORDER BY tier, src", (sid,))
     callees = store.query("SELECT dst AS id, tier, kind, SUM(count) n FROM edges WHERE src=? AND kind IN ('calls','inherits','imports') "
                           "GROUP BY dst, tier, kind ORDER BY tier, dst", (sid,))
+    for rows, end in ((callers, "src"), (callees, "dst")):
+        other = "dst" if end == "src" else "src"
+        for r in rows:
+            if r["tier"] == "inferred":
+                r["evidence"] = [json.loads(x["note"] or "{}") for x in store.query(
+                    f"SELECT note FROM edges WHERE source='ai' AND {end}=? AND {other}=? ORDER BY line",
+                    (r["id"], sid))]
     try:
         code = read_source(root, s["file"], s["line"], s["end_line"])
     except (OSError, ValueError):
         code = ""
-    return {**s, "code": code, "callers": callers, "callees": callees}
+    note = store.ai_notes().get(sid)
+    return {**s, "code": code, "callers": callers, "callees": callees,
+            "ai_summary": note["summary"] if note else "", "ai_title": note["title"] if note else "",
+            "ai_model": note["model"] if note else ""}
 
 
 def search(store: IndexStore, q: str, limit: int = 30) -> list[dict]:

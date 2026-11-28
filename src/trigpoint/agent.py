@@ -135,8 +135,12 @@ class Tools:
     def overview_text(self) -> str:
         s = self.store.summary()
         mods = self.store.query("SELECT id, doc FROM symbols WHERE kind='module' ORDER BY id LIMIT 300")
+        notes = self.store.ai_notes()
         lines = [f"counts: {s['counts']}, call-edge coverage (resolved share): {s['coverage']}"]
-        lines += [f"- {m['id']}" + (f": {m['doc']}" if m["doc"] else "") for m in mods]
+        for m in mods:
+            doc = (m["doc"] or "").strip().split("\n", 1)[0]
+            ai_sum = notes[m["id"]]["summary"] if m["id"] in notes else ""
+            lines.append(f"- {m['id']}" + (f": {doc}" if doc else "") + (f" [AI summary: {ai_sum}]" if ai_sum else ""))
         return "\n".join(lines)
 
 

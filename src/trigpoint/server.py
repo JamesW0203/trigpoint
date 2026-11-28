@@ -17,7 +17,7 @@ from fastapi.responses import (
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from trigpoint import __version__, config, graph
+from trigpoint import __version__, ai, config, graph
 from trigpoint import precise
 from trigpoint.agent import Agent, AgentUnavailable
 from trigpoint.indexer import IndexStore, file_signature, index_repository
@@ -49,6 +49,8 @@ class Project:
         self.store = IndexStore(config.project_dir(self.root) / "index.db")
         self.agent = Agent(self.store, self.root)
         self.precise = Precise(self.root, self.store, config.project_dir(self.root))
+        self.ai = ai.AiLayer(self.root, self.store, config.project_dir(self.root), precise=self.precise)
+        self.precise.on_done = self.ai.refresh  # SCIP may settle sites the AI had picked
         if config.has_consent(self.root):
             self.agent.runtime.prepare_async()  # no-op once Node + pi are installed
         self._reindex_lock = threading.Lock()
@@ -60,7 +62,13 @@ class Project:
                 return False
             self.store.replace(index_repository(self.root, progress=progress))
             self.precise.state = "idle"
+            self.ai.refresh()  # cached explanations for unchanged code come back at once
             return True
+
+    def start_ai(self) -> None:
+        """Explain what the cache doesn't cover yet, in the background, if turned on here."""
+        if self.ai.enabled():
+            self.ai.start()
 
     def start_precise(self) -> None:
         """Run the SCIP pass in the background if the user turned it on."""
@@ -85,7 +93,7 @@ def create_app(project: Project) -> FastAPI:
     def status():
         return {"version": __version__, "root": str(project.root), "name": project.root.name,
                 "summary": project.store.summary(), "agent": project.agent.status(),
-                "precise": project.precise.status()}
+                "precise": project.precise.status(), "ai": project.ai.status()}
 
     @app.get("/api/overview")
     def overview():
@@ -114,7 +122,49 @@ def create_app(project: Project) -> FastAPI:
         _require_local_header(request)
         changed = project.ensure_index()
         project.start_precise()
+        if changed:
+            project.start_ai()
         return {"reindexed": changed, "summary": project.store.summary()}
+
+    @app.get("/api/ai/plan")
+    def ai_plan():
+        """What a run would cover and cost right now (reads the files, no model calls)."""
+        if project.ai.state != "running":
+            project.ai.refresh(estimate=True)
+        return project.ai.status()
+
+    @app.post("/api/ai/enable")
+    def ai_enable(request: Request):
+        """The user read what is sent and turned AI explanations on for this repository."""
+        _require_local_header(request)
+        if ai.globally_off():
+            raise HTTPException(409, "AI 解释被环境变量 TRIGPOINT_AI=0 关闭了")
+        ai.set_enabled(project.root, True)
+        project.ai.refresh()
+        project.ai.start()
+        return project.ai.status()
+
+    @app.post("/api/ai/run")
+    def ai_run(request: Request):
+        """Continue after the budget paused a run, or retry after an error."""
+        _require_local_header(request)
+        project.ai.start()
+        return project.ai.status()
+
+    @app.post("/api/ai/stop")
+    def ai_stop(request: Request):
+        _require_local_header(request)
+        project.ai.stop()
+        return project.ai.status()
+
+    @app.post("/api/ai/disable")
+    def ai_disable(request: Request):
+        _require_local_header(request)
+        project.ai.stop()
+        ai.set_enabled(project.root, False)
+        project.ai.refresh()  # takes the AI notes and edges off the map; the cache is kept
+        project.ai.state, project.ai.detail = "idle", ""
+        return project.ai.status()
 
     @app.post("/api/precise/enable")
     def precise_enable(request: Request):
@@ -140,6 +190,7 @@ def create_app(project: Project) -> FastAPI:
                 project.agent.set_key(config.check_api_key(body.key))
             except ValueError as e:
                 raise HTTPException(422, str(e)) from e
+            project.start_ai()  # AI explanations were waiting for a key
         return project.agent.status()
 
     @app.post("/api/agent/new")

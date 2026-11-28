@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from "react";
+import { AiNote, Evidence } from "./Ai";
 import { api, type AgentEvent, type AgentStatus, type ModuleNode, type Neighbor, type SymbolDetail, type Tier } from "./api";
 
 export const TIER_LABEL: Record<Tier, string> = { resolved: "已解析", ambiguous: "多候选", inferred: "AI 推断" };
@@ -29,6 +30,7 @@ function NeighborList({ title, items, onPick }: { title: string; items: Neighbor
               {n.n > 1 && <span className="muted">×{n.n}</span>}
               <TierBadge tier={n.tier} />
             </span>
+            {n.evidence && n.evidence.length > 0 && <Evidence items={n.evidence} onPick={onPick} />}
           </li>
         ))}
       </ul>
@@ -44,6 +46,7 @@ export function ModuleSummary({ mod, onOpen }: { mod: ModuleNode; onOpen: () => 
       <h3>{mod.id}</h3>
       <div className="muted mono">{mod.file}</div>
       {mod.doc && <p>{mod.doc}</p>}
+      <AiNote text={mod.ai_summary} />
       {mod.parse_error && <p className="error">解析失败：{mod.parse_error}</p>}
       <dl className="facts">
         <dt>规模</dt>
@@ -54,6 +57,7 @@ export function ModuleSummary({ mod, onOpen }: { mod: ModuleNode; onOpen: () => 
         <dd>
           已解析 {cs.resolved} · 多候选 {cs.ambiguous} · 未解析 {cs.unresolved}
           <span className="muted"> · 外部 {cs.external}</span>
+          {(mod.ai_picked ?? 0) > 0 && <span className="inferred-word"> · AI 选定 {mod.ai_picked}</span>}
         </dd>
         <dt>解析率</dt>
         <dd>{mod.coverage === null ? "—" : `${(mod.coverage * 100).toFixed(0)}%`}</dd>
@@ -86,6 +90,7 @@ export function SymbolPanel({ id, onPick }: { id: string; onPick: (id: string) =
       </div>
       {d.signature && <pre className="sig">{d.signature}</pre>}
       {d.doc && <p>{d.doc}</p>}
+      <AiNote text={d.ai_summary} model={d.ai_model} />
       <NeighborList title="被谁调用 / 引用" items={d.callers.filter((c) => c.kind !== "contains")} onPick={onPick} />
       <NeighborList title="调用了谁" items={d.callees.filter((c) => c.kind !== "contains")} onPick={onPick} />
       {d.kind !== "module" && (
@@ -208,7 +213,7 @@ function RuntimeGate({ status, onStatus }: { status: AgentStatus; onStatus: (s: 
 }
 
 /** Paste a key once; the server saves it to ~/.trigpoint/config.json for every later run. */
-function KeyForm({
+export function KeyForm({
   status,
   onStatus,
   onDone,
