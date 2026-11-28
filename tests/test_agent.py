@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from trigpoint import config
+from trigpoint import agent_tools, config
 from trigpoint.agent import AgentUnavailable
 from trigpoint.server import Project
 
@@ -35,9 +35,9 @@ def test_streams_tools_and_text(project):
     assert text == "答案是 `shop.api.checkout`"
     assert events[-1]["type"] == "done"
     # same pi process is reused for the follow-up (conversation keeps context)
-    pid = project.agent._pi.proc.pid
+    pid = project.agent._session.proc.proc.pid
     list(project.agent.ask("再说说"))
-    assert project.agent._pi.proc.pid == pid
+    assert project.agent._session.proc.proc.pid == pid
     project.agent.new_conversation()
 
 
@@ -48,7 +48,8 @@ def test_reports_model_errors(project):
 
 
 def test_argv_locks_pi_down(project):
-    argv = project.agent._argv()
+    argv = project.agent.backend.argv(system_file=Path("s.md"), tools=agent_tools.READ_TOOL_NAMES,
+                                      thinking="medium", model=None)
     assert "--no-extensions" in argv and "--no-context-files" in argv and "--no-approve" in argv
     tools = argv[argv.index("--tools") + 1].split(",")
     assert tools and all(t.startswith("tp_") for t in tools)
@@ -57,9 +58,9 @@ def test_argv_locks_pi_down(project):
 def test_new_key_restarts_pi(project, monkeypatch):
     config.grant_consent(project.root)
     list(project.agent.ask("hi"))
-    pid = project.agent._pi.proc.pid
+    pid = project.agent._session.proc.proc.pid
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     project.agent.set_key("sk-ant-a-different-key-0000")
     list(project.agent.ask("again"))
-    assert project.agent._pi.proc.pid != pid  # restarted with the new key in its env
-    assert project.agent._pi_key == "sk-ant-a-different-key-0000"
+    assert project.agent._session.proc.proc.pid != pid  # restarted with the new key in its env
+    assert project.agent._session.key == "sk-ant-a-different-key-0000"

@@ -32,15 +32,15 @@ import time
 from concurrent.futures import FIRST_COMPLETED, Future, wait
 from pathlib import Path
 
-from trigpoint import config, graph
+from trigpoint import agent_tools, config, graph
 from trigpoint.ai import prompts
-from trigpoint.ai.llm import LLM, AuthError, ContentError, LLMError, RateLimited, Usage, price
-from trigpoint.ai.llm import model as ai_model
+from trigpoint.ai.llm import LLM, AuthError, ContentError, LLMError, RateLimited, Usage, model_override, price
+from trigpoint.backends import Backend
 from trigpoint.indexer.store import SCHEMA_VERSION, IndexStore
 
 WHAT_IS_SENT = (
     "AI 解释会把每个源文件的内容（单个文件最多约 6 万字符）、它的符号列表、静态分析没能确定的调用点及候选函数签名，"
-    "以及目录结构和模块摘要，发给 Anthropic 的模型 API（用你自己的 key）。每个文件只在内容变化后才会重新发送。"
+    "以及目录结构和模块摘要，通过 agent 后端（{backend}，模型 {model}）发给它的模型服务商。每个文件只在内容变化后才会重新发送。"
 )
 
 DEFAULT_BUDGET = 3.0
@@ -218,9 +218,10 @@ class Plan:
 class AiLayer:
     """idle → running → done | paused (budget) | error, for one project."""
 
-    def __init__(self, root: Path, store: IndexStore, state_dir: Path, precise=None):
+    def __init__(self, root: Path, store: IndexStore, state_dir: Path, precise=None, backend: Backend | None = None):
         self.root = root
         self.store = store
+        self.backend = backend  # the agent backend the Q&A uses too (pi, Claude Code…)
         self.cache = Cache(state_dir / "ai.db")
         self.precise = precise
         self.state = "idle"
@@ -239,14 +240,25 @@ class AiLayer:
         return enabled(self.root)
 
     # -- status ------------------------------------------------------------------
+    def model(self) -> str:
+        return model_override() or (self.backend.model() if self.backend else "")
+
+    def _has_credentials(self) -> bool:
+        b = self.backend
+        if b is None:
+            return False
+        # pi checks a login only once it is installed; until then a saved key is what counts
+        return b.has_credentials() if b.ready() else bool(config.api_key()) or b.name != "pi"
+
     def status(self) -> dict:
-        m = ai_model()
-        has_key = bool(config.api_key())
+        m = self.model()
+        has_key = self._has_credentials()
         if self.state == "no_key" and has_key:
             self.state, self.detail = "idle", ""
         return {
             "enabled": enabled(self.root),
-            "available": not globally_off(),
+            "available": not globally_off() and self.backend is not None,
+            "backend": self.backend.label if self.backend else "",
             "has_key": has_key,
             "state": self.state,
             "detail": self.detail,
@@ -257,8 +269,11 @@ class AiLayer:
             "model": m,
             "priced": price(m) is not None,
             "budget_usd": budget(),
-            "what_is_sent": WHAT_IS_SENT,
+            "what_is_sent": self.what_is_sent(),
         }
+
+    def what_is_sent(self) -> str:
+        return WHAT_IS_SENT.format(backend=self.backend.label if self.backend else "?", model=self.model())
 
     # -- materialise -------------------------------------------------------------
     def refresh(self, estimate: bool = False) -> Plan | None:
@@ -347,7 +362,7 @@ class AiLayer:
         store.replace_ai(notes, edges)
 
     def _estimate(self, plan: Plan, todo_m: list[str], todo_g: list[str]) -> float | None:
-        p = price(ai_model())
+        p = price(self.model())
         if p is None:
             return None
         n_sym = {r["module"]: r["n"] for r in self.store.query(
@@ -400,8 +415,8 @@ class AiLayer:
             self.state = "paused"
             self.detail = self.detail or "上次运行达到预算后暂停了，点“继续”再跑"
             return False
-        if not config.api_key():
-            self.state, self.detail = "no_key", "没有 Anthropic API key"
+        if not self._has_credentials():
+            self.state, self.detail = "no_key", "没有模型 API key 或登录"
             return False
         self.state, self.detail = "running", "准备中"
         stop = threading.Event()  # each run has its own: a stopped run that is still finishing stays stopped
@@ -446,10 +461,22 @@ class AiLayer:
             self.detail = "等精确解析完成"
             time.sleep(1)
 
+    def _wait_for_backend(self, stop: threading.Event) -> None:
+        b = self.backend
+        if b is None:
+            raise LLMError("没有可用的 agent 后端")
+        if not b.ready():
+            b.prepare_async()  # pi: fetch Node + pi the first time (~200 MB, once)
+            while not b.ready() and b.preparing() and not stop.is_set():
+                self.detail = "准备 agent 运行环境：" + (b.runtime_snapshot().get("detail") or "")
+                time.sleep(1)
+        if not b.ready() and not stop.is_set():
+            raise LLMError("agent 运行环境不可用：" + (b.runtime_snapshot().get("detail") or ""))
+        if not b.has_credentials():
+            raise AuthError("没有模型 API key 或登录")
+
     def _run(self, stop: threading.Event, auto: bool = False) -> dict:
-        key = config.api_key()
-        if not key:
-            raise LLMError("没有 Anthropic API key")
+        self._wait_for_backend(stop)
         self._wait_for_precise(stop)
         plan = self.refresh(estimate=True)
         mod_hits = self.cache.get_many(list(plan.module_keys.values()))
@@ -457,7 +484,7 @@ class AiLayer:
                          if k not in mod_hits and not (auto and self._given_up(k))),
                         key=lambda mid: (-plan.degree.get(mid, 0), mid))
         usage = Usage()
-        llm = self._llm = LLM(key, usage=usage)
+        llm = self._llm = LLM(self.backend, self.root, usage=usage, size=CONCURRENCY)
         if stop.is_set():
             llm.close()
         cap = budget()
@@ -598,8 +625,7 @@ class AiLayer:
             s["n"] = n
             s["code"] = lines[s["line"] - 1].strip()[:200] if 0 < s["line"] <= len(lines) else s["name"]
         prompt = prompts.module_prompt(self.root.name, mod, symbols, source, sites, summarize)
-        data = llm.json(prompts.system(), prompt, prompts.MODULE_SCHEMA,
-                        max_tokens=min(16000, 4000 + 150 * (len(summarize) + len(sites))))
+        data = llm.submit(prompts.system(), prompt, agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
         return _check_module(data, mod, symbols, summarize, sites, lines, store, llm.model, cut)
 
     # -- directories ---------------------------------------------------------------
@@ -644,8 +670,8 @@ class AiLayer:
                                                for c in g["children"]],
                                   "modules": [{"id": m, "summary": summary_of.get(m, "")} for m in g["modules"]][:60]})
                 try:
-                    data = llm.json(prompts.system(), prompts.group_prompt(self.root.name, batch),
-                                    prompts.GROUP_SCHEMA, max_tokens=4000)
+                    data = llm.submit(prompts.system(), prompts.group_prompt(self.root.name, batch),
+                                      agent_tools.SUBMIT_GROUPS, agent_tools.SUBMIT_TOOL_NAMES)
                 except Exception as e:
                     if stop.is_set():
                         return done, failed, False  # cut off by stop(), not a failure

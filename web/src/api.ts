@@ -42,6 +42,8 @@ export interface AiStatus {
   pending: { modules: number; groups: number; est_usd: number | null };
   last_run: AiRun | null;
   errors: string[];
+  /** the agent backend's display name, e.g. "pi" or "Claude Code" */
+  backend: string;
   model: string;
   priced: boolean;
   budget_usd: number;
@@ -67,11 +69,17 @@ export interface AgentRuntime {
   state: "idle" | "preparing" | "ready" | "error";
   detail: string;
   node: string | null;
-  pi_version: string;
+  /** pi backend only */
+  pi_version?: string;
+  /** claude-code backend only: the claude binary */
+  claude?: string | null;
 }
 
 export interface AgentStatus {
+  /** which agent backend drives Q&A and the AI layer: "pi" | "claude-code" */
   backend: string;
+  backend_label: string;
+  backends: string[];
   has_key: boolean;
   key_source: "env" | "saved" | null;
   key_hint: string | null;

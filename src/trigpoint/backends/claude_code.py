@@ -1,0 +1,241 @@
+"""The Claude Code backend, driven headless: ``claude -p`` with stream-json in and out.
+
+Trigpoint's tools reach Claude Code as an MCP server (``python -m
+trigpoint.mcp_server``), and only those: built-in tools are switched off
+(``--tools ""``), other MCP servers are ignored (``--strict-mcp-config``), and
+the process runs in an empty directory so no CLAUDE.md, settings or hooks from
+the analysed repo load. Credentials are Claude Code's own (its login, or
+``ANTHROPIC_API_KEY`` / the key saved in Trigpoint).
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+from trigpoint import agent_tools, config
+from trigpoint.backends import Backend, BackendUnavailable, Session, session_dir
+
+DEFAULT_MODEL = "claude-opus-5-5"
+MCP_NAME = "trigpoint"
+PREFIX = f"mcp__{MCP_NAME}__"
+EFFORT = {"off": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"}
+
+
+def claude_path() -> str | None:
+    return os.environ.get("TRIGPOINT_CLAUDE") or shutil.which("claude")
+
+
+class ClaudeSession(Session):
+    """One long-lived ``claude -p --input-format stream-json`` process per conversation.
+
+    Claude Code has no "new conversation" command on this channel, so reset() ends
+    the process and starts the next one straight away, so it is up by the next prompt."""
+
+    def __init__(self, backend: ClaudeCodeBackend, argv: list[str], env: dict, cwd: Path):
+        self.backend, self.argv, self.env, self.cwd = backend, argv, env, cwd
+        self.proc: subprocess.Popen | None = None
+        self.events: queue.Queue = queue.Queue()
+        self.stderr_tail: list[str] = []
+        self.key: str | None = None
+        self._aborted = False
+        self._dirty = False
+
+    # -- process -----------------------------------------------------------------
+    @property
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def _ensure(self) -> subprocess.Popen:
+        key = config.api_key()
+        if self.alive and key != self.key:
+            self.close()
+        if not self.alive:
+            env = dict(self.env)
+            if key:
+                env["ANTHROPIC_API_KEY"] = key
+            self.key = key
+            self.events = queue.Queue()
+            self.stderr_tail = []
+            self.proc = subprocess.Popen(self.argv, cwd=self.cwd, env=env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            threading.Thread(target=self._read_stdout, args=(self.proc, self.events), daemon=True).start()
+            threading.Thread(target=self._read_stderr, args=(self.proc,), daemon=True).start()
+            self._dirty = False
+        return self.proc
+
+    @staticmethod
+    def _read_stdout(proc: subprocess.Popen, events: queue.Queue):
+        assert proc.stdout
+        for raw in iter(proc.stdout.readline, b""):
+            try:
+                events.put(json.loads(raw))
+            except ValueError:
+                continue
+        events.put({"type": "_exit"})
+
+    def _read_stderr(self, proc: subprocess.Popen):
+        assert proc.stderr
+        for raw in iter(proc.stderr.readline, b""):
+            self.stderr_tail = (self.stderr_tail + [raw.decode("utf-8", "replace").rstrip()])[-20:]
+
+    # -- session -----------------------------------------------------------------
+    def prompt(self, message: str, timeout: float) -> Iterator[dict]:
+        self._aborted = False
+        try:
+            proc = self._ensure()
+            assert proc.stdin
+            line = {"type": "user", "message": {"role": "user", "content": message}}
+            proc.stdin.write(json.dumps(line, ensure_ascii=False).encode() + b"\n")
+            proc.stdin.flush()
+        except (OSError, BackendUnavailable) as e:
+            yield {"type": "error", "message": f"Claude Code 启动失败：{e}"}
+            yield {"type": "done", "aborted": False}
+            return
+        self._dirty = True
+        events = self.events
+        deadline = time.time() + timeout
+        usage: dict[str, dict] = {}  # per assistant message id: the latest usage seen
+        model = self.backend.model()
+        while True:
+            try:
+                ev = events.get(timeout=1)
+            except queue.Empty:
+                if time.time() > deadline:
+                    self.abort()
+                    yield {"type": "error", "message": "回答超时，已中止"}
+                    yield {"type": "done", "aborted": True}
+                    return
+                continue
+            t = ev.get("type")
+            if t == "_exit":
+                if usage:
+                    yield self._usage_event(model, usage)
+                if not self._aborted:
+                    tail = " / ".join(self.stderr_tail[-3:])
+                    yield {"type": "error", "message": "Claude Code 意外退出" + (f"：{tail}" if tail else "")}
+                yield {"type": "done", "aborted": self._aborted}
+                return
+            if t == "stream_event":
+                e = ev.get("event") or {}
+                d = e.get("delta") or {}
+                if e.get("type") == "content_block_delta" and d.get("type") == "text_delta":
+                    yield {"type": "text_delta", "delta": d.get("text", "")}
+            elif t == "assistant":
+                m = ev.get("message") or {}
+                model = m.get("model") or model
+                if m.get("id") and m.get("usage"):
+                    usage[m["id"]] = m["usage"]
+                for block in m.get("content") or []:
+                    if block.get("type") == "tool_use":
+                        name = block.get("name") or ""
+                        yield {"type": "tool", "name": name.removeprefix(PREFIX), "input": block.get("input") or {}}
+            elif t == "system" and ev.get("subtype") == "api_retry":
+                yield {"type": "status", "text": f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）"}
+            elif t == "result":
+                u = ev.get("usage") or {}
+                cost = ev.get("total_cost_usd")
+                yield {"type": "usage", "model": model,
+                       "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
+                       + int(u.get("cache_creation_input_tokens") or 0),
+                       "output_tokens": int(u.get("output_tokens") or 0),
+                       "cost_usd": float(cost) if cost is not None else None}
+                if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
+                    errs = ev.get("errors") or []
+                    yield {"type": "error", "message": str(ev.get("result") or "; ".join(map(str, errs))
+                                                            or ev.get("subtype") or "模型调用出错")}
+                yield {"type": "done", "aborted": False}
+                return
+
+    @staticmethod
+    def _usage_event(model: str, usage: dict[str, dict]) -> dict:
+        inp = sum(int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
+                  + int(u.get("cache_creation_input_tokens") or 0) for u in usage.values())
+        out = sum(int(u.get("output_tokens") or 0) for u in usage.values())
+        return {"type": "usage", "model": model, "input_tokens": inp, "output_tokens": out, "cost_usd": None}
+
+    def reset(self) -> None:
+        if self._dirty:
+            self.close()
+            try:
+                self._ensure()  # warm: the next prompt doesn't wait for Claude Code to boot
+            except OSError:
+                pass  # reported by the next prompt
+
+    def abort(self) -> None:
+        self._aborted = True
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()  # the turn is over for us; a reset starts a fresh process anyway
+
+    def close(self) -> None:
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                try:
+                    self.proc.stdin.close()
+                    self.proc.wait(3)
+                except Exception:
+                    self.proc.kill()
+                    self.proc.wait(3)
+            self.proc = None
+
+
+class ClaudeCodeBackend(Backend):
+    name = "claude-code"
+    label = "Claude Code"
+
+    def ready(self) -> bool:
+        return claude_path() is not None
+
+    def runtime_snapshot(self) -> dict:
+        path = claude_path()
+        return {"state": "ready" if path else "error", "node": None, "pi": None, "claude": path,
+                "detail": "" if path else "没找到 claude 命令：先安装 Claude Code（npm i -g @anthropic-ai/claude-code），"
+                                           "或用 TRIGPOINT_CLAUDE 指定路径"}
+
+    def has_credentials(self) -> bool:
+        # Claude Code signs in by itself (its login or a key); a missing login shows up as an error on use.
+        return self.ready()
+
+    def model(self) -> str:
+        return os.environ.get("TRIGPOINT_CLAUDE_MODEL") or config.load_config().get("claude_model") or DEFAULT_MODEL
+
+    def argv(self, *, system_file: Path, mcp_config: dict, thinking: str, model: str | None) -> list[str]:
+        return [
+            claude_path() or "claude", "-p",
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--include-partial-messages", "--no-session-persistence",
+            "--model", model or self.model(), "--effort", EFFORT.get(thinking, "medium"),
+            "--system-prompt-file", str(system_file),
+            "--tools", "",  # no built-in tools: no shell, no file edits
+            "--strict-mcp-config", "--mcp-config", json.dumps(mcp_config),
+            "--allowedTools", f"mcp__{MCP_NAME}",
+            "--permission-mode", "dontAsk",
+            "--setting-sources", "user",
+            "--disable-slash-commands",
+        ]
+
+    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str = "medium",
+                     model: str | None = None, callback: tuple[str, str] | None = None) -> ClaudeSession:
+        if not self.ready():
+            raise BackendUnavailable(self.runtime_snapshot()["detail"])
+        d = session_dir()
+        system_file = d / "system.md"
+        system_file.write_text(system, encoding="utf-8")
+        (d / "cwd").mkdir()  # an empty working dir: nothing of the analysed repo's auto-loads
+        server_env = {"TRIGPOINT_TOOL_SPECS": str(agent_tools.write_specs(tools, d)),
+                      "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)}
+        if callback:
+            server_env["TRIGPOINT_URL"], server_env["TRIGPOINT_TOKEN"] = callback
+        mcp = {"mcpServers": {MCP_NAME: {"type": "stdio", "command": sys.executable,
+                                         "args": ["-m", "trigpoint.mcp_server"], "env": server_env}}}
+        env = {**os.environ}
+        return ClaudeSession(self, self.argv(system_file=system_file, mcp_config=mcp, thinking=thinking, model=model),
+                             env, d / "cwd")

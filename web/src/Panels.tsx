@@ -192,11 +192,16 @@ function RuntimeGate({ status, onStatus }: { status: AgentStatus; onStatus: (s: 
   }, [preparing, onStatus]);
 
   if (status.runtime.state === "error") {
+    const pi = status.backend === "pi";
     return (
       <div className="detail">
-        <h3>agent 运行环境准备失败</h3>
+        <h3>{pi ? "agent 运行环境准备失败" : `${status.backend_label} 还不能用`}</h3>
         <p className="error">{status.runtime.detail}</p>
-        <p className="muted">可以点重试，或在终端运行 trigpoint setup-agent 查看详细输出。已经装了 Node ≥ 22.19 的话，也可以用环境变量 TRIGPOINT_NODE 指定它。</p>
+        <p className="muted">
+          {pi
+            ? "可以点重试，或在终端运行 trigpoint setup-agent 查看详细输出。已经装了 Node ≥ 22.19 的话，也可以用环境变量 TRIGPOINT_NODE 指定它。"
+            : "装好之后点重试。也可以用环境变量 TRIGPOINT_AGENT=pi 换回默认的 pi。"}
+        </p>
         <button className="primary" onClick={() => api.consent().then(onStatus)}>
           重试
         </button>
@@ -307,7 +312,8 @@ export function AskPanel({
         <p>{status.what_is_sent}</p>
         <p className="muted">{status.runtime_note}</p>
         <p className="muted">
-          agent：pi {status.runtime.pi_version} · 模型 {status.model}。这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。
+          agent：{status.backend_label}
+          {status.runtime.pi_version ? ` ${status.runtime.pi_version}` : ""} · 模型 {status.model}。这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。
         </p>
         <button className="primary" onClick={() => api.consent().then(onStatus)}>
           我知道了，开启问答
@@ -380,12 +386,14 @@ export function AskPanel({
                 <div key={j} className="error">
                   {AUTH_ERROR.test(s.text) ? (
                     <>
-                      模型服务拒绝了这个 API key（可能填错了或已失效）。
+                      {status.backend === "claude-code" && !status.key_source
+                        ? "Claude Code 没有登录或登录已失效：在终端运行 claude 登录后再问，或者填一个 API key。"
+                        : "模型服务拒绝了这个 API key（可能填错了或已失效）。"}
                       {status.key_source === "env" ? (
                         "它来自环境变量 ANTHROPIC_API_KEY，请在终端里改掉后重启 trigpoint。"
                       ) : (
                         <button className="link small" onClick={() => setKeyOpen(true)}>
-                          更换 key
+                          {status.key_source ? "更换 key" : "填 API key"}
                         </button>
                       )}
                       <div className="muted small" title={s.text}>
@@ -416,9 +424,9 @@ export function AskPanel({
           </div>
         )}
         <div className="composer-bar">
-          <span className="muted small">{focus ? `将带上当前选中：${focus}` : `pi · ${status.model}`}</span>
+          <span className="muted small">{focus ? `将带上当前选中：${focus}` : `${status.backend_label} · ${status.model}`}</span>
           <span className="bar-actions">
-            {status.key_source !== "env" && !keyOpen && (
+            {status.key_source === "saved" && !keyOpen && (
               <button className="link small" title="更换或删除已保存的 key" onClick={() => setKeyOpen(true)}>
                 key {status.key_hint}
               </button>

@@ -2,11 +2,17 @@
 
 Turn 1 (no tool_result yet): call tp_search_symbols, then tp_get_symbol.
 Turn 2: answer with text that mentions a qualified name.
+
+When a submit tool is declared (the AI layer), the only turn calls it with
+``SUBMIT[<bare tool name>]``. Tool names are matched by suffix, since Claude Code
+prefixes MCP tools (``mcp__trigpoint__tp_grep``). Requests without Trigpoint's
+tools (an agent's own side requests) get a short text answer.
 """
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG: list[dict] = []
+SUBMIT: dict[str, dict] = {}
 
 def sse(event, data):
     return f"event: {event}\ndata: {json.dumps(data)}\n\n".encode()
@@ -15,7 +21,18 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        LOG.append(body)
+        if not self.path.split("?")[0].endswith("/v1/messages"):
+            self.send_response(404)
+            self.end_headers()
+            return
+        declared = [t.get("name", "") for t in body.get("tools") or []]
+
+        def named(bare):
+            return next((d for d in declared if d == bare or d.endswith("__" + bare)), None)
+
+        ours = [d for d in declared if "tp_" in d]
+        if ours:
+            LOG.append(body)
         n_results = sum(1 for m in body["messages"] if m["role"] == "user" and isinstance(m["content"], list)
                         and any(c.get("type") == "tool_result" for c in m["content"]))
         self.send_response(200)
@@ -25,8 +42,17 @@ class H(BaseHTTPRequestHandler):
         msg = {"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"], "content": [],
                "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 1}}
         w(sse("message_start", {"type": "message_start", "message": msg}))
-        if n_results == 0:
-            calls = [("tp_search_symbols", {"query": "charge"}), ("tp_get_symbol", {"qualname": "shop.payments.gateway.charge"})]
+        submit = next((b for b in SUBMIT if named(b)), None)
+        if not ours:
+            calls = None
+        elif submit:
+            calls = [(named(submit), SUBMIT[submit])]
+        elif n_results == 0:
+            calls = [(named("tp_search_symbols"), {"query": "charge"}),
+                     (named("tp_get_symbol"), {"qualname": "shop.payments.gateway.charge"})]
+        else:
+            calls = None
+        if calls:
             for i, (name, args) in enumerate(calls):
                 w(sse("content_block_start", {"type": "content_block_start", "index": i,
                       "content_block": {"type": "tool_use", "id": f"toolu_{i}", "name": name, "input": {}}}))
@@ -35,8 +61,10 @@ class H(BaseHTTPRequestHandler):
                 w(sse("content_block_stop", {"type": "content_block_stop", "index": i}))
             stop = "tool_use"
         else:
+            chunks = ["`shop.payments.gateway.charge` 先算总价，", "再调用 `shop.payments.fees.compute`（已解析）。"] \
+                if ours else ["ok"]
             w(sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}))
-            for chunk in ["`shop.payments.gateway.charge` 先算总价，", "再调用 `shop.payments.fees.compute`（已解析）。"]:
+            for chunk in chunks:
                 w(sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": chunk}}))
             w(sse("content_block_stop", {"type": "content_block_stop", "index": 0}))
             stop = "end_turn"

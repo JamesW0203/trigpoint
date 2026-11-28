@@ -178,17 +178,21 @@ def cmd_serve(args) -> int:
                                            log_level="warning", access_log=False))
     agent = project.agent.status()
     rt = agent["runtime"]["state"]
+    name = agent["backend_label"]
     if not agent["consented"]:
-        agent_txt = f"pi · {agent['model']}（在页面“问答”里开启，首次会说明发送什么）"
+        agent_txt = f"{name} · {agent['model']}（在页面“问答”里开启，首次会说明发送什么）"
     elif rt == "preparing":
-        agent_txt = f"pi · {agent['model']}（正在后台准备 Node.js 和 pi）"
+        agent_txt = f"{name} · {agent['model']}（正在后台准备 Node.js 和 pi）"
     elif rt == "error":
-        agent_txt = _c("33", f"pi 运行环境准备失败：{agent['runtime']['detail']}（trigpoint setup-agent 重试）")
+        fix = "（trigpoint setup-agent 重试）" if agent["backend"] == "pi" else ""
+        agent_txt = _c("33", f"{name} 不可用：{agent['runtime']['detail']}{fix}")
     elif not agent["has_key"]:
-        agent_txt = _c("33", "pi 已就绪，还没有模型 API key：在页面“问答”里填一次即可，之后自动保存")
-    else:
+        agent_txt = _c("33", f"{name} 已就绪，还没有模型 API key：在页面“问答”里填一次即可，之后自动保存")
+    elif agent["key_source"]:
         src = "环境变量" if agent["key_source"] == "env" else "已保存的 key"
-        agent_txt = f"pi · {agent['model']} 已就绪（{src} {agent['key_hint']}）"
+        agent_txt = f"{name} · {agent['model']} 已就绪（{src} {agent['key_hint']}）"
+    else:
+        agent_txt = f"{name} · {agent['model']} 已就绪（用 {name} 自己的登录）"
     print(f"  地图   {_c('36', url)}")
     print(f"  Agent  {agent_txt}")
     print(_c("2", "  按 Ctrl+C 停止"))
@@ -306,8 +310,8 @@ def _confirm_send(ai_mod, root: Path, st: dict, yes: bool) -> bool:
     print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录{est}"
           f"（模型 {st['model']}，本次预算 ${ai_mod.budget():g}）")
     if not st.get("priced", True):
-        print("  不知道这个模型的价格：预算按已知最贵的模型折算，花费显示为未知。")
-    print(ai_mod.WHAT_IS_SENT)
+        print("  不知道这个模型的价格，估不了费用；运行时按 agent 报告的花费计预算，报告不了的按已知最贵的模型折算。")
+    print(st.get("what_is_sent") or ai_mod.WHAT_IS_SENT)
     if p["modules"] == 0 and p["groups"] == 0 or yes or not sys.stdin.isatty():
         return True
     try:
@@ -340,9 +344,6 @@ def cmd_explain(args) -> int:
     if ai.globally_off():
         print("trigpoint: 环境变量 TRIGPOINT_AI=0 关闭了 AI 解释。")
         return 1
-    if not config.api_key():
-        print("trigpoint: 没有 Anthropic API key：先运行 trigpoint set-key。")
-        return 1
     url = _running_instance(root)
     if url:
         # one process per repo: let the open map do the run, so the two don't race on the cache
@@ -357,6 +358,21 @@ def cmd_explain(args) -> int:
               f"当前状态：{st.get('detail') or st.get('state')}")
         return 0
     project = Project(root)
+    backend = project.agent.backend
+    if not backend.ready():
+        rt = getattr(backend, "runtime", None)
+        if rt is None:
+            print(f"trigpoint: {backend.runtime_snapshot().get('detail')}")
+            return 1
+        print("准备 agent 运行环境（Node.js + pi，只需一次）…")
+        rt.prepare()
+        if not backend.ready():
+            print(f"trigpoint: agent 运行环境不可用：{rt.detail}")
+            return 1
+    if not backend.has_credentials():
+        print(f"trigpoint: {backend.label} 没有模型 API key 或登录：运行 trigpoint set-key"
+              + ("，或用 pi 登录（TRIGPOINT_PI_AGENT_DIR）" if backend.name == "pi" else "，或先登录 Claude Code"))
+        return 1
     project.ensure_index(progress=_progress)
     if precise.enabled() and not project.store.precise_info():
         # SCIP settles most ambiguous call sites for free; only ask the model about what is left
@@ -419,7 +435,15 @@ def cmd_doctor(args) -> int:
     src = {"env": "来自环境变量 ANTHROPIC_API_KEY", "saved": f"已保存在 {config.home() / 'config.json'}"}
     ks = config.key_source()
     print(f"  {ok if ks else bad} API key {f'{config.key_hint()}，{src[ks]}' if ks else '未配置（在页面里填写，或 trigpoint set-key）'}")
-    print(f"    模型 {config.model()}")
+    from trigpoint import backends
+    try:
+        b = backends.make()
+        b_ok = b.ready()
+        detail = b.runtime_snapshot().get("detail") or ""
+        print(f"  {ok if b_ok or b.name == 'pi' else bad} agent 后端 {b.label}（TRIGPOINT_AGENT 可改：{'、'.join(backends.NAMES)}）"
+              f"，模型 {b.model()}{'' if b_ok or b.name == 'pi' else '：' + detail}")
+    except backends.BackendUnavailable as e:
+        print(f"  {bad} agent 后端：{e}")
     from trigpoint import runtime
     node = runtime.find_node()
     nv = ".".join(map(str, runtime.node_version(node) or ())) if node else ""
@@ -498,11 +522,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--yes", "-y", action="store_true", help="不确认，直接开始")
     args = parser.parse_args(argv)
 
+    from trigpoint.backends import BackendUnavailable
     try:
         return {"serve": cmd_serve, "index": cmd_index, "set-key": cmd_set_key, "doctor": cmd_doctor,
                 "setup-agent": cmd_setup_agent, "precise": cmd_precise, "explain": cmd_explain}[cmd](args)
     except KeyboardInterrupt:
         return 130
+    except BackendUnavailable as e:  # e.g. TRIGPOINT_AGENT names a backend we don't have
+        print(f"trigpoint: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -13,13 +13,12 @@ H = {"X-Trigpoint": "1"}
 
 @pytest.fixture
 def claude(monkeypatch):
-    srv = mock_claude.serve()
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{srv.server_port}")
+    from trigpoint import backends
+    monkeypatch.setattr(backends, "make", lambda name=None: mock_claude.FakeBackend())
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0000000000000000")
     mock_claude.LOG.clear()
     mock_claude.RESPOND = mock_claude.default_respond
     yield mock_claude
-    srv.shutdown()
 
 
 def project_for(root):
@@ -51,8 +50,9 @@ def test_run_names_summarises_and_infers(sample_root, claude):
     rec = explain(p)
     assert rec["modules"] == 7 and rec["groups"] >= 2 and rec["cost_usd"] > 0
     req = claude.LOG[0]
-    assert req["model"] == "claude-opus-5-5" and req["output_config"]["format"]["type"] == "json_schema"
-    assert req["fallbacks"] == "default"
+    assert req["model"] == "claude-opus-5-5"
+    assert req["tools"] == ["tp_submit_module", "tp_submit_groups"]  # no read tools, no shell: just the answer
+    assert "tp_submit_module" in req["messages"][0]["content"]
 
     c = TestClient(create_app(p), base_url="http://127.0.0.1")
     ov = c.get("/api/overview").json()
@@ -332,14 +332,6 @@ def test_a_directory_waits_until_its_modules_are_explained(sample_root, claude, 
     assert p.ai.pending["groups"] == 0
 
 
-def test_effort_off_sends_a_plain_request(sample_root, claude, monkeypatch):
-    monkeypatch.setenv("TRIGPOINT_AI_EFFORT", "off")
-    explain(project_for(sample_root))
-    req = claude.LOG[0]
-    assert "effort" not in req["output_config"] and "fallbacks" not in req
-    assert req["output_config"]["format"]["type"] == "json_schema"
-
-
 def test_explain_cli_hands_off_to_an_open_map(sample_root, claude, monkeypatch, capsys):
     from trigpoint import cli
     posted = []
@@ -369,7 +361,7 @@ def test_rate_limits_are_retried_not_failed(sample_root, claude, monkeypatch):
     from trigpoint.ai.llm import LLM, RateLimited
     monkeypatch.setattr(ai, "RATE_LIMIT_WAIT", 0)
     monkeypatch.setattr(ai, "CONCURRENCY", 1)
-    real = LLM.json
+    real = LLM.submit
     hits = {"n": 0}
 
     def flaky(self, *a, **k):
@@ -378,7 +370,7 @@ def test_rate_limits_are_retried_not_failed(sample_root, claude, monkeypatch):
             raise RateLimited("模型服务限流，稍后重试")
         return real(self, *a, **k)
 
-    monkeypatch.setattr(LLM, "json", flaky)
+    monkeypatch.setattr(LLM, "submit", flaky)
     p = project_for(sample_root)
     rec = explain(p)
     assert p.ai.state == "done" and rec["failed"] == 0 and rec["modules"] == 7

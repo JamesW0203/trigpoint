@@ -127,7 +127,10 @@ export function AiChip({
           <p className="muted small">{ai.what_is_sent}</p>
           <dl className="facts">
             <dt>模型</dt>
-            <dd>{ai.model}</dd>
+            <dd>
+              {ai.model}
+              {ai.backend && <span className="muted">（经 {ai.backend}）</span>}
+            </dd>
             <dt>待解释</dt>
             <dd>
               {plan ? `${p.pending.modules} 个模块、${p.pending.groups} 个目录` : "计算中…"}
@@ -164,7 +167,7 @@ export function AiChip({
           <div className="ai-actions">
             {!ai.has_key ? (
               <div className="ai-key">
-                <p className="small">需要你自己的 Anthropic API key（和问答共用，只填一次）：</p>
+                <p className="small">需要你自己的模型 API key（和问答共用，只填一次）：</p>
                 {keyForm(() => api.aiPlan().then(onStatus, () => undefined))}
               </div>
             ) : !ai.enabled ? (

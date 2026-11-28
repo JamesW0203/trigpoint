@@ -1,0 +1,86 @@
+"""End-to-end through the real Claude Code CLI, against a scripted Anthropic API.
+
+Runs when TRIGPOINT_E2E_CLAUDE is the path of a `claude` binary. The API is
+the local mock (ANTHROPIC_BASE_URL), so no real requests or costs.
+"""
+import os
+import socket
+import threading
+import time
+
+import pytest
+
+CLAUDE = os.environ.get("TRIGPOINT_E2E_CLAUDE")
+pytestmark = pytest.mark.skipif(not CLAUDE, reason="set TRIGPOINT_E2E_CLAUDE to a claude binary")
+
+
+@pytest.fixture
+def mock_api(monkeypatch):
+    from tests import mock_anthropic
+
+    mock = mock_anthropic.serve()
+    monkeypatch.setenv("TRIGPOINT_CLAUDE", CLAUDE)
+    monkeypatch.setenv("TRIGPOINT_AGENT", "claude-code")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{mock.server_port}")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+    mock_anthropic.LOG.clear()
+    mock_anthropic.SUBMIT.clear()
+    yield mock_anthropic
+    mock.shutdown()
+    mock_anthropic.SUBMIT.clear()
+
+
+def test_claude_code_answers_with_trigpoint_tools(sample_root, mock_api):
+    import uvicorn
+
+    from trigpoint import config
+    from trigpoint.server import Project, create_app
+
+    project = Project(sample_root)
+    project.ensure_index()
+    assert project.agent.backend.name == "claude-code"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    project.agent.base_url = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(create_app(project), host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    while not server.started:
+        time.sleep(0.05)
+    try:
+        config.grant_consent(project.root)
+        events = list(project.agent.ask("charge 做了什么？"))
+    finally:
+        project.agent.shutdown()
+        server.should_exit = True
+
+    assert [e["name"] for e in events if e["type"] == "tool"] == ["tp_search_symbols", "tp_get_symbol"], events
+    assert "shop.payments.gateway.charge" in "".join(e.get("delta", "") for e in events)
+    assert events[-1]["type"] == "done"
+    declared = {t["name"] for t in mock_api.LOG[0]["tools"]} - {"DeferredToolPlaceholder"}  # Claude Code's own
+    assert declared == {f"mcp__trigpoint__{n}" for n in
+                        ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies"]}
+    results = [c for m in mock_api.LOG[-1]["messages"] if isinstance(m["content"], list)
+               for c in m["content"] if c.get("type") == "tool_result"]
+    assert any("def charge" in str(r) for r in results)  # the MCP server reached Trigpoint's real tools
+
+
+def test_claude_code_explains_through_the_submit_tool(tmp_path, mock_api):
+    from trigpoint import agent_tools
+    from trigpoint.ai.llm import LLM
+    from trigpoint.backends.claude_code import ClaudeCodeBackend
+
+    answer = {"summary": "Charges cards.", "symbols": [], "links": []}
+    mock_api.SUBMIT[agent_tools.SUBMIT_MODULE] = answer
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        got = [llm.submit("Explain code.", f"module {i}", agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
+               for i in range(2)]
+    finally:
+        llm.close()
+    assert got == [answer, answer]
+    declared = {t["name"] for t in mock_api.LOG[0]["tools"]} - {"DeferredToolPlaceholder"}  # Claude Code's own
+    assert declared == {f"mcp__trigpoint__{n}" for n in agent_tools.SUBMIT_TOOL_NAMES}
+    assert [sum(m["role"] == "user" for m in b["messages"]) for b in mock_api.LOG] == [1, 1]  # a fresh conversation per question
+    assert llm.usage.calls == 2
