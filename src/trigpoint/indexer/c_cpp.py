@@ -27,6 +27,7 @@ first so the declarations behind them still parse (see ``c_macros``).
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from collections import defaultdict
@@ -129,11 +130,30 @@ def _signature(node) -> str:
 # include roots from compile_commands.json
 # --------------------------------------------------------------------------- #
 
+def find_compdb(root: Path) -> Path | None:
+    """The user's compilation database: $TRIGPOINT_COMPDB, the repo root, or a
+    build directory up to two levels down (build/, out/Debug/, cmake-build-*/…).
+    Shared by the include rules here and by scip-clang."""
+    env = os.environ.get("TRIGPOINT_COMPDB")
+    if env:
+        p = Path(env).expanduser()
+        p = p / "compile_commands.json" if p.is_dir() else p
+        return p if p.is_file() else None
+    if (root / "compile_commands.json").is_file():
+        return root / "compile_commands.json"
+    found: list[Path] = []
+    for pattern in ("*/compile_commands.json", "*/*/compile_commands.json"):
+        for p in root.glob(pattern):
+            if not ({".git", "node_modules"} & set(p.relative_to(root).parts)):
+                found.append(p)
+    return max(found, key=lambda p: p.stat().st_mtime) if found else None
+
+
 def _compile_db_includes(root: Path) -> list[str]:
-    """``-I`` directories (repo-relative) from any compile_commands.json in the repo or build/."""
-    out: list[str] = []
-    candidates = [root / "compile_commands.json", root / "build" / "compile_commands.json"]
-    for db in candidates:
+    found = find_compdb(root)
+    for db in [found] if found else []:
+    db = find_compdb(root)
+    for db in [db] if db else []:
         try:
             entries = json.loads(db.read_text())
         except (OSError, ValueError):

@@ -50,6 +50,27 @@ def test_closer_needs_a_rewritten_opener():
     assert b.rewrite == {}  # the opener does not fit in its name, so the closer is left alone too
 
 
+def test_opener_needs_a_rewritten_closer():
+    m = Macros()
+    # the closer also restores warnings, so it is not a bare "}": leave both alone
+    m.scan("#define LIB_NAMESPACE_BEGIN namespace lib {\n#define LIB_NAMESPACE_END } RESTORE_WARNINGS\n")
+    assert m.compile().rewrite == {}
+
+
+def test_falls_back_to_the_raw_parse_when_blanking_hurts(tmp_path, monkeypatch):
+    import trigpoint.indexer.c_cpp as cc
+
+    (tmp_path / "a.cpp").write_text("int f() { return 1; }\nint g() { return f(); }\n")
+
+    class Breaker:
+        def apply(self, src):
+            return src.replace(b"int g()", b"} } }  ")  # a "rewrite" that wrecks the parse
+
+    monkeypatch.setattr(cc.Macros, "compile", lambda self: Breaker())
+    r = index_repository(tmp_path)
+    assert "a.cpp#g" in r.symbols
+
+
 def test_conflicting_definitions_are_left_alone():
     m = Macros()
     m.scan("#ifdef A\n#define MAYBE inline\n#else\n#define MAYBE int\n#endif\nMAYBE f();\n")

@@ -412,12 +412,14 @@ def run_precise(root: Path, store, state_dir: Path, progress=None) -> dict:
             except PreciseError as e:
                 errors["scip-python"] = str(e)
         if langs & C_LANGS:
+            files = {r["file"] for r in store.query(
+                "SELECT file FROM symbols WHERE kind = 'module' AND lang IN ('c', 'cpp')")}
             try:
-                out, info = clang.run(root, work, state_dir, progress)
+                out, info = clang.run(root.resolve(), work, state_dir, progress, files)
                 outputs += out
                 ran.append("scip-clang")
                 extra["clang"] = info
-            except PreciseError as e:
+            except Exception as e:  # incl. OSError (noexec home, missing libraries): keep the others
                 errors["scip-clang"] = str(e)
         if errors and not ran:  # nothing worked: report it, store nothing, retry next time
             raise PreciseError("；".join(f"{k}：{v}" for k, v in errors.items()))

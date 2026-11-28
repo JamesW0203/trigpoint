@@ -143,6 +143,14 @@ def _rewrite_of(body: str) -> str | None:
     return None
 
 
+def _closer_names(opener: str) -> set[str]:
+    out = set()
+    for a, b in (("BEGIN", "END"), ("START", "END"), ("OPEN", "CLOSE")):
+        if a in opener:
+            out.add(opener.replace(a, b))
+    return out
+
+
 class Macros:
     def __init__(self) -> None:
         # name -> [(params or None, body)]
@@ -192,11 +200,14 @@ class Macros:
             rep = reps.pop() if len(reps) == 1 else None  # every definition must agree
             if rep and len(rep) <= len(name):
                 rewrite[name] = rep
-        for name in [n for n, r in rewrite.items() if r == "}"]:
-            # a closer only goes with an opener we also rewrote: FOO_END ~ FOO_BEGIN
-            openers = {name.replace("END", w) for w in ("BEGIN", "START", "OPEN")} | \
-                      {name.replace("CLOSE", "OPEN")}
-            if not any(rewrite.get(o, "").startswith("namespace") for o in openers if o != name):
+        # namespace openers and closers only go in rewritten pairs (FOO_BEGIN ~ FOO_END),
+        # so the braces we put in always balance
+        openers = {n for n, r in rewrite.items() if r.startswith("namespace")}
+        closers = {n for n, r in rewrite.items() if r == "}"}
+        paired = {(o, c) for o in openers for c in closers if c in _closer_names(o)}
+        keep = {o for o, _ in paired} | {c for _, c in paired}
+        for name in openers | closers:
+            if name not in keep:
                 del rewrite[name]
         # "pass" macros (W(x) -> x) wrap real code, so their uses are left alone
         return Blanker({n: k == "fn" for n, k in known.items() if k != "pass"}, rewrite)
@@ -243,10 +254,10 @@ class Blanker:
                     j += 1
                 if j >= le or src[j:j + 1] != b"(":
                     continue  # the bare name, not a use
-                end = _drop_balanced(src[:le].decode("latin-1"), j)
+                end = _drop_balanced(src[j:le].decode("latin-1"), 0)
                 if end < 0:
                     continue
-                b = end
+                b = j + end
                 fill = b" " * (b - a)
             else:
                 fill = b" " * (b - a)

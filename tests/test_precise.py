@@ -208,6 +208,42 @@ def test_filter_compdb_keeps_repo_sources(tmp_path):
     out = tmp_path / "filtered.json"
     assert clang.filter_compdb(root, db, out) == 2
     assert [e["file"] for e in json.loads(out.read_text())] == ["src/a.cpp", str(root / "src" / "b.c")]
+    # with the indexed file set, exactly those files
+    assert clang.filter_compdb(root, db, out, {"src/b.c"}) == 1
+
+
+def test_filter_compdb_through_a_symlink(tmp_path):
+    real = tmp_path / "real"
+    (real / "src").mkdir(parents=True)
+    (real / "src" / "a.c").write_text("int a;\n")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    db = tmp_path / "db.json"  # configured through the link, analysed via the resolved root
+    db.write_text(json.dumps([{"directory": str(link), "file": "src/a.c", "command": "cc -c src/a.c"}]))
+    assert clang.filter_compdb(real.resolve(), db, tmp_path / "out.json", {"src/a.c"}) == 1
+
+
+def test_failed_units_from_the_log():
+    log = "Finished indexing 12 translation units in 3.1s (indexing: 3.0s, merging: 0.1s, num errored TUs: 2)."
+    assert clang.failed_units(log) == 2 and clang.failed_units("garbage") == 0
+
+
+def test_cmake_configure_and_reuse(tmp_path, monkeypatch):
+    import shutil
+
+    if not shutil.which("cmake"):
+        pytest.skip("cmake not installed")
+    monkeypatch.delenv("TRIGPOINT_COMPDB", raising=False)
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "a.c").write_text("int main(void) { return 0; }\n")
+    (root / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.10)\nproject(p C)\nadd_executable(p a.c)\n")
+    db, source = clang.compdb_for(root, tmp_path / "state")
+    assert source == "cmake" and db.is_relative_to(tmp_path / "state")
+    assert not (root / "compile_commands.json").exists()  # nothing written into the repo
+    assert [Path(e["file"]).name for e in json.loads(db.read_text())] == ["a.c"]
+    monkeypatch.setattr(clang, "cmake_compdb", lambda *a: pytest.fail("reconfigured although nothing changed"))
+    assert clang.compdb_for(root, tmp_path / "state") == (db, "cmake")
 
 
 def test_no_compdb_explains_how_to_get_one(tmp_path, monkeypatch):
@@ -223,14 +259,15 @@ def test_c_only_repo_needs_no_node(native_root, tmp_path, monkeypatch):
     monkeypatch.setattr(precise, "install", lambda *a: pytest.fail("Node indexers installed for a C/C++ repo"))
     calls = []
 
-    def fake_clang(root, work, state_dir, progress=None):
-        calls.append(root)
-        raise precise.PreciseError("no compdb")
+    def fake_clang(root, work, state_dir, progress=None, files=None):
+        calls.append((root, files))
+        raise OSError("noexec")  # not only PreciseError: any failure is per indexer
 
     monkeypatch.setattr(clang, "run", fake_clang)
-    with pytest.raises(precise.PreciseError, match="scip-clang：no compdb"):
+    with pytest.raises(precise.PreciseError, match="scip-clang：noexec"):
         precise.run_precise(native_root, project.store, tmp_path)
-    assert calls == [native_root]
+    assert calls == [(native_root.resolve(), {"clib/app.c", "clib/strbuf.c", "clib/strbuf.h",
+                                              "include/geo/point.h", "src/main.cpp", "src/point.cpp"})]
     assert project.store.precise_info() is None  # nothing stored, so the next start retries
 
 

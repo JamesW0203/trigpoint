@@ -24,7 +24,8 @@ import tempfile
 from pathlib import Path
 
 from trigpoint import runtime
-from trigpoint.indexer.discover import EXTENSIONS, SKIP_DIRS
+from trigpoint.indexer.c_cpp import find_compdb
+from trigpoint.indexer.discover import EXTENSIONS, SKIP_DIRS, walk
 from trigpoint.precise.errors import PreciseError
 
 VERSION = "0.4.3"
@@ -85,24 +86,6 @@ def install(progress=None) -> Path:
 # compile_commands.json
 # --------------------------------------------------------------------------- #
 
-def find_compdb(root: Path) -> Path | None:
-    """The user's compilation database: $TRIGPOINT_COMPDB, the repo root, or a
-    build directory up to two levels down (build/, out/Debug/, cmake-build-*/…)."""
-    env = os.environ.get("TRIGPOINT_COMPDB")
-    if env:
-        p = Path(env).expanduser()
-        p = p / "compile_commands.json" if p.is_dir() else p
-        return p if p.is_file() else None
-    if (root / "compile_commands.json").is_file():
-        return root / "compile_commands.json"
-    found: list[Path] = []
-    for pattern in ("*/compile_commands.json", "*/*/compile_commands.json"):
-        for p in root.glob(pattern):
-            if not ({".git", "node_modules"} & set(p.relative_to(root).parts)):
-                found.append(p)
-    return max(found, key=lambda p: p.stat().st_mtime) if found else None
-
-
 def cmake_compdb(root: Path, build_dir: Path, progress=None) -> Path:
     """Configure (not build) a CMake project to get a compilation database."""
     cmake = shutil.which("cmake")
@@ -131,19 +114,38 @@ NO_COMPDB = ("没有 compile_commands.json，C/C++ 保持规则解析。生成�
              "放在仓库根目录或 build/ 下即可，也可以用环境变量 TRIGPOINT_COMPDB 指定")
 
 
+def _cmake_inputs_mtime(root: Path) -> float:
+    return max((p.stat().st_mtime for p in walk(root)
+                if p.name == "CMakeLists.txt" or p.suffix == ".cmake"), default=0.0)
+
+
 def compdb_for(root: Path, state_dir: Path, progress=None) -> tuple[Path, str]:
     """(database, where it came from)."""
     db = find_compdb(root)
     if db is not None:
         return db, "existing"
     if (root / "CMakeLists.txt").is_file() and os.environ.get("TRIGPOINT_CMAKE", "1") not in ("0", "false", "no"):
-        return cmake_compdb(root, state_dir / "cmake-build", progress), "cmake"
+        build = state_dir / "cmake-build"
+        cached = build / "compile_commands.json"
+        if cached.is_file() and cached.stat().st_mtime >= _cmake_inputs_mtime(root):
+            return cached, "cmake"  # no CMake file changed since the last configure
+        return cmake_compdb(root, build, progress), "cmake"
     raise PreciseError(NO_COMPDB)
 
 
-def filter_compdb(root: Path, db: Path, out: Path) -> int:
-    """Keep the entries for repository sources we index (not fetched deps,
-    vendored or generated code), so scip-clang does no work we would discard."""
+def _repo_rel(f: Path, root: Path) -> str | None:
+    """``f`` relative to ``root``; symlinked spellings (macOS /tmp, ~/work -> /mnt/…) count."""
+    for cand, base in ((Path(os.path.normpath(f)), root), (f.resolve(), root.resolve())):
+        try:
+            return cand.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return None
+
+
+def filter_compdb(root: Path, db: Path, out: Path, files: set[str] | None = None) -> int:
+    """Keep the entries for repository sources we index (``files``; otherwise judged
+    by extension and directory), so scip-clang does no work we would discard."""
     try:
         entries = json.loads(db.read_text())
     except (OSError, ValueError) as e:
@@ -155,11 +157,14 @@ def filter_compdb(root: Path, db: Path, out: Path) -> int:
         f = Path(e["file"])
         if not f.is_absolute():
             f = Path(e.get("directory") or root) / f
-        try:
-            rel = Path(os.path.normpath(f)).relative_to(root)
-        except ValueError:
+        rel = _repo_rel(f, root)
+        if rel is None:
             continue
-        if rel.suffix.lower() not in C_EXTS or any(p in SKIP_DIRS or p.startswith(".") for p in rel.parts[:-1]):
+        if files is not None:
+            if rel not in files:
+                continue
+        elif Path(rel).suffix.lower() not in C_EXTS or any(
+                p in SKIP_DIRS or p.startswith(".") for p in Path(rel).parts[:-1]):
             continue
         if (rel, e.get("output")) in seen:
             continue
@@ -176,11 +181,17 @@ def filter_compdb(root: Path, db: Path, out: Path) -> int:
 _FINISHED = re.compile(r"Finished indexing (\d+) translation units.*num errored TUs: (\d+)")
 
 
-def run(root: Path, work: Path, state_dir: Path, progress=None) -> tuple[list[Path], dict]:
+def failed_units(log: str) -> int:
+    m = _FINISHED.search(log)
+    return int(m.group(2)) if m else 0
+
+
+def run(root: Path, work: Path, state_dir: Path, progress=None,
+        files: set[str] | None = None) -> tuple[list[Path], dict]:
     exe = install(progress)
-    db, source = compdb_for(root.resolve(), state_dir, progress)
+    db, source = compdb_for(root, state_dir, progress)
     filtered = work / "compile_commands.json"
-    n = filter_compdb(root.resolve(), db, filtered)
+    n = filter_compdb(root, db, filtered, files)
     if n == 0:
         raise PreciseError(f"{db} 里没有仓库内的 C/C++ 源文件")
     out = work / "clang.scip"
@@ -198,6 +209,5 @@ def run(root: Path, work: Path, state_dir: Path, progress=None) -> tuple[list[Pa
     if proc.returncode != 0 or not out.exists():
         tail = [ln for ln in text.strip().splitlines() if ln.strip()][-4:]
         raise PreciseError(" / ".join(tail)[:500] or f"scip-clang 退出码 {proc.returncode}")
-    m = _FINISHED.search(text)
-    info = {"compdb": source, "units": n, "failed_units": int(m.group(2)) if m else 0}
+    info = {"compdb": source, "units": n, "failed_units": failed_units(text)}
     return [out], info
