@@ -8,7 +8,9 @@ and a valid call ends the run (the tool returns ``terminate``). "retry" in the
 prompt makes the first answer invalid; "garbage" makes every answer invalid.
 """
 import json
+import os
 import sys
+import time
 
 out = sys.stdout.buffer
 argv = sys.argv[1:]
@@ -34,6 +36,8 @@ for raw in sys.stdin.buffer:
     cmd = json.loads(raw)
     t, cid = cmd["type"], cmd.get("id")
     log({"type": t, "message": cmd.get("message")})
+    if t == "get_state" and os.environ.get("FAKE_PI_SLOW_START"):
+        time.sleep(float(os.environ["FAKE_PI_SLOW_START"]))  # pi still booting
     if t == "prompt":
         emit({"id": cid, "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
         emit({"type": "agent_start"})

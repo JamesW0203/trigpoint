@@ -100,6 +100,7 @@ class PiSession(Session):
         self.proc: PiProcess | None = None
         self.key: str | None = None  # the Anthropic key the running process was started with
         self._dirty = False
+        self._stop = False  # abort() was called for the current (or next) prompt
 
     def _ensure(self) -> PiProcess:
         key = config.api_key()
@@ -121,6 +122,12 @@ class PiSession(Session):
 
     def prompt(self, message: str, timeout: float) -> Iterator[dict]:
         try:
+            yield from self._prompt(message, timeout)
+        finally:
+            self._stop = False  # an abort is for this prompt (or the one about to start), not later ones
+
+    def _prompt(self, message: str, timeout: float) -> Iterator[dict]:
+        try:
             pi = self._ensure()
         except BackendUnavailable as e:
             yield {"type": "error", "message": str(e)}
@@ -128,6 +135,9 @@ class PiSession(Session):
             return
         while not pi.events.empty():  # leftovers from an earlier run
             pi.events.get_nowait()
+        if self._stop:  # stopped while pi was starting: pi's own abort only stops a running prompt
+            yield {"type": "done", "aborted": True}
+            return
         self._dirty = True
         try:
             resp = pi.send({"type": "prompt", "message": message})
@@ -135,6 +145,8 @@ class PiSession(Session):
             yield {"type": "error", "message": str(e)}
             yield {"type": "done", "aborted": False}
             return
+        if self._stop:
+            self.abort()  # stopped while the prompt was on its way: now there is a run to abort
         if not resp.get("success"):
             yield {"type": "error", "message": resp.get("error", "pi 拒绝了这个请求")}
             yield {"type": "done", "aborted": False}
@@ -202,6 +214,7 @@ class PiSession(Session):
                 self.proc.kill()
 
     def abort(self) -> None:
+        self._stop = True
         pi = self.proc
         if pi is not None and pi.alive:
             try:

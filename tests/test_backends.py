@@ -184,6 +184,34 @@ def test_stop_cuts_off_a_pi_question(tmp_path, monkeypatch):
     assert llm._all[0].proc is None and not llm._idle  # closed, not handed back to the pool
 
 
+def test_stop_while_pi_is_starting_sends_nothing(tmp_path, monkeypatch):
+    # pi's abort only stops a running prompt: a stop that lands while pi boots must keep the
+    # question from going out at all
+    import time
+
+    from trigpoint.ai.llm import LLMError
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
+    monkeypatch.setenv("FAKE_PI_SLOW_START", "1")
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    out = {}
+
+    def ask():
+        try:
+            llm.submit("sys", "explain", agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
+        except LLMError as e:
+            out["error"] = str(e)
+
+    th = threading.Thread(target=ask)
+    th.start()
+    while "get_state" not in [c["type"] for c in read_log(tmp_path / "pi.log")]:
+        time.sleep(0.02)
+    llm.close()  # pi is still answering get_state
+    th.join(10)
+    assert out["error"] == "已停止"
+    assert "prompt" not in [c["type"] for c in read_log(tmp_path / "pi.log")]
+
+
 def test_stop_cuts_off_a_claude_code_question(tmp_path, claude_cli):
     llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
     s = None

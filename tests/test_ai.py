@@ -343,7 +343,7 @@ def test_explain_cli_hands_off_to_an_open_map(sample_root, claude, monkeypatch, 
     assert cli.main(["explain", str(sample_root)]) == 0
     assert posted == ["http://127.0.0.1:1/api/ai/enable"] and not claude.LOG
     out = capsys.readouterr().out
-    assert ai.WHAT_IS_SENT in out and "已经在为" in out
+    assert "通过 agent 后端（agent 后端，模型 m）" in out and "{backend}" not in out and "已经在为" in out
 
 
 def test_a_directory_of_only_tests_does_not_hold_up_its_parents(sample_root, claude, tmp_path):

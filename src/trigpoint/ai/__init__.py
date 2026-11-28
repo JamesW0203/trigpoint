@@ -558,7 +558,12 @@ class AiLayer:
         done_g = failed_g = 0
         if not paused and not stop.is_set() and plan.group_keys and streak < MAX_CONSECUTIVE_FAILURES:
             self.detail = "给目录起名"
-            done_g, failed_g, paused = self._name_groups(llm, plan, cap, stop)
+            try:
+                done_g, failed_g, paused = self._name_groups(llm, plan, cap, stop)
+            except BaseException:  # Ctrl+C here too: cut the request off and leave
+                stop.set()
+                llm.close()
+                raise
             self.progress = {**self.progress, "done": self.progress["total"]}
         self.refresh()
         record = {"at": time.time(), "seconds": round(time.time() - t0, 1), "model": llm.model,

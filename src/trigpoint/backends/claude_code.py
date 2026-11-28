@@ -34,6 +34,18 @@ KILL_AFTER = 5.0  # seconds between an abort's SIGTERM and SIGKILL
 EFFORT = {"off": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"}
 
 
+def _end(proc: subprocess.Popen, force: bool = False) -> None:
+    """Stop Claude Code. On Windows an npm install runs it through claude.cmd, so end the whole
+    process tree: ending cmd.exe alone would leave node answering on our pipes."""
+    if os.name == "nt":  # terminate() is TerminateProcess there anyway: forceful
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+        return
+    if force:
+        proc.kill()
+    else:
+        proc.terminate()
+
+
 def claude_path() -> str | None:
     return os.environ.get("TRIGPOINT_CLAUDE") or shutil.which("claude")
 
@@ -94,13 +106,23 @@ class ClaudeSession(Session):
 
     # -- session -----------------------------------------------------------------
     def prompt(self, message: str, timeout: float) -> Iterator[dict]:
-        self._aborted = False
+        try:
+            yield from self._prompt(message, timeout)
+        finally:
+            self._aborted = False  # an abort is for this prompt (or the one about to start), not later ones
+
+    def _prompt(self, message: str, timeout: float) -> Iterator[dict]:
+        if self._aborted:  # stopped before the question went out
+            yield {"type": "done", "aborted": True}
+            return
         try:
             proc = self._ensure()
             assert proc.stdin
             line = {"type": "user", "message": {"role": "user", "content": message}}
             proc.stdin.write(json.dumps(line, ensure_ascii=False).encode() + b"\n")
             proc.stdin.flush()
+            if self._aborted:
+                self.abort()  # stopped while it was being sent: end the process that just got it
         except (OSError, BackendUnavailable) as e:
             yield {"type": "error", "message": f"Claude Code 启动失败：{e}"}
             yield {"type": "done", "aborted": False}
@@ -177,6 +199,7 @@ class ClaudeSession(Session):
         return {"type": "usage", "model": model, "input_tokens": inp, "output_tokens": out, "cost_usd": None}
 
     def reset(self) -> None:
+        self._aborted = False
         if self._dirty:
             self.close()
             try:
@@ -188,8 +211,8 @@ class ClaudeSession(Session):
         self._aborted = True
         proc = self.proc
         if proc is not None and proc.poll() is None:
-            proc.terminate()  # the turn is over for us; a reset starts a fresh process anyway
-            t = threading.Timer(KILL_AFTER, lambda: proc.poll() is None and proc.kill())
+            _end(proc)  # the turn is over for us; a reset starts a fresh process anyway
+            t = threading.Timer(KILL_AFTER, lambda: proc.poll() is None and _end(proc, force=True))
             t.daemon = True
             t.start()
 
@@ -200,7 +223,7 @@ class ClaudeSession(Session):
                     self.proc.stdin.close()
                     self.proc.wait(3)
                 except Exception:
-                    self.proc.kill()
+                    _end(self.proc, force=True)
                     self.proc.wait(3)
             self.proc = None
 

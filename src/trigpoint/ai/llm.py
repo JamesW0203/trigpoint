@@ -194,6 +194,8 @@ class LLM:
         except BackendUnavailable as e:
             raise LLMError(str(e)) from e
         try:
+            if self._closed:
+                raise LLMError("已停止")
             got: dict | None = None
             err: str | None = None
             calls: dict = {}  # tool call id -> the arguments the model sent
