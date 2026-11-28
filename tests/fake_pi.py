@@ -28,6 +28,7 @@ def log(rec):
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+log({"type": "start", "has_key": "ANTHROPIC_API_KEY" in __import__("os").environ})
 usage = {"input": 100, "output": 20, "cacheRead": 5, "cacheWrite": 0, "cost": {"total": 0.0012}}
 for raw in sys.stdin.buffer:
     cmd = json.loads(raw)
@@ -36,6 +37,8 @@ for raw in sys.stdin.buffer:
     if t == "prompt":
         emit({"id": cid, "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
         emit({"type": "agent_start"})
+        if "hang" in cmd["message"]:
+            continue  # a slow model: settles only when aborted
         if "fail" in cmd["message"]:
             emit({"type": "message_end", "message": {"role": "assistant", "stopReason": "error",
                                                      "errorMessage": "401 invalid x-api-key"}})
@@ -64,3 +67,5 @@ for raw in sys.stdin.buffer:
             emit({"type": "agent_settled", "aborted": False})
     else:
         emit({"id": cid, "type": "response", "command": t, "success": True, "data": {}})
+        if t == "abort":
+            emit({"type": "agent_settled", "aborted": True})

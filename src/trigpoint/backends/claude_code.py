@@ -21,11 +21,16 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from trigpoint import agent_tools, config
-from trigpoint.backends import Backend, BackendUnavailable, Session, session_dir
+from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
 
 DEFAULT_MODEL = "claude-opus-5-5"
 MCP_NAME = "trigpoint"
 PREFIX = f"mcp__{MCP_NAME}__"
+# Keep the user's own Claude Code context out of Trigpoint's requests: their global CLAUDE.md and
+# auto-memory would otherwise be sent with every question (the empty cwd already keeps the
+# analysed repo's CLAUDE.md out).
+QUIET_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+KILL_AFTER = 5.0  # seconds between an abort's SIGTERM and SIGKILL
 EFFORT = {"off": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"}
 
 
@@ -184,6 +189,9 @@ class ClaudeSession(Session):
         proc = self.proc
         if proc is not None and proc.poll() is None:
             proc.terminate()  # the turn is over for us; a reset starts a fresh process anyway
+            t = threading.Timer(KILL_AFTER, lambda: proc.poll() is None and proc.kill())
+            t.daemon = True
+            t.start()
 
     def close(self) -> None:
         if self.proc is not None:
@@ -251,6 +259,6 @@ class ClaudeCodeBackend(Backend):
         mcp_file = d / "mcp.json"
         mcp_file.touch(mode=0o600)
         mcp_file.write_text(json.dumps(mcp), encoding="utf-8")
-        env = {**os.environ}
-        return ClaudeSession(self, self.argv(system_file=system_file, mcp_config=mcp_file, thinking=thinking, model=model),
-                             env, d / "cwd")
+        env = {**os.environ, **QUIET_ENV}
+        return remove_with(ClaudeSession(self, self.argv(system_file=system_file, mcp_config=mcp_file,
+                                                         thinking=thinking, model=model), env, d / "cwd"), d)

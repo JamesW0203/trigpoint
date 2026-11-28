@@ -20,7 +20,7 @@ from importlib import resources
 from pathlib import Path
 
 from trigpoint import agent_tools, config
-from trigpoint.backends import Backend, BackendUnavailable, Session, session_dir
+from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
 from trigpoint.runtime import Runtime
 
 
@@ -305,5 +305,5 @@ class PiBackend(Backend):
         env["TRIGPOINT_TOOL_SPECS"] = str(agent_tools.write_specs(tools, d))
         if callback:
             env["TRIGPOINT_URL"], env["TRIGPOINT_TOKEN"] = callback
-        return PiSession(self, self.argv(system_file=system_file, tools=tools, thinking=thinking, model=model),
-                         cwd, env)
+        return remove_with(PiSession(self, self.argv(system_file=system_file, tools=tools, thinking=thinking,
+                                                     model=model), cwd, env), d)

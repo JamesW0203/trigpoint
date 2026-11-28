@@ -48,6 +48,8 @@ usage = {"input_tokens": 90, "output_tokens": 30, "cache_read_input_tokens": 10,
 
 for line in sys.stdin:
     msg = json.loads(line)["message"]["content"]
+    if "hang" in msg:
+        continue  # a slow model: Trigpoint has to stop the process
     if "fail" in msg:
         emit({"type": "result", "subtype": "success", "is_error": True,
               "result": "Invalid API key · Please run /login", "usage": {}, "total_cost_usd": 0})

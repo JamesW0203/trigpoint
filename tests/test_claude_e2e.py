@@ -83,7 +83,7 @@ def test_claude_code_explains_through_the_submit_tool(tmp_path, mock_api):
         llm.close()
     assert got == [answer, answer]
     declared = {t["name"] for t in mock_api.LOG[0]["tools"]} - {"DeferredToolPlaceholder"}  # Claude Code's own
-    assert declared == {f"mcp__trigpoint__{n}" for n in agent_tools.SUBMIT_TOOL_NAMES}
+    assert declared == {f"mcp__trigpoint__{n}" for n in agent_tools.SUBMIT_TOOL_NAMES}  # as asked: both
     assert [sum(m["role"] == "user" for m in b["messages"]) for b in mock_api.LOG] == [1, 1]  # a fresh conversation per question
     assert llm.usage.calls == 2
 
@@ -104,3 +104,21 @@ def test_claude_code_sends_an_invalid_answer_back_to_the_model(tmp_path, mock_ap
     results = [c for m in mock_api.LOG[1]["messages"] if isinstance(m["content"], list)
                for c in m["content"] if c.get("type") == "tool_result"]
     assert results and results[0].get("is_error")
+
+
+def test_the_users_own_claude_md_is_not_sent(tmp_path, mock_api, monkeypatch):
+    from trigpoint import agent_tools
+    from trigpoint.ai.llm import LLM
+    from trigpoint.backends.claude_code import ClaudeCodeBackend
+
+    home = tmp_path / "claude-home"
+    home.mkdir()
+    (home / "CLAUDE.md").write_text("MARKER-GLOBAL-INSTRUCTIONS: always answer in French")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))  # where Claude Code looks for the user's CLAUDE.md
+    mock_api.SUBMIT[agent_tools.SUBMIT_MODULE] = {"summary": "x", "symbols": [], "calls": [], "links": []}
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    try:
+        llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
+    finally:
+        llm.close()
+    assert mock_api.LOG and "MARKER-GLOBAL-INSTRUCTIONS" not in str(mock_api.LOG)

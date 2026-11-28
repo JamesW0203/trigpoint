@@ -67,7 +67,7 @@ def test_pi_answers_through_the_submit_tool_and_keeps_its_process(tmp_path, monk
         assert llm._all[0].proc.proc.pid == pid  # one long-lived pi process, reused
     finally:
         llm.close()
-    cmds = [c["type"] for c in read_log(tmp_path / "pi.log")]
+    cmds = [c["type"] for c in read_log(tmp_path / "pi.log") if c["type"] != "start"]
     # pi ends the run on the answer by itself (the abort is only a backstop), and each
     # question starts a fresh conversation
     assert cmds == ["get_state", "prompt", "abort", "new_session", "prompt", "abort", "new_session"]
@@ -118,8 +118,8 @@ def test_removing_the_saved_key_restarts_pi_without_it(tmp_path, monkeypatch):
         config.save_api_key(None)
         list(s.prompt("hi again", timeout=30))
         assert s.key is None
-        env = Path(f"/proc/{s.proc.proc.pid}/environ").read_bytes().split(b"\0")
-        assert not any(e.startswith(b"ANTHROPIC_API_KEY=") for e in env)
+        starts = [c["has_key"] for c in read_log(tmp_path / "pi.log") if c["type"] == "start"]
+        assert starts == [True, False]  # restarted, and without the old key in its environment
     finally:
         s.close()
 
@@ -149,6 +149,51 @@ def test_the_pool_runs_questions_in_parallel_up_to_its_size(tmp_path, monkeypatc
         assert len(llm._all) == 2
     finally:
         llm.close()
+
+
+def _stop_mid_question(llm, prompt):
+    import time
+
+    from trigpoint.ai.llm import LLMError
+    out = {}
+
+    def ask():
+        t0 = time.time()
+        try:
+            llm.submit("sys", prompt, agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
+        except LLMError as e:
+            out["error"] = str(e)
+        out["seconds"] = time.time() - t0
+
+    th = threading.Thread(target=ask)
+    th.start()
+    deadline = time.time() + 10
+    while not (llm._all and getattr(llm._all[0], "proc", None)) and time.time() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.3)  # the prompt is out
+    llm.close()
+    th.join(10)
+    return out
+
+
+def test_stop_cuts_off_a_pi_question(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    llm = LLM(fake_pi_backend(), tmp_path, size=1)
+    out = _stop_mid_question(llm, "hang")
+    assert out["error"] == "已停止" and out["seconds"] < 5
+    assert llm._all[0].proc is None and not llm._idle  # closed, not handed back to the pool
+
+
+def test_stop_cuts_off_a_claude_code_question(tmp_path, claude_cli):
+    llm = LLM(ClaudeCodeBackend(), tmp_path, size=1)
+    s = None
+    try:
+        out = _stop_mid_question(llm, "hang")
+        s = llm._all[0]
+    finally:
+        llm.close()
+    assert out["error"] == "已停止" and out["seconds"] < 5
+    assert s.proc is None and not llm._idle
 
 
 def test_the_pool_does_not_mix_up_setups(tmp_path, monkeypatch):
@@ -261,6 +306,8 @@ def test_mcp_server_lists_forwards_and_acknowledges(tmp_path, monkeypatch):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Tools)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setenv("TRIGPOINT_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")  # must not be used for the local server
+    monkeypatch.setenv("no_proxy", "")
     monkeypatch.setenv("TRIGPOINT_TOKEN", "tok")
     specs = {s["name"]: s for s in agent_tools.specs(["tp_grep", agent_tools.SUBMIT_MODULE])}
     try:

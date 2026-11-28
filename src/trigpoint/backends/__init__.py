@@ -23,10 +23,10 @@ Sessions yield normalised events:
 """
 from __future__ import annotations
 
-import atexit
 import os
 import shutil
 import tempfile
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from pathlib import Path
@@ -97,10 +97,16 @@ class Backend(ABC):
 
 
 def session_dir() -> Path:
-    """A private temp dir for one session's files (system prompt, tool specs), removed at exit."""
-    d = Path(tempfile.mkdtemp(prefix="trigpoint-agent-"))
-    atexit.register(shutil.rmtree, d, ignore_errors=True)
-    return d
+    """A private (0700) temp dir for one session's files: system prompt, tool specs, MCP config.
+    Tie it to its session with :func:`remove_with`."""
+    return Path(tempfile.mkdtemp(prefix="trigpoint-agent-"))
+
+
+def remove_with(session: Session, d: Path) -> Session:
+    """Delete ``d`` once ``session`` is gone (or at exit). Not on close(): a closed session can
+    start its process again."""
+    weakref.finalize(session, shutil.rmtree, d, True)
+    return session
 
 
 def selected() -> str:

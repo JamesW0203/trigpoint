@@ -31,6 +31,10 @@ def _load_specs() -> list[dict]:
         return json.load(f)
 
 
+# Straight to the local Trigpoint server: never through an http_proxy from the environment.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _call_read_tool(name: str, args: dict) -> tuple[str, bool]:
     base = os.environ.get("TRIGPOINT_URL")
     if not base:
@@ -39,7 +43,7 @@ def _call_read_tool(name: str, args: dict) -> tuple[str, bool]:
                                  headers={"Content-Type": "application/json",
                                           "X-Trigpoint-Token": os.environ.get("TRIGPOINT_TOKEN", "")})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with _DIRECT.open(req, timeout=120) as r:
             return r.read().decode("utf-8", "replace"), False
     except urllib.error.HTTPError as e:
         return f"trigpoint {e.code}: {e.read().decode('utf-8', 'replace')}", True
@@ -83,6 +87,9 @@ def _accepted_submit(req: dict, resp: dict, specs: dict[str, dict]) -> bool:
 
 
 def main() -> None:
+    # MCP stdio is UTF-8 whatever the locale (source code is full of non-ASCII text)
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
     specs = {s["name"]: s for s in _load_specs()}
     out = sys.stdout
     for raw in sys.stdin:

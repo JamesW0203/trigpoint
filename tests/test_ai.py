@@ -51,7 +51,9 @@ def test_run_names_summarises_and_infers(sample_root, claude):
     assert rec["modules"] == 7 and rec["groups"] >= 2 and rec["cost_usd"] > 0
     req = claude.LOG[0]
     assert req["model"] == "claude-opus-5-5"
-    assert req["tools"] == ["tp_submit_module", "tp_submit_groups"]  # no read tools, no shell: just the answer
+    assert req["tools"] == ["tp_submit_module"]  # no read tools, no shell: just the answer
+    assert [b["tools"] for b in claude.LOG if "Name each directory" in b["messages"][0]["content"]][0] == [
+        "tp_submit_groups"]
     assert "tp_submit_module" in req["messages"][0]["content"]
 
     c = TestClient(create_app(p), base_url="http://127.0.0.1")

@@ -128,7 +128,7 @@ Make 项目可以用 `bear -- make` 生成，Meson 会在构建目录里自动�
 | `pi`（默认） | `pi --mode rpc` 子进程；Trigpoint 的工具通过一个 pi 扩展注册进去 | pi 的：`TRIGPOINT_MODEL`（`provider/model`），key 见下面“问答” |
 | `claude-code` | `claude -p` 的 stream-json 模式常驻进程；Trigpoint 的工具作为一个 MCP 服务（`python -m trigpoint.mcp_server`）接进去 | Claude Code 自己的登录；在 Trigpoint 里存了 key（或设了 `ANTHROPIC_API_KEY`）时用这个 key。模型 `TRIGPOINT_CLAUDE_MODEL`，默认 `claude-opus-5-5`。`claude` 不在 PATH 上时用 `TRIGPOINT_CLAUDE` 指定 |
 
-工具只定义一次（`agent_tools.py`），两个后端拿到的是同一份。两个后端都被锁死在这些工具上：pi 自带的 bash/edit/write/read、扩展、MCP、skills 都关掉；Claude Code 用 `--tools ""` 关掉全部内置工具、`--strict-mcp-config` 只加载 Trigpoint 的 MCP 服务、在一个空目录里运行（被分析仓库的 `CLAUDE.md`、设置、hooks 都不会加载），只读取用户级设置（所以你自己给 Claude Code 装的插件和 hooks 仍然生效）。以后加 OpenCode 之类，只要在 `backends/` 里写一个 `Backend` 和 `Session`。
+工具只定义一次（`agent_tools.py`），两个后端拿到的是同一份。两个后端都被锁死在这些工具上：pi 自带的 bash/edit/write/read、扩展、MCP、skills 都关掉；Claude Code 用 `--tools ""` 关掉全部内置工具、`--strict-mcp-config` 只加载 Trigpoint 的 MCP 服务、在一个空目录里运行（被分析仓库的 `CLAUDE.md`、设置、hooks 都不会加载），并关掉你自己的全局 `CLAUDE.md` 和自动记忆，不让它们跟着每个问题发出去。用户级设置仍然读取，所以你给 Claude Code 装的插件和 hooks 仍然生效，Claude Code 也会在系统提示前面加上它自己的一段开头。以后加 OpenCode 之类，只要在 `backends/` 里写一个 `Backend` 和 `Session`。
 
 ## 问答（agent）
 

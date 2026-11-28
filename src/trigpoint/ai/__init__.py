@@ -625,7 +625,7 @@ class AiLayer:
             s["n"] = n
             s["code"] = lines[s["line"] - 1].strip()[:200] if 0 < s["line"] <= len(lines) else s["name"]
         prompt = prompts.module_prompt(self.root.name, mod, symbols, source, sites, summarize)
-        data = llm.submit(prompts.system(), prompt, agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
+        data = llm.submit(prompts.system(), prompt, agent_tools.SUBMIT_MODULE, [agent_tools.SUBMIT_MODULE])
         return _check_module(data, mod, symbols, summarize, sites, lines, store, llm.model, cut)
 
     # -- directories ---------------------------------------------------------------
@@ -671,7 +671,7 @@ class AiLayer:
                                   "modules": [{"id": m, "summary": summary_of.get(m, "")} for m in g["modules"]][:60]})
                 try:
                     data = llm.submit(prompts.system(), prompts.group_prompt(self.root.name, batch),
-                                      agent_tools.SUBMIT_GROUPS, agent_tools.SUBMIT_TOOL_NAMES)
+                                      agent_tools.SUBMIT_GROUPS, [agent_tools.SUBMIT_GROUPS])
                 except Exception as e:
                     if stop.is_set():
                         return done, failed, False  # cut off by stop(), not a failure
