@@ -2,9 +2,14 @@
 
 pi gets only Trigpoint's tools, through a small pi extension; its own tools
 (bash, edit, write, read), context files, skills, MCP servers and any project
-config inside the analysed repo are switched off. The model and provider are
-pi's (``TRIGPOINT_MODEL``, a ``provider/id`` pattern), so anything pi supports
-works, GLM included.
+config inside the analysed repo are switched off.
+
+Like Claude Code, it runs with the user's own pi setup: their pi binary when
+there is one (see :mod:`trigpoint.runtime`), their config dir (``~/.pi/agent``,
+or ``PI_CODING_AGENT_DIR``), their logins and their default model. Trigpoint
+only picks a model when told to (``TRIGPOINT_MODEL``, a ``provider/id``
+pattern) or when pi has none of its own and the user gave Trigpoint an
+Anthropic key.
 """
 from __future__ import annotations
 
@@ -21,7 +26,14 @@ from pathlib import Path
 
 from trigpoint import agent_tools, config
 from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
-from trigpoint.runtime import Runtime
+from trigpoint.runtime import Runtime, RuntimeSetupError
+
+# when pi has no default of its own and the user gave Trigpoint an Anthropic key
+FALLBACK_MODEL = "anthropic/claude-opus-5-5"
+# Trigpoint's lockdown, shared by sessions and the probe so both resolve the same model
+LOCKDOWN = ["--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes",
+            "--no-context-files",
+            "--no-approve"]  # ignore any .pi/ config shipped inside the analysed repo
 
 
 class PiProcess:
@@ -238,7 +250,7 @@ class PiBackend(Backend):
 
     def __init__(self, runtime: Runtime | None = None):
         self.runtime = runtime or Runtime()
-        self._auth_cache: tuple[float, str, bool] | None = None
+        self._auth_cache: tuple[float, tuple, tuple[str | None, bool]] | None = None
 
     def ready(self) -> bool:
         return self.runtime.state == "ready"
@@ -252,59 +264,123 @@ class PiBackend(Backend):
     def runtime_snapshot(self) -> dict:
         return self.runtime.snapshot()
 
-    def model(self) -> str:
-        return config.model()
+    def agent_dir(self) -> Path | None:
+        """An explicit pi config dir for Trigpoint (``TRIGPOINT_PI_AGENT_DIR``); by default
+        none, so pi uses the user's own (``PI_CODING_AGENT_DIR`` or ``~/.pi/agent``)."""
+        d = os.environ.get("TRIGPOINT_PI_AGENT_DIR")
+        return Path(d).expanduser() if d else None
 
-    def agent_dir(self) -> Path:
-        # pi's own config/credentials dir. Isolated by default so the user's
-        # global pi extensions never load here; point it at ~/.pi/agent to
-        # reuse `pi auth login` credentials.
-        d = Path(os.environ.get("TRIGPOINT_PI_AGENT_DIR") or config.home() / "pi-agent")
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+    def _config_dir(self) -> Path:
+        return self.agent_dir() or Path(os.environ.get("PI_CODING_AGENT_DIR") or "~/.pi/agent").expanduser()
+
+    def _agent_args(self) -> list[str]:
+        d = self.agent_dir()
+        return ["--agent-dir", str(d)] if d else []
+
+    def pi_default_model(self) -> str | None:
+        """The default model in the user's pi settings, if they saved one."""
+        try:
+            cfg = json.loads((self._config_dir() / "settings.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("defaultModel"), str) or not cfg["defaultModel"]:
+            return None
+        provider = cfg.get("defaultProvider")
+        return f"{provider}/{cfg['defaultModel']}" if isinstance(provider, str) and provider else cfg["defaultModel"]
+
+    def launch_model(self) -> str | None:
+        """The ``--model`` Trigpoint passes, or None to let pi use its own default."""
+        explicit = config.model()
+        if explicit:
+            return explicit
+        if self.pi_default_model() is None and config.api_key():
+            return FALLBACK_MODEL  # pi would pick something itself, but the key the user gave us is Anthropic's
+        return None
+
+    def _probe(self) -> tuple[str | None, bool]:
+        """(the model pi will use, whether it has working credentials for it), cached briefly.
+
+        Asks pi itself, started the way sessions are, so it sees the same config,
+        logins and environment."""
+        key = (self.launch_model(), config.api_key(), str(self.agent_dir()), tuple(self._command_or_none()))
+        if self._auth_cache and self._auth_cache[1] == key:
+            # a login just made in a terminal should show up at once; a working one stays cached
+            ttl = 30 if self._auth_cache[2][1] else 3
+            if time.time() - self._auth_cache[0] < ttl:
+                return self._auth_cache[2]
+        result: tuple[str | None, bool] = (None, False)
+        try:
+            cmd, env = self.runtime.command(), self.base_env()
+            launch = self.launch_model()
+            r = subprocess.run([*cmd, *self._agent_args(), "--mode", "rpc", "--no-session", *LOCKDOWN,
+                                *(["--model", launch] if launch else [])],
+                               input=b'{"type":"get_state","id":"probe"}\n', capture_output=True,
+                               timeout=30, env=env, cwd=config.home())
+            model = None
+            for line in r.stdout.splitlines():
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                m = (rec.get("data") or {}).get("model") if rec.get("id") == "probe" else None
+                if isinstance(m, dict) and m.get("id") and m.get("provider") not in (None, "", "unknown"):
+                    model = f"{m['provider']}/{m['id']}"
+            if model:
+                a = subprocess.run([*cmd, *self._agent_args(), "auth", "check", "--model", model, "--json"],
+                                   capture_output=True, timeout=30, env=env, cwd=config.home())
+                result = (model, a.returncode == 0)
+        except (OSError, subprocess.TimeoutExpired, RuntimeSetupError):
+            pass
+        self._auth_cache = (time.time(), key, result)
+        return result
+
+    def _command_or_none(self) -> list[str]:
+        try:
+            return self.runtime.command()
+        except RuntimeSetupError:
+            return []
+
+    def model(self) -> str:
+        if self.ready():
+            model, _ = self._probe()
+            if model:
+                return model
+        return self.launch_model() or self.pi_default_model() or "pi 默认模型"
 
     def base_env(self) -> dict:
         env = {**os.environ, "PI_SKIP_VERSION_CHECK": "1"}
         key = config.api_key()
         if key:
             env["ANTHROPIC_API_KEY"] = key
-        if self.runtime.node:
+        if self.runtime.node and not self.runtime.local:
             env["PATH"] = f"{Path(self.runtime.node).parent}{os.pathsep}{env.get('PATH', '')}"
         return env
 
     def has_credentials(self) -> bool:
-        if config.api_key():
-            return True
         if not self.ready():
-            return False
-        model = self.model()
-        if self._auth_cache and time.time() - self._auth_cache[0] < 30 and self._auth_cache[1] == model:
-            return self._auth_cache[2]
-        try:
-            r = subprocess.run([str(self.runtime.node), str(self.runtime.cli), "--agent-dir", str(self.agent_dir()),
-                                "auth", "check", "--model", model, "--json"],
-                               capture_output=True, text=True, timeout=20, env=self.base_env())
-            ok = r.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            ok = False
-        self._auth_cache = (time.time(), model, ok)
-        return ok
+            return bool(config.api_key())
+        return self._probe()[1]
 
     def forget_auth(self) -> None:
         self._auth_cache = None
 
+    def login_hint(self) -> str:
+        return ("pi 还没有能用的模型：在终端运行 pi，输入 /login 登录一个模型服务商"
+                "（或运行 pi auth login <服务商>），也可以在这里填一个 Anthropic API key。")
+
     def argv(self, *, system_file: Path, tools: list[str], thinking: str, model: str | None) -> list[str]:
         ext = Path(str(resources.files("trigpoint").joinpath("pi_ext/trigpoint_tools.js")))
+        model = model or self.launch_model()
         return [
-            str(self.runtime.node), str(self.runtime.cli),
-            "--mode", "rpc", "--no-session",
-            "--agent-dir", str(self.agent_dir()),
-            "--model", model or self.model(), "--thinking", thinking,
-            "--no-extensions", "--extension", str(ext), "--no-mcp",
-            "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files",
-            "--no-approve",  # ignore any .pi/ config shipped inside the analysed repo
+            *self.runtime.command(),
+            "--mode", "rpc", "--no-session", *self._agent_args(),
+            *(["--model", model] if model else []), "--thinking", thinking,
+            *LOCKDOWN, "--extension", str(ext),
             "--tools", ",".join(tools),
-            "--append-system-prompt", str(system_file),
+            # the whole system prompt: pi's coding-assistant one (or the user's own SYSTEM.md
+            # replacing it) is about shells and editing files, which these sessions don't have;
+            # an explicit, empty append keeps the user's APPEND_SYSTEM.md out too
+            "--system-prompt", str(system_file), "--append-system-prompt", "",
         ]
 
     def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str = "medium",

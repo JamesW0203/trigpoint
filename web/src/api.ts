@@ -36,6 +36,8 @@ export interface AiStatus {
   enabled: boolean;
   available: boolean;
   has_key: boolean;
+  /** what to do when has_key is false (the backend's own login), may be empty */
+  login_hint: string;
   state: "idle" | "running" | "done" | "paused" | "error" | "no_key";
   detail: string;
   progress: { done: number; total: number };
@@ -71,6 +73,9 @@ export interface AgentRuntime {
   node: string | null;
   /** pi backend only */
   pi_version?: string;
+  /** pi backend only: "local" = the user's own pi (and its config), "bundled" = Trigpoint's copy */
+  source?: "local" | "bundled";
+  pi_path?: string | null;
   /** claude-code backend only: the claude binary */
   claude?: string | null;
 }
@@ -81,6 +86,8 @@ export interface AgentStatus {
   backend_label: string;
   backends: string[];
   has_key: boolean;
+  /** what to do when has_key is false (the backend's own login), may be empty */
+  login_hint: string;
   key_source: "env" | "saved" | null;
   key_hint: string | null;
   consented: boolean;

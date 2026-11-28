@@ -6,6 +6,10 @@ pi 1.7 does: ``tool_execution_start``, then ``tool_execution_end`` (an error whe
 the arguments don't fit the schema, which pi checks before running the tool),
 and a valid call ends the run (the tool returns ``terminate``). "retry" in the
 prompt makes the first answer invalid; "garbage" makes every answer invalid.
+
+Also answers ``--version`` (FAKE_PI_VERSION) and ``auth check`` (ready when
+there is an ANTHROPIC_API_KEY or FAKE_PI_AUTH=1). ``get_state`` reports the
+``--model`` it was given, else FAKE_PI_MODEL, else none ("unknown"), as pi does.
 """
 import json
 import os
@@ -17,6 +21,7 @@ argv = sys.argv[1:]
 tools = argv[argv.index("--tools") + 1].split(",") if "--tools" in argv else []
 submit = next((t for t in tools if t.startswith("tp_submit_")), None)
 LOG = __import__("os").environ.get("FAKE_PI_LOG")
+MODEL = argv[argv.index("--model") + 1] if "--model" in argv else os.environ.get("FAKE_PI_MODEL", "unknown/unknown")
 
 
 def emit(rec):
@@ -30,12 +35,22 @@ def log(rec):
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
-log({"type": "start", "has_key": "ANTHROPIC_API_KEY" in __import__("os").environ})
+if "--version" in argv:
+    print(os.environ.get("FAKE_PI_VERSION", "1.7.0"))
+    sys.exit(0)
+if argv[:2] == ["auth", "check"] or argv[2:4] == ["auth", "check"]:  # maybe after --agent-dir X
+    log({"type": "auth", "argv": argv})
+    ready = "ANTHROPIC_API_KEY" in os.environ or os.environ.get("FAKE_PI_AUTH") == "1"
+    print(json.dumps({"status": "ready" if ready else "not_ready"}))
+    sys.exit(0 if ready else 1)
+PROBE = "--extension" not in argv  # Trigpoint asking pi which model it will use
+log({"type": "probe" if PROBE else "start", "has_key": "ANTHROPIC_API_KEY" in os.environ, "argv": argv})
 usage = {"input": 100, "output": 20, "cacheRead": 5, "cacheWrite": 0, "cost": {"total": 0.0012}}
 for raw in sys.stdin.buffer:
     cmd = json.loads(raw)
     t, cid = cmd["type"], cmd.get("id")
-    log({"type": t, "message": cmd.get("message")})
+    if not PROBE:
+        log({"type": t, "message": cmd.get("message")})
     if t == "get_state" and os.environ.get("FAKE_PI_SLOW_START"):
         time.sleep(float(os.environ["FAKE_PI_SLOW_START"]))  # pi still booting
     if t == "prompt":
@@ -70,6 +85,8 @@ for raw in sys.stdin.buffer:
             emit({"type": "message_end", "message": {"role": "assistant", "usage": usage, "stopReason": "stop"}})
             emit({"type": "agent_settled", "aborted": False})
     else:
-        emit({"id": cid, "type": "response", "command": t, "success": True, "data": {}})
+        provider, _, mid = MODEL.partition("/")
+        data = {"model": {"provider": provider, "id": mid}} if t == "get_state" else {}
+        emit({"id": cid, "type": "response", "command": t, "success": True, "data": data})
         if t == "abort":
             emit({"type": "agent_settled", "aborted": True})

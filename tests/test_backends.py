@@ -55,6 +55,97 @@ def test_pi_is_the_default_and_claude_code_is_one_setting_away(monkeypatch):
 
 # -- pi ----------------------------------------------------------------------------
 
+@pytest.fixture
+def local_pi(tmp_path, monkeypatch):
+    """A `pi` of the user's own on PATH (the fake one), instead of Trigpoint's copy."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    script = bindir / "pi"
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "fake_pi.py"}" "$@"\n')
+    script.chmod(0o755)
+    monkeypatch.delenv("TRIGPOINT_PI")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
+    return script
+
+
+def pi_settings(**cfg):
+    d = Path(os.environ["PI_CODING_AGENT_DIR"])
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "settings.json").write_text(json.dumps(cfg))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_the_users_own_pi_is_used_with_its_own_config_and_login(local_pi, tmp_path, monkeypatch):
+    # pi logged in by the user (no key given to Trigpoint), their default model in pi's settings
+    monkeypatch.setenv("FAKE_PI_AUTH", "1")
+    monkeypatch.setenv("FAKE_PI_MODEL", "zai/glm-5.4")
+    pi_settings(defaultProvider="zai", defaultModel="glm-5.4")
+    b = PiBackend()
+    assert b.ready() and b.runtime.local == local_pi and b.runtime.snapshot()["source"] == "local"
+    assert b.has_credentials() and b.model() == "zai/glm-5.4"
+    argv = b.argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None)
+    assert argv[0] == str(local_pi)
+    assert "--model" not in argv and "--agent-dir" not in argv  # pi's own default model and config dir
+    s = b.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        assert "答案是" in "".join(e.get("delta", "") for e in s.prompt("hi", timeout=30))
+    finally:
+        s.close()
+    start = next(c for c in read_log(tmp_path / "pi.log") if c["type"] == "start")
+    assert not start["has_key"] and "--model" not in start["argv"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_no_login_anywhere_means_no_credentials(local_pi):
+    b = PiBackend()
+    assert b.ready() and not b.has_credentials()  # pi found no model it can use
+    assert b.model() == "pi 默认模型"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_which_model_trigpoint_asks_pi_for(local_pi, monkeypatch):
+    b = PiBackend()
+    assert b.launch_model() is None
+    config.save_api_key("sk-ant-saved-0000000000000000")
+    b.forget_auth()
+    assert b.launch_model() == "anthropic/claude-opus-5-5"  # pi has no default; the key is Anthropic's
+    assert b.has_credentials() and b.model() == "anthropic/claude-opus-5-5"
+    pi_settings(defaultProvider="openai", defaultModel="gpt-5")
+    assert b.launch_model() is None  # the user's pi default wins over our fallback
+    monkeypatch.setenv("TRIGPOINT_MODEL", "zai/glm-5.4")
+    assert b.launch_model() == "zai/glm-5.4"
+    argv = b.argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None)
+    assert argv[argv.index("--model") + 1] == "zai/glm-5.4"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_an_explicit_agent_dir_reaches_every_pi_call(local_pi, tmp_path, monkeypatch):
+    monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(tmp_path / "other"))
+    monkeypatch.setenv("FAKE_PI_AUTH", "1")
+    monkeypatch.setenv("FAKE_PI_MODEL", "zai/glm-5.4")
+    b = PiBackend()
+    assert b.has_credentials()
+    argv = b.argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None)
+    assert argv[argv.index("--agent-dir") + 1] == str(tmp_path / "other")
+    for c in read_log(tmp_path / "pi.log"):
+        assert c["argv"][c["argv"].index("--agent-dir") + 1] == str(tmp_path / "other")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_an_old_or_unwanted_local_pi_is_skipped(local_pi, monkeypatch):
+    from trigpoint import runtime
+    monkeypatch.setenv("FAKE_PI_VERSION", "0.99.2")
+    path, why = runtime.local_pi()
+    assert path is None and "太旧" in why and "brew upgrade" in why
+    monkeypatch.setenv("FAKE_PI_VERSION", "1.7.0")
+    assert runtime.local_pi()[0] == local_pi
+    monkeypatch.setenv("TRIGPOINT_PI", "bundled")
+    assert runtime.local_pi() == (None, "")
+    monkeypatch.setenv("TRIGPOINT_PI", str(local_pi))
+    assert runtime.local_pi()[0] == local_pi
+
+
 def test_pi_answers_through_the_submit_tool_and_keeps_its_process(tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
@@ -67,7 +158,7 @@ def test_pi_answers_through_the_submit_tool_and_keeps_its_process(tmp_path, monk
         assert llm._all[0].proc.proc.pid == pid  # one long-lived pi process, reused
     finally:
         llm.close()
-    cmds = [c["type"] for c in read_log(tmp_path / "pi.log") if c["type"] != "start"]
+    cmds = [c["type"] for c in read_log(tmp_path / "pi.log") if c["type"] not in ("start", "probe", "auth")]
     # pi ends the run on the answer by itself (the abort is only a backstop), and each
     # question starts a fresh conversation
     assert cmds == ["get_state", "prompt", "abort", "new_session", "prompt", "abort", "new_session"]

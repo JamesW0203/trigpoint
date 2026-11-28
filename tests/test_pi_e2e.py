@@ -133,3 +133,60 @@ def test_pi_sends_an_invalid_answer_back_to_the_model(tmp_path, monkeypatch):
     results = [c for m in mock_anthropic.LOG[1]["messages"] if isinstance(m["content"], list)
                for c in m["content"] if c.get("type") == "tool_result"]
     assert results and results[0].get("is_error")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="sh wrapper")
+def test_the_users_own_pi_with_its_own_login_and_default_model(tmp_path, monkeypatch):
+    # what someone with pi already set up gets: their pi on PATH, their pi config dir with a
+    # login in auth.json and a default model, and no key given to Trigpoint at all
+    from tests import mock_anthropic
+    from trigpoint import agent_tools, config, runtime
+    from trigpoint.ai.llm import LLM
+    from trigpoint.backends.pi import PiBackend
+
+    monkeypatch.setenv("TRIGPOINT_HOME", E2E_HOME)
+    node, cli = runtime.find_node(), runtime.pi_cli()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "pi").write_text(f'#!/bin/sh\nexec "{node}" "{cli}" "$@"\n')
+    (bindir / "pi").chmod(0o755)
+    monkeypatch.delenv("TRIGPOINT_PI")
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    for k in list(os.environ):
+        if k.startswith("AWS_"):
+            monkeypatch.delenv(k)  # no ambient cloud credentials for pi to pick instead
+    mock = mock_anthropic.serve()
+    pi_home = tmp_path / "dot-pi"
+    pi_home.mkdir()
+    (pi_home / "models.json").write_text(json.dumps(
+        {"providers": {"anthropic": {"baseUrl": f"http://127.0.0.1:{mock.server_port}"}}}))
+    (pi_home / "auth.json").write_text(json.dumps({"anthropic": {"type": "api_key", "key": "sk-users-own"}}))
+    (pi_home / "settings.json").write_text(json.dumps({"defaultProvider": "anthropic",
+                                                       "defaultModel": "claude-sonnet-5-5"}))
+    (pi_home / "SYSTEM.md").write_text("MARKER-SYSTEM")  # the user's own prompts for their own pi
+    (pi_home / "APPEND_SYSTEM.md").write_text("MARKER-APPEND")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi_home))
+    monkeypatch.setenv("PI_OFFLINE", "1")
+    assert config.api_key() is None
+    answer = {"summary": "Charges cards.", "symbols": [], "calls": [], "links": []}
+    mock_anthropic.SUBMIT.clear()
+    mock_anthropic.SUBMIT[agent_tools.SUBMIT_MODULE] = answer
+    mock_anthropic.LOG.clear()
+    mock_anthropic.HEADERS.clear()
+    backend = PiBackend()
+    assert backend.runtime.local == bindir / "pi"
+    assert backend.has_credentials() and backend.model() == "anthropic/claude-sonnet-5-5"
+    llm = LLM(backend, tmp_path, size=1)
+    try:
+        got = llm.submit("Explain code.", "module", agent_tools.SUBMIT_MODULE, agent_tools.SUBMIT_TOOL_NAMES)
+    finally:
+        llm.close()
+        mock.shutdown()
+        mock_anthropic.SUBMIT.clear()
+    assert got == answer
+    assert mock_anthropic.LOG[0]["model"] == "claude-sonnet-5-5"  # the user's default model
+    assert mock_anthropic.HEADERS[0].get("x-api-key") == "sk-users-own"  # and the user's own login
+    system = json.dumps(mock_anthropic.LOG[0]["system"])
+    assert "Explain code." in system and "MARKER" not in system  # but Trigpoint's prompt, not theirs
+    declared = {t["name"] for t in mock_anthropic.LOG[0]["tools"]} - {"__pi_deferred_placeholder__"}
+    assert declared == set(agent_tools.SUBMIT_TOOL_NAMES)

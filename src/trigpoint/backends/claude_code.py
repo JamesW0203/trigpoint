@@ -265,7 +265,8 @@ class ClaudeCodeBackend(Backend):
     def runtime_snapshot(self) -> dict:
         path = claude_path()
         return {"state": "ready" if path else "error", "node": None, "pi": None, "claude": path,
-                "detail": "" if path else "没找到 claude 命令：先安装 Claude Code（npm i -g @anthropic-ai/claude-code），"
+                "detail": "" if path else "没找到 claude 命令：先安装 Claude Code（brew install --cask claude-code，"
+                                           "或 npm i -g @anthropic-ai/claude-code），"
                                            "或用 TRIGPOINT_CLAUDE 指定路径"}
 
     def has_credentials(self) -> bool:
