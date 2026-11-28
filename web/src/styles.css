@@ -245,7 +245,6 @@ aside {
 .ai-cov { color: var(--edge-inferred); margin-left: 2px; }
 .grp-ai { color: var(--edge-inferred); }  /* AI-written name: same purple as inferred edges */
 .grp-path { margin-left: 6px; font-weight: 400; color: var(--muted); font-size: 11px; }
-.precise.ai.ok::before { content: "AI"; font-size: 10px; color: var(--edge-inferred); font-weight: 700; }
 .precise.ai.off { color: var(--edge-inferred); border-color: var(--edge-inferred); }
 .precise.ai.off:hover { background: color-mix(in srgb, var(--edge-inferred) 10%, transparent); }
 .ai-chip { position: relative; }

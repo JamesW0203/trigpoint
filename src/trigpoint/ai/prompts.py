@@ -163,7 +163,7 @@ def module_prompt(repo: str, mod: dict, symbols: list[dict], source: str, sites:
             "handlers, registries/plugins, HTTP calls into this repository's own routes. Only include a link "
             "when the code makes it clear. `from` is a symbol id from the list above; `to` is the target's id or "
             "name; `line` and `quote` point at the source line (copy the code verbatim) that creates the link. "
-            "Do not repeat ordinary direct calls. Usually there are none: return [] then."]
+            "Do not repeat ordinary direct calls or imports. Usually there are none: return [] then."]
     return "\n".join(out)
 
 

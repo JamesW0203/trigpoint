@@ -444,3 +444,31 @@ def test_a_module_that_keeps_failing_stops_holding_up_its_directory(sample_root,
     assert any("Name each directory" in b["messages"][0]["content"] and "pkg:shop/payments" in
                b["messages"][0]["content"] for b in claude.LOG[n:])
     assert p.ai.pending["modules"] == 0 and p.ai.pending["groups"] == 0
+
+
+def test_a_dispatch_table_link_lands_on_the_line_that_names_the_target(tmp_path, claude):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "ops.py").write_text(
+        "from calc import add\n\n\ndef run(op, x):\n    handlers = {\n        \"add\": add,\n    }\n"
+        "    return handlers[op](x)\n")
+    (root / "calc.py").write_text("def add(x):\n    return x + 1\n")
+
+    def respond(body):
+        if "Name each directory" in body["messages"][0]["content"]:
+            return {"groups": []}
+        if "Module `ops`" not in body["messages"][0]["content"]:
+            return {"summary": "", "symbols": [], "calls": [], "links": []}
+        return {"summary": "", "symbols": [], "calls": [], "links": [
+            {"from": "ops.run", "to": "calc.add", "kind": "dispatch", "line": 8,
+             "quote": "return handlers[op](x)", "reason": "table dispatch"},
+            {"from": "ops", "to": "calc.add", "kind": "other", "line": 1,
+             "quote": "from calc import add", "reason": "an import, posing as a hidden link"},
+            {"from": "ops.run", "to": "calc.add", "kind": "dispatch", "line": 40,
+             "quote": "return handlers[op](x)", "reason": "past the end of the file"}]}
+
+    claude.RESPOND = respond
+    p = project_for(root)
+    explain(p)
+    rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
+    assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("ops.run", "calc.add", 6)]

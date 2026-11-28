@@ -603,7 +603,9 @@ class AiLayer:
                 try:
                     data = llm.json(prompts.system(), prompts.group_prompt(self.root.name, batch),
                                     prompts.GROUP_SCHEMA, max_tokens=4000)
-                except LLMError as e:
+                except Exception as e:
+                    if stop.is_set():
+                        return done, failed, False  # cut off by stop(), not a failure
                     self.errors.append(f"目录命名：{e}")
                     failed += len(batch)
                     continue
@@ -664,6 +666,11 @@ def _short_name(sid: str) -> str:
     return sid.replace("::", ".").replace("#", ".").split(".")[-1]
 
 
+# import statements in the languages Trigpoint indexes (Python, JS/TS, C/C++)
+IMPORT_LINE = re.compile(r"\s*(from\s+\S+\s+import\b|import\b|#\s*include\b|export\s+.*\bfrom\s+['\"]|"
+                         r"(const|let|var)\s+.*=\s*require\s*\()")
+
+
 def _names_target(lines: list[str], line: int, span: tuple[int, int], dst: str, kind: str) -> int | None:
     """The line that names the target: the cited one, or for tables and events the nearest one
     within a few lines inside `from`. That line is what the UI shows as evidence."""
@@ -673,7 +680,7 @@ def _names_target(lines: list[str], line: int, span: tuple[int, int], dst: str, 
         return line
     if kind not in NEARBY_KINDS:
         return None
-    lo, hi = max(span[0], line - NEARBY_LINES), min(span[1], line + NEARBY_LINES)
+    lo, hi = max(span[0], line - NEARBY_LINES), min(span[1], line + NEARBY_LINES, len(lines))  # index may lag the file
     near = [i for i in range(lo, hi + 1) if pat.search(lines[i - 1])]
     return min(near, key=lambda i: abs(i - line)) if near else None
 
@@ -725,6 +732,8 @@ def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[st
         if store.query("SELECT 1 FROM call_sites WHERE module=? AND line=? AND name=? LIMIT 1",
                        (mod["id"], line, _short_name(dst))):
             continue  # a direct call static analysis recorded: only a pick among its candidates may settle it
+        if IMPORT_LINE.match(lines[line - 1]):
+            continue  # an import: static analysis already has that edge
         seen_links.add((src, dst))
         out["links"].append({"src": src, "dst": dst, "kind": ln["kind"], "line": line,
                              "quote": lines[line - 1].strip()[:200], "reason": prompts.clean_text(ln.get("reason"), 300),
