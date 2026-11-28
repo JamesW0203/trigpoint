@@ -44,6 +44,11 @@ WHAT_IS_SENT = (
 )
 
 DEFAULT_BUDGET = 3.0
+MAX_CONSECUTIVE_FAILURES = 5  # network down, model missing…: stop instead of failing every module
+
+
+class Stopped(Exception):
+    """The user stopped the run; not a failure."""
 CONCURRENCY = int(os.environ.get("TRIGPOINT_AI_CONCURRENCY", "4"))
 
 
@@ -87,7 +92,17 @@ class Cache:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, kind TEXT, value TEXT, "
                           "model TEXT, at REAL)")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         self.conn.commit()
+
+    def get_meta(self, key: str) -> str | None:
+        with self._lock:
+            row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock, self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
 
     def get_many(self, keys: list[str]) -> dict[str, dict]:
         out: dict[str, dict] = {}
@@ -124,6 +139,7 @@ class Plan:
 
     def __init__(self, store: IndexStore, root: Path):
         self.store, self.root = store, root
+        self.indexed_at = store.get_meta("indexed_at")
         lang = prompts.output_language()
         # judged by file path like the UI: a Python id drops non-package directories (tests/x/app.py is `x.app`)
         self.modules = [m for m in store.query("SELECT * FROM symbols WHERE kind='module' ORDER BY id")
@@ -244,7 +260,7 @@ class AiLayer:
     def _show(self, plan: Plan) -> None:
         """Materialise what is cached for an existing plan (no re-reading the repository)."""
         with self._lock:
-            if enabled(self.root):
+            if enabled(self.root) and self.store.get_meta("indexed_at") == plan.indexed_at:  # else re-indexed: wait for the final refresh
                 self._materialise(plan, self.cache.get_many(list(plan.module_keys.values())),
                                   self.cache.get_many(list(plan.group_keys.values())))
 
@@ -268,7 +284,7 @@ class AiLayer:
                     notes.append({"id": sid, "kind": "symbol", "summary": text, "model": model})
             for p in res.get("picks") or []:
                 site = sites.get((mid, p["caller"], p["line"], p["name"]))
-                if site is None or p["target"] not in known:
+                if site is None or p["target"] not in known or p["target"] == p["caller"]:
                     continue  # the site is resolved now (e.g. by SCIP) or the code moved
                 if site["tier"] == "ambiguous" and p["target"] not in (site["targets"] or "").split("\n"):
                     continue
@@ -309,16 +325,28 @@ class AiLayer:
         return round(tin / 1e6 * p[0] + tout / 1e6 * p[1], 2)
 
     # -- run ---------------------------------------------------------------------
-    def start(self) -> bool:
-        """Fill in what the cache lacks, in the background. False if it can't run now."""
+    def _paused(self) -> bool:
+        """A run stopped at its budget: automatic starts wait for the user to say continue."""
+        return self.cache.get_meta("paused") == "1"
+
+    def start(self, auto: bool = False) -> bool:
+        """Fill in what the cache lacks, in the background. False if it can't run now.
+
+        ``auto`` (startup, re-index, key saved) does not resume a run the budget paused;
+        only the user's explicit enable/continue does."""
         if self.state == "running" or not enabled(self.root):
+            return False
+        if auto and self._paused():
+            self.state = "paused"
+            self.detail = self.detail or "上次运行达到预算后暂停了，点“继续”再跑"
             return False
         if not config.api_key():
             self.state, self.detail = "no_key", "没有 Anthropic API key"
             return False
         self.state, self.detail = "running", "准备中"
-        self._stop.clear()
-        self._thread = threading.Thread(target=self.run, daemon=True, name="trigpoint-ai")
+        stop = threading.Event()  # each run has its own: a stopped run that is still finishing stays stopped
+        self._stop = stop
+        self._thread = threading.Thread(target=self.run, args=(stop,), daemon=True, name="trigpoint-ai")
         self._thread.start()
         return True
 
@@ -329,32 +357,35 @@ class AiLayer:
         if self._thread is not None:
             self._thread.join(timeout)
 
-    def run(self) -> dict | None:
+    def run(self, stop: threading.Event | None = None) -> dict | None:
         """Blocking. Returns the run's record, or None on error."""
+        if stop is None:
+            stop = self._stop = threading.Event()
         with self._run_lock:
+            if stop.is_set():
+                return None  # stopped before it got the lock
             try:
                 self.state = "running"
-                self._stop.clear()
                 self.errors = []
-                record = self._run()
-                return record
+                self.cache.set_meta("paused", "0")
+                return self._run(stop)
             except Exception as e:  # surfaced in the UI and the CLI
                 self.state, self.detail = "error", str(e)
                 return None
 
-    def _wait_for_precise(self) -> None:
+    def _wait_for_precise(self, stop: threading.Event) -> None:
         # SCIP settles most ambiguous call sites for free; ask the model only about what's left.
         deadline = time.time() + 15 * 60
         while (self.precise is not None and self.precise.state in ("installing", "running")
-               and time.time() < deadline and not self._stop.is_set()):
+               and time.time() < deadline and not stop.is_set()):
             self.detail = "等精确解析完成"
             time.sleep(1)
 
-    def _run(self) -> dict:
+    def _run(self, stop: threading.Event) -> dict:
         key = config.api_key()
         if not key:
             raise LLMError("没有 Anthropic API key")
-        self._wait_for_precise()
+        self._wait_for_precise(stop)
         plan = self.refresh(estimate=True)
         mod_hits = self.cache.get_many(list(plan.module_keys.values()))
         todo_m = sorted((mid for mid, k in plan.module_keys.items() if k not in mod_hits),
@@ -364,7 +395,7 @@ class AiLayer:
         cap = budget()
         t0 = time.time()
         self.progress = {"done": 0, "total": len(todo_m) + (1 if plan.group_keys else 0)}
-        done_m = failed = 0
+        done_m = failed = streak = 0
         paused = False
         if todo_m:
             self.detail = f"解释模块 0/{len(todo_m)}"
@@ -372,12 +403,12 @@ class AiLayer:
                 queue = list(todo_m)
                 running: dict = {}
                 while queue or running:
-                    while queue and len(running) < CONCURRENCY and not paused and not self._stop.is_set():
+                    while queue and len(running) < CONCURRENCY and not paused and not stop.is_set():
                         if usage.budget_usd >= cap:
                             paused = True
                             break
                         mid = queue.pop(0)
-                        running[pool.submit(self._explain_module, llm, plan, mid)] = mid
+                        running[pool.submit(self._explain_module, llm, plan, mid, stop)] = mid
                     if not running:
                         break
                     finished, _ = wait(running, return_when=FIRST_COMPLETED)
@@ -386,19 +417,23 @@ class AiLayer:
                         try:
                             self.cache.put(plan.module_keys[mid], "module", f.result(), llm.model)
                             done_m += 1
+                            streak = 0
+                        except Stopped:
+                            continue
                         except Exception as e:
                             failed += 1
+                            streak += 1
                             self.errors.append(f"{mid}: {e}")
-                            if isinstance(e, LLMError) and "key" in str(e):
-                                queue.clear()  # a bad key fails every request: stop now
+                            if (isinstance(e, LLMError) and "key" in str(e)) or streak >= MAX_CONSECUTIVE_FAILURES:
+                                queue.clear()  # a bad key, no network, no such model: every request would fail
                         self.progress = {**self.progress, "done": done_m + failed}
                         self.detail = f"解释模块 {done_m + failed}/{len(todo_m)}"
-                        if done_m and done_m % 20 == 0:
+                        if done_m and done_m % 20 == 0 and not stop.is_set():
                             self._show(plan)  # let the map fill in while the run continues
         done_g = failed_g = 0
-        if not paused and not self._stop.is_set() and plan.group_keys:
+        if not paused and not stop.is_set() and plan.group_keys and streak < MAX_CONSECUTIVE_FAILURES:
             self.detail = "给目录起名"
-            done_g, failed_g, paused = self._name_groups(llm, plan, cap)
+            done_g, failed_g, paused = self._name_groups(llm, plan, cap, stop)
             self.progress = {**self.progress, "done": self.progress["total"]}
         self.refresh()
         record = {"at": time.time(), "seconds": round(time.time() - t0, 1), "model": llm.model,
@@ -406,9 +441,13 @@ class AiLayer:
                   "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
                   "cost_usd": usage.cost_usd}
         self.last_run = record
-        if paused:
+        if stop.is_set():
+            self.state, self.detail = "idle", "已停止"
+        elif paused:
+            self.cache.set_meta("paused", "1")
             self.state = "paused"
-            self.detail = f"已达到本次预算 ${cap:g}，还有 {self.pending['modules']} 个模块没解释"
+            self.detail = (f"已达到本次预算 ${cap:g}，还有 {self.pending['modules']} 个模块、"
+                           f"{self.pending['groups']} 个目录没解释")
         elif (failed or failed_g) and not (done_m or done_g):
             self.state, self.detail = "error", self.errors[-1] if self.errors else "全部失败"
         else:
@@ -439,9 +478,9 @@ class AiLayer:
                 break
         return sites
 
-    def _explain_module(self, llm: LLM, plan: Plan, mid: str) -> dict:
-        if self._stop.is_set():
-            raise LLMError("已停止")
+    def _explain_module(self, llm: LLM, plan: Plan, mid: str, stop: threading.Event) -> dict:
+        if stop.is_set():
+            raise Stopped()
         store = self.store
         mod = next(m for m in plan.modules if m["id"] == mid)
         source = plan.sources.get(mid, "")
@@ -459,10 +498,10 @@ class AiLayer:
         prompt = prompts.module_prompt(self.root.name, mod, symbols, source, sites, summarize)
         data = llm.json(prompts.system(), prompt, prompts.MODULE_SCHEMA,
                         max_tokens=min(16000, 4000 + 150 * (len(summarize) + len(sites))))
-        return _check_module(data, mod, symbols, summarize, sites, lines, store, llm.model)
+        return _check_module(data, mod, symbols, summarize, sites, lines, store, llm.model, cut)
 
     # -- directories ---------------------------------------------------------------
-    def _name_groups(self, llm: LLM, plan: Plan, cap: float) -> tuple[int, int, bool]:
+    def _name_groups(self, llm: LLM, plan: Plan, cap: float, stop: threading.Event) -> tuple[int, int, bool]:
         """Returns (named, failed, paused by the budget)."""
         grp_hits = self.cache.get_many(list(plan.group_keys.values()))
         todo = [gid for gid, k in plan.group_keys.items() if k not in grp_hits]
@@ -478,7 +517,7 @@ class AiLayer:
         for depth in sorted(by_depth, reverse=True):  # leaves first, so parents see their children's names
             ids = sorted(by_depth[depth])
             for i in range(0, len(ids), prompts.GROUP_BATCH):
-                if self._stop.is_set():
+                if stop.is_set():
                     return done, failed, False
                 if llm.usage.budget_usd >= cap:
                     return done, failed, True
@@ -543,20 +582,22 @@ def _short_name(sid: str) -> str:
     return sid.replace("::", ".").replace("#", ".").split(".")[-1]
 
 
-def _names_target(lines: list[str], line: int, span: tuple[int, int], dst: str, kind: str) -> bool:
-    """The target's name must appear on the cited line (or close by, inside `from`, for tables and events)."""
+def _names_target(lines: list[str], line: int, span: tuple[int, int], dst: str, kind: str) -> int | None:
+    """The line that names the target: the cited one, or for tables and events the nearest one
+    within a few lines inside `from`. That line is what the UI shows as evidence."""
     name = _short_name(dst)
     pat = re.compile(rf"(?<![A-Za-z0-9_$]){re.escape(name)}(?![A-Za-z0-9_$])")
     if pat.search(lines[line - 1]):
-        return True
+        return line
     if kind not in NEARBY_KINDS:
-        return False
+        return None
     lo, hi = max(span[0], line - NEARBY_LINES), min(span[1], line + NEARBY_LINES)
-    return any(pat.search(lines[i - 1]) for i in range(lo, hi + 1))
+    near = [i for i in range(lo, hi + 1) if pat.search(lines[i - 1])]
+    return min(near, key=lambda i: abs(i - line)) if near else None
 
 
 def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[str], sites: list[dict],
-                  lines: list[str], store: IndexStore, model: str) -> dict:
+                  lines: list[str], store: IndexStore, model: str, cut: int | None = None) -> dict:
     """Keep only what the index can back up (see prompts.py)."""
     own = {s["id"] for s in symbols} | {mod["id"]}
     wanted = set(summarize)
@@ -591,13 +632,14 @@ def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[st
         if src not in own or ln.get("kind") not in prompts.LINK_KINDS:
             continue
         line = prompts.quote_matches(lines, int(ln.get("line") or 0), ln.get("quote") or "")
-        if line is None or not span[src][0] <= line <= span[src][1]:
-            continue  # the cited code isn't there, or not inside `from`: drop rather than trust it
+        if line is None or not span[src][0] <= line <= span[src][1] or (cut is not None and line > cut):
+            continue  # not there, not inside `from`, or in code the model never saw: drop rather than trust it
         dst = _resolve_target(store, ln.get("to") or "")
         if dst is None or dst == src or (src, dst) in seen_links:
             continue
-        if not _names_target(lines, line, span[src], dst, ln["kind"]):
-            continue  # the cited line has nothing to do with the target
+        line = _names_target(lines, line, span[src], dst, ln["kind"])
+        if line is None or (cut is not None and line > cut):
+            continue  # the cited code has nothing to do with the target
         seen_links.add((src, dst))
         out["links"].append({"src": src, "dst": dst, "kind": ln["kind"], "line": line,
                              "quote": lines[line - 1].strip()[:200], "reason": prompts.clean_text(ln.get("reason"), 300),

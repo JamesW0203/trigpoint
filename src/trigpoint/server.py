@@ -70,7 +70,7 @@ class Project:
     def start_ai(self) -> None:
         """Explain what the cache doesn't cover yet, in the background, if turned on here."""
         if self.ai.enabled():
-            self.ai.start()
+            self.ai.start(auto=True)  # never resumes a run the budget paused
 
     def start_precise(self) -> None:
         """Run the SCIP pass in the background if the user turned it on."""

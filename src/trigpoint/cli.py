@@ -154,7 +154,7 @@ def cmd_serve(args) -> int:
     else:
         print(_c("2", "  精确   未开启：在页面右上角开启，或运行 trigpoint precise"))
 
-    from trigpoint import ai
+    from trigpoint import ai, precise
     if project.ai.enabled():
         project.start_ai()
         if project.ai.state == "running":
@@ -283,15 +283,28 @@ def cmd_precise(args) -> int:
     return 0
 
 
+def _post(url: str) -> dict:
+    req = urllib.request.Request(url, data=b"{}", method="POST",
+                                 headers={"X-Trigpoint": "1", "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read())
+
+
 def cmd_explain(args) -> int:
     """Turn AI explanations on for this repo and fill the cache now (or turn them off)."""
-    from trigpoint import ai
+    from trigpoint import ai, precise
     from trigpoint.server import Project
 
     root = _resolve_root(args.path)
     if args.off:
         ai.set_enabled(root, False)
-        Project(root).ai.refresh()
+        url = _running_instance(root)
+        try:
+            if not url:
+                raise OSError
+            _post(f"{url}/api/ai/disable")  # the open map clears itself
+        except Exception:
+            Project(root).ai.refresh()
         print(f"{root}: 已关闭 AI 解释（缓存保留，重新开启不会再花钱）。")
         return 0
     if ai.globally_off():
@@ -300,10 +313,25 @@ def cmd_explain(args) -> int:
     if not config.api_key():
         print("trigpoint: 没有 Anthropic API key：先运行 trigpoint set-key。")
         return 1
+    url = _running_instance(root)
+    if url:
+        # one process per repo: let the open map do the run, so the two don't race on the cache
+        try:
+            st = _post(f"{url}/api/ai/enable")
+        except Exception as e:
+            print(f"trigpoint: 通知正在运行的 Trigpoint（{url}）失败：{e}")
+            return 1
+        print(f"Trigpoint 已经在为 {root} 运行：AI 解释已开启，进度在页面右上角（{url}）。"
+              f"当前状态：{st.get('detail') or st.get('state')}")
+        return 0
     project = Project(root)
     project.ensure_index(progress=_progress)
-    ai.set_enabled(root, True)
-    project.ai.refresh()
+    if precise.enabled() and not project.store.precise_info():
+        # SCIP settles most ambiguous call sites for free; only ask the model about what is left
+        print("先跑精确解析（SCIP），省掉能确定的调用点…")
+        if project.precise.run() is None:
+            print(f"  精确解析失败，继续：{project.precise.detail}")
+    project.ai.refresh(estimate=True)
     p = project.ai.pending
     est = f"，预计约 ${p['est_usd']:.2f}" if p["est_usd"] is not None else ""
     print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录{est}"
@@ -312,8 +340,19 @@ def cmd_explain(args) -> int:
         print("  不知道这个模型的价格：预算按已知最贵的模型折算，花费显示为未知。")
     print(ai.WHAT_IS_SENT)
     if p["modules"] == 0 and p["groups"] == 0:
+        ai.set_enabled(root, True)
+        project.ai.refresh()
         print("全部命中缓存，不需要调用模型。")
         return 0
+    if not args.yes and sys.stdin.isatty():
+        try:
+            ans = input("开始吗？[Y/n] ").strip().lower()
+        except EOFError:
+            ans = "n"
+        if ans not in ("", "y", "yes", "是"):
+            print("已取消，没有发送任何内容。")
+            return 1
+    ai.set_enabled(root, True)
     last = ""
 
     def watch():
@@ -436,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--json", action="store_true", help="输出 JSON 摘要")
     if cmd == "explain":
         parser.add_argument("--off", action="store_true", help="在这个仓库关闭 AI 解释")
+        parser.add_argument("--yes", "-y", action="store_true", help="不确认，直接开始")
     args = parser.parse_args(argv)
 
     try:

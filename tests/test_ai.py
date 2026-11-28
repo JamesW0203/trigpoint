@@ -263,3 +263,45 @@ def test_unknown_model_still_has_a_budget(sample_root, claude, monkeypatch):
     rec = explain(p)
     assert p.ai.status()["priced"] is False
     assert p.ai.state == "paused" and rec["modules"] == 1 and rec["cost_usd"] is None
+
+
+def test_stop_is_not_a_failure(sample_root, claude, monkeypatch):
+    import threading
+    gate = threading.Event()
+
+    def respond(body):
+        gate.wait(5)
+        return mock_claude.default_respond(body)
+
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+    claude.RESPOND = respond
+    p = project_for(sample_root)
+    ai.set_enabled(p.root, True)
+    assert p.ai.start() is True
+    for _ in range(100):
+        if claude.LOG:
+            break
+        gate.wait(0.05)
+    p.ai.stop()
+    gate.set()
+    p.ai.wait(10)
+    st = p.ai.status()
+    assert st["state"] == "idle" and "停止" in st["detail"]
+    assert not st["errors"] and (st["last_run"] or {}).get("failed", 0) == 0
+    assert p.ai.pending["modules"] > 0  # what it didn't get to is still pending
+
+
+def test_a_budget_pause_survives_a_restart(sample_root, claude, monkeypatch):
+    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "0.001")
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+    p = project_for(sample_root)
+    explain(p)
+    assert p.ai.state == "paused"
+    n = len(claude.LOG)
+    q = project_for(sample_root)  # a new server process
+    assert q.ai.start(auto=True) is False and q.ai.state == "paused"
+    assert len(claude.LOG) == n
+    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "10")
+    assert q.ai.start() is True  # the user's "continue"
+    q.ai.wait(30)
+    assert q.ai.state == "done" and not q.ai._paused()
