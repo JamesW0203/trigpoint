@@ -51,7 +51,14 @@ RATE_LIMIT_WAIT = 15  # seconds, times the attempt, before a rate-limited module
 
 class Stopped(Exception):
     """The user stopped the run; not a failure."""
-CONCURRENCY = int(os.environ.get("TRIGPOINT_AI_CONCURRENCY", "4"))
+def _concurrency() -> int:
+    try:
+        return max(1, int(os.environ.get("TRIGPOINT_AI_CONCURRENCY", "4")))
+    except ValueError:
+        return 4
+
+
+CONCURRENCY = _concurrency()
 
 
 def globally_off() -> bool:
@@ -398,7 +405,7 @@ class AiLayer:
         self._stop.set()
         llm = self._llm
         if llm is not None:
-            llm.close()  # requests in flight fail now instead of running to the end
+            llm.close()  # usually fails requests in flight at once; the run doesn't wait for the rest
 
     def wait(self, timeout: float | None = None) -> None:
         if self._thread is not None:
@@ -457,7 +464,10 @@ class AiLayer:
                 running: dict = {}
                 while queue or running:
                     if stop.is_set():
-                        break  # requests in flight were cut off by stop(); don't wait for them
+                        # stop() closed the client, which usually fails requests in flight at once;
+                        # give answers about to land a moment to be kept, then leave without them
+                        wait(running, timeout=1)
+                        break
                     while queue and len(running) < CONCURRENCY and not paused:
                         if usage.budget_usd >= cap:
                             paused = True

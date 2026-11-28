@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -140,6 +140,7 @@ interface Laid {
 export function MapView({ overview, moduleView, hideTests, showAmbiguous, showInferred, selected, onSelect, onOpenModule }: Props) {
   const [laid, setLaid] = useState<Laid>({ nodes: [], edges: [] });
   const { fitView } = useReactFlow();
+  const fitted = useRef("");
 
   // ---- layout (expensive: only when the graph itself changes) -------------
   useEffect(() => {
@@ -151,7 +152,13 @@ export function MapView({ overview, moduleView, hideTests, showAmbiguous, showIn
       else return;
       if (!cancelled) {
         setLaid(result);
-        setTimeout(() => fitView({ padding: 0.08, duration: 300 }), 30);
+        // Re-fit only when the set of nodes changes: AI notes landing mid-run must not yank the
+        // viewport back while someone is zoomed in.
+        const shape = result.nodes.map((n) => n.id).sort().join("\n");
+        if (shape !== fitted.current) {
+          fitted.current = shape;
+          setTimeout(() => fitView({ padding: 0.08, duration: 300 }), 30);
+        }
       }
     })();
     return () => {

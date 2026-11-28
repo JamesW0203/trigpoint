@@ -570,3 +570,26 @@ def test_off_and_straight_back_on_really_runs(sample_root, claude, monkeypatch):
     assert c.post("/api/ai/enable", headers=H).json()["state"] == "running"
     p.ai.wait(30)
     assert p.ai.state == "done" and p.ai.pending["modules"] == 0
+
+
+def test_links_in_a_javascript_repo(tmp_path, claude):
+    (tmp_path / "calc.js").write_text("function addNumbers(x) {\n  return x + 1;\n}\nmodule.exports = { addNumbers };\n")
+    (tmp_path / "ops.js").write_text("const { addNumbers } = require('./calc');\n\nfunction run(xs) {\n"
+                                     "  return xs.map(addNumbers);\n}\nmodule.exports = { run };\n")
+
+    def respond(body):
+        if "Name each directory" in body["messages"][0]["content"]:
+            return {"groups": []}
+        if "Module `ops.js`" not in body["messages"][0]["content"]:
+            return {"summary": "", "symbols": [], "calls": [], "links": []}
+        return {"summary": "", "symbols": [], "calls": [], "links": [
+            {"from": "ops.js#run", "to": "addNumbers", "kind": "callback", "line": 4,
+             "quote": "return xs.map(addNumbers);", "reason": "passed to map"},
+            {"from": "ops.js", "to": "calc.js#addNumbers", "kind": "other", "line": 1,
+             "quote": "const { addNumbers } = require('./calc');", "reason": "a require, posing as a hidden link"}]}
+
+    claude.RESPOND = respond
+    p = project_for(tmp_path)
+    explain(p)
+    rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
+    assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("ops.js#run", "calc.js#addNumbers", 4)]
