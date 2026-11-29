@@ -401,6 +401,9 @@ class AiLayer:
                 self.state = "running"
                 self.errors = []
                 return self._run(stop, auto)
+            except AuthError as e:  # the agent was just installed, and has no login yet
+                self.state, self.detail = "no_login", str(e)
+                return None
             except Exception as e:  # surfaced in the UI and the CLI
                 self.state, self.detail = "error", str(e)
                 return None

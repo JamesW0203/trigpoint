@@ -148,7 +148,7 @@ pi                             # 第一次运行，输入 /login 登录一个模
 2. 不够或没有，就从 nodejs.org 下载官方便携版 Node 24 LTS，按官方 SHASUMS256 校验后解压；
 3. 用包内自带的 lockfile 执行 `npm ci --ignore-scripts` 安装锁定版本的 pi（目前 1.7.0），所有人装到的依赖完全一致。
 
-这些只在你第一次点“开启问答”时发生（约 200 MB，网络正常时十几秒），之后启动直接可用；不开问答就不会下载任何东西。也可以用 `trigpoint setup-agent` 提前装好。即使本机有 pi，也可以用 `TRIGPOINT_PI=bundled` 强制用内置的这份。地图本身完全不依赖 Node。
+这些只在你第一次点“开启问答”时发生（约 200 MB，网络正常时十几秒），之后启动直接可用；不开问答、也不开 AI 解释，就不会下载任何东西。也可以用 `trigpoint setup-agent` 提前装好。即使本机有 pi，也可以用 `TRIGPOINT_PI=bundled` 强制用内置的这份。地图本身完全不依赖 Node。
 
 **模型和登录。** 默认用 pi 自己的默认模型和登录，Trigpoint 不替你选模型、不存 key。想让 Trigpoint 用别的模型，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`）。pi 还没有能用的模型时，在终端里登录好，再点页面上的“我已经在终端登录好了”。想给 Trigpoint 单独一个 pi 配置目录，设 `TRIGPOINT_PI_AGENT_DIR`。
 

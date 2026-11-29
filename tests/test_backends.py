@@ -279,6 +279,7 @@ def test_pi_answers_through_the_submit_tool_and_keeps_its_process(tmp_path, monk
     # question starts a fresh conversation
     assert cmds == ["get_state", "prompt", "abort", "new_session", "prompt", "abort", "new_session"]
     assert llm.usage.calls == 2 and llm.usage.input_tokens == 210 and llm.usage.output_tokens == 40
+    assert llm.model == "anthropic/claude-haiku-5-5"  # answers are labelled with the model pi used
 
 
 def test_an_invalid_answer_is_not_taken(tmp_path):
@@ -493,7 +494,8 @@ def test_claude_code_answers_questions(tmp_path, claude_cli):
     assert {"type": "tool", "id": "t1", "name": "tp_grep", "input": {"pattern": "x"}} in events  # prefix stripped
     assert "".join(e["delta"] for e in events if e["type"] == "text_delta") == "答案是 `shop.api.checkout`"
     [usage] = [e for e in events if e["type"] == "usage"]
-    assert usage == {"type": "usage", "input_tokens": 100, "output_tokens": 30}  # tokens only: the cost is the agent's
+    # tokens and the model that answered; what it cost is the agent's business
+    assert usage == {"type": "usage", "input_tokens": 100, "output_tokens": 30, "model": "claude-sonnet-5-5"}
     assert again[-1]["type"] == "done"
     assert len(read_log(claude_cli)) == 1  # the follow-up stayed in the same conversation
 

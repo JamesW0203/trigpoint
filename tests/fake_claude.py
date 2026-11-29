@@ -42,7 +42,7 @@ if os.environ.get("FAKE_CLAUDE_LOG"):
     with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as f:
         f.write(json.dumps({"argv": argv, "tools": tools, "cwd": os.getcwd()}) + "\n")
 submit = next((t for t in tools if t.startswith("tp_submit_")), None)
-model = opt("--model")
+model = opt("--model") or "claude-sonnet-5-5"  # Claude Code's own default unless told
 emit({"type": "system", "subtype": "init", "tools": [f"mcp__trigpoint__{t}" for t in tools], "model": model})
 usage = {"input_tokens": 90, "output_tokens": 30, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 0}
 

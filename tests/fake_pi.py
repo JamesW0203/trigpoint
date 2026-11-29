@@ -71,7 +71,8 @@ for raw in sys.stdin.buffer:
             bad = {"summary": "Does thi"}  # e.g. cut off by the token limit
             attempts = [bad] * 5 if "garbage" in cmd["message"] else [bad, good] if "retry" in cmd["message"] else [good]
             for n, args in enumerate(attempts):
-                emit({"type": "message_end", "message": {"role": "assistant", "model": "claude-haiku-5-5",
+                emit({"type": "message_end", "message": {"role": "assistant", "provider": "anthropic",
+                                                         "model": "claude-haiku-5-5",
                                                          "usage": usage, "stopReason": "toolUse"}})
                 emit({"type": "tool_execution_start", "toolCallId": f"s{n}", "toolName": submit, "args": args})
                 ok = args is good

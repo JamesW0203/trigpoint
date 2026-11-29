@@ -199,7 +199,10 @@ class PiSession(Session):
                     inp = int(u.get("input") or 0) + int(u.get("cacheRead") or 0) + int(u.get("cacheWrite") or 0)
                     out = int(u.get("output") or 0)
                     if inp or out:  # an aborted turn ends with an empty message: no request
-                        yield {"type": "usage", "input_tokens": inp, "output_tokens": out}
+                        answered = (f"{m['provider']}/{m['model']}"
+                                    if m.get("provider") and m.get("model") else None)
+                        yield {"type": "usage", "input_tokens": inp, "output_tokens": out,
+                               **({"model": answered} if answered else {})}
                     if m.get("stopReason") == "error":
                         last_error = m.get("errorMessage") or "模型调用出错"
             elif t == "auto_retry_start":

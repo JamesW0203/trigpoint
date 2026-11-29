@@ -194,6 +194,8 @@ class LLM:
                         session.abort()  # the answer is in (pi already stops by itself): no other turn
                 elif t == "usage":
                     self.usage.add(int(ev.get("input_tokens") or 0), int(ev.get("output_tokens") or 0))
+                    if ev.get("model"):
+                        self.model = ev["model"]  # what answered, e.g. Claude Code's own default
                 elif t == "error":
                     err = ev.get("message") or "模型调用出错"
             if self._closed:

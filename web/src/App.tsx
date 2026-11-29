@@ -29,10 +29,10 @@ export function App() {
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const setAgentStatus = useCallback(
-    (a: Status["agent"]) => setStatus((st) => (st ? { ...st, agent: a } : st)),
-    [],
-  );
+  const setAgentStatus = useCallback((a: Status["agent"]) => {
+    setStatus((st) => (st ? { ...st, agent: a } : st));
+    api.status().then(setStatus, () => undefined); // a new login can start AI explanations too
+  }, []);
 
   const load = useCallback(() => {
     api.status().then(setStatus, (e) => setError(String(e)));

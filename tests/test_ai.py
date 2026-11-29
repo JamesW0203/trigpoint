@@ -594,3 +594,19 @@ def test_logging_in_and_rechecking_starts_a_waiting_run(sample_root, claude, mon
     assert c.post("/api/agent/recheck", headers=H).json()["agent"]["logged_in"]
     p.ai.wait(30)
     assert p.ai.state == "done" and claude.LOG
+
+
+def test_a_missing_login_found_after_installing_the_agent_asks_to_log_in(sample_root, claude, monkeypatch):
+    # e.g. the bundled pi was only just downloaded: its login can only be checked now
+    ready = {"v": False}
+    monkeypatch.setattr(mock_claude.FakeBackend, "ready", lambda self: ready["v"])
+    monkeypatch.setattr(mock_claude.FakeBackend, "preparing", lambda self: not ready["v"])
+    monkeypatch.setattr(mock_claude.FakeBackend, "prepare_async", lambda self: ready.update(v=True))
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
+    p = project_for(sample_root)
+    ai.set_enabled(p.root, True)
+    assert p.ai.start() is True  # not installed yet: nothing to check the login with
+    p.ai.wait(30)
+    assert p.ai.state == "no_login" and not claude.LOG
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", True)
+    assert p.ai.status()["state"] == "idle"  # logged in now: ready to go again

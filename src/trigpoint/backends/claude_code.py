@@ -125,6 +125,7 @@ class ClaudeSession(Session):
         reported: set[str] = set()  # messages whose final usage was already yielded
         current: str | None = None  # the message being streamed
         names: dict[str, str] = {}  # tool_use id -> tool name, to label the results
+        model: str | None = None  # the model that answered, as Claude Code reports it
         while True:
             try:
                 ev = events.get(timeout=1)
@@ -139,7 +140,7 @@ class ClaudeSession(Session):
             if t == "_exit":
                 rest = {k: v for k, v in usage.items() if k not in reported}
                 if rest:
-                    yield self._usage_event(rest)
+                    yield self._usage_event(model, rest)
                 if not self._aborted:
                     tail = " / ".join(self.stderr_tail[-3:])
                     yield {"type": "error", "message": "Claude Code 意外退出" + (f"：{tail}" if tail else "")}
@@ -153,6 +154,7 @@ class ClaudeSession(Session):
                 elif e.get("type") == "message_start":
                     msg = e.get("message") or {}
                     current = msg.get("id")
+                    model = msg.get("model") or model
                     if current:
                         usage[current] = dict(msg.get("usage") or {})
                 elif e.get("type") == "message_delta" and current and e.get("usage"):
@@ -160,9 +162,10 @@ class ClaudeSession(Session):
                     # included); report it now, since Trigpoint may end the process right after
                     usage[current].update({k: v for k, v in e["usage"].items() if v is not None})
                     reported.add(current)
-                    yield self._usage_event({current: usage[current]})
+                    yield self._usage_event(model, {current: usage[current]})
             elif t == "assistant":
                 m = ev.get("message") or {}
+                model = m.get("model") or model
                 if m.get("id") and m.get("usage") and m["id"] not in usage:
                     usage[m["id"]] = dict(m["usage"])  # without partial messages: the best there is
                 for block in m.get("content") or []:
@@ -183,9 +186,9 @@ class ClaudeSession(Session):
                 if reported:  # usage went out per message: add what is left
                     rest = {k: v for k, v in usage.items() if k not in reported}
                     if rest:
-                        yield self._usage_event(rest)
+                        yield self._usage_event(model, rest)
                 else:  # the turn's totals
-                    yield self._usage_event({"turn": ev.get("usage") or {}})
+                    yield self._usage_event(model, {"turn": ev.get("usage") or {}})
                 if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                     errs = ev.get("errors") or []
                     yield {"type": "error", "message": str(ev.get("result") or "; ".join(map(str, errs))
@@ -194,11 +197,11 @@ class ClaudeSession(Session):
                 return
 
     @staticmethod
-    def _usage_event(usage: dict[str, dict]) -> dict:
+    def _usage_event(model: str | None, usage: dict[str, dict]) -> dict:
         inp = sum(int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
                   + int(u.get("cache_creation_input_tokens") or 0) for u in usage.values())
         out = sum(int(u.get("output_tokens") or 0) for u in usage.values())
-        return {"type": "usage", "input_tokens": inp, "output_tokens": out}
+        return {"type": "usage", "input_tokens": inp, "output_tokens": out, **({"model": model} if model else {})}
 
     def reset(self) -> None:
         self._aborted = False

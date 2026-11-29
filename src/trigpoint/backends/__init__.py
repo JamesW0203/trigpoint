@@ -17,8 +17,9 @@ Sessions yield normalised events:
   is False when the tool failed, e.g. arguments that don't match its schema; ``answer`` is a submit
   tool's arguments as the plugin accepted them, when the backend reports them)
 * ``{"type": "status", "text": str}``
-* ``{"type": "usage", "input_tokens": int, "output_tokens": int}`` (what each request cost is the
-  agent's business: an API key, a subscription or a coding plan)
+* ``{"type": "usage", "input_tokens": int, "output_tokens": int, "model": str}`` (``model``, the one
+  that answered, when the agent says; what the request cost is the agent's business: an API key,
+  a subscription or a coding plan)
 * ``{"type": "error", "message": str}``
 * ``{"type": "done", "aborted": bool}`` (always last)
 """
