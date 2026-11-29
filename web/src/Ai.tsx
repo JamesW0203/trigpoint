@@ -103,7 +103,8 @@ export function AiBox({
         },
         (e) => !stopped && setErr(String(e)),
       );
-    go(retry > 0);
+    // a short pause first, so clicking across the map on the way somewhere sends nothing
+    timer = window.setTimeout(() => go(retry > 0), retry > 0 ? 0 : 450);
     return () => {
       stopped = true;
       window.clearTimeout(timer);
@@ -178,7 +179,7 @@ export function AiBox({
         </div>
       )}
       {id === r.target && (r.edges ?? 0) > 0 && (
-        <p className="small inferred-word">AI 在这个模块里补了 {r.edges} 条推断边（紫色点线）。</p>
+        <p className="small inferred-word">AI 在这个模块里补了 {r.edges} 条推断边（紫色点线），放大进入模块可以看到。</p>
       )}
     </>
   );
