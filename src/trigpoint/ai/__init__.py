@@ -35,6 +35,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, wait
 from pathlib import Path
 
 from trigpoint import agent_tools, config, graph
+from trigpoint.agent import runtime_note
 from trigpoint.ai import prompts
 from trigpoint.ai.llm import LLM, AuthError, ContentError, LLMError, RateLimited, Usage, model_override
 from trigpoint.backends import Backend
@@ -261,6 +262,8 @@ class AiLayer:
             "errors": self.errors[-5:],
             "model": self.model(),
             "what_is_sent": self.what_is_sent(),
+            # turning AI explanations on installs the agent first if it isn't there (pi: ~200 MB)
+            "runtime_note": runtime_note(self.backend) if self.backend and not self.backend.ready() else "",
         }
 
     def _login_hint(self) -> str:
@@ -519,7 +522,8 @@ class AiLayer:
         record = {"at": time.time(), "seconds": round(time.time() - t0, 1), "model": llm.model,
                   "modules": done_m, "groups": done_g, "failed": failed + failed_g, "calls": usage.calls,
                   "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}
-        self.last_run = record
+        if usage.calls or failed or failed_g:  # everything was cached: keep the last real run's numbers
+            self.last_run = record
         self._llm = None
         llm.close()
         if stop.is_set():

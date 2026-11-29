@@ -48,6 +48,8 @@ export interface AiStatus {
   backend: string;
   model: string;
   what_is_sent: string;
+  /** what turning it on installs first, when the agent isn't installed yet; else empty */
+  runtime_note: string;
 }
 
 /** Why the AI layer drew an inferred edge: the call site or code line it rests on. */

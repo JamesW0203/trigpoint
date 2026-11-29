@@ -114,6 +114,7 @@ export function AiChip({ ai, onStatus }: { ai: AiStatus; onStatus: (a: AiStatus)
             （点线，附上依据的代码行，可以核对）。静态分析的边不会被改动。
           </p>
           <p className="muted small">{ai.what_is_sent}</p>
+          {ai.runtime_note && <p className="muted small">{ai.runtime_note}</p>}
           <dl className="facts">
             <dt>模型</dt>
             <dd>

@@ -198,6 +198,15 @@ def test_a_recheck_during_a_background_probe_gets_a_fresh_answer(local_pi, monke
     assert b.has_credentials() and b.model() == "zai/glm-5.4"
 
 
+def test_the_login_hint_for_the_bundled_pi_can_be_followed(monkeypatch):
+    # there is no `pi` on PATH then: say how to log it in anyway
+    monkeypatch.setenv("FAKE_PI_MODEL", "unknown/unknown")
+    b = fake_pi_backend()
+    assert not b.has_credentials()
+    hint = b.login_hint()
+    assert "brew install pi-coding-agent" in hint and f"{HERE / 'fake_pi.py'} auth login" in hint
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
 def test_pi_is_asked_in_the_background_as_soon_as_it_is_ready(local_pi, tmp_path):
     import time

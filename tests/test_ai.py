@@ -610,3 +610,11 @@ def test_a_missing_login_found_after_installing_the_agent_asks_to_log_in(sample_
     assert p.ai.state == "no_login" and not claude.LOG
     monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", True)
     assert p.ai.status()["state"] == "idle"  # logged in now: ready to go again
+
+
+def test_a_run_with_nothing_to_ask_keeps_the_last_runs_numbers(sample_root, claude):
+    p = project_for(sample_root)
+    first = explain(p)
+    assert first["calls"] > 0
+    explain(p)  # everything cached, e.g. started again by a recheck or a restart
+    assert p.ai.status()["last_run"] == first
