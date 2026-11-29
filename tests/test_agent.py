@@ -30,7 +30,7 @@ def test_requires_consent(project):
 
 def test_streams_tools_and_text(project):
     config.grant_consent(project.root)
-    events = list(project.agent.ask("charge 做了什么？", focus="shop.api"))
+    events = list(project.agent.ask("charge 做了什么？", focus=["shop.api"]))
     assert events[0] == {"type": "tool", "name": "tp_grep", "input": {"pattern": "x"}}
     text = "".join(e["delta"] for e in events if e["type"] == "text_delta")
     assert text == "答案是 `shop.api.checkout`"
@@ -54,3 +54,12 @@ def test_argv_locks_pi_down(project):
     assert "--no-extensions" in argv and "--no-context-files" in argv and "--no-approve" in argv
     tools = argv[argv.index("--tools") + 1].split(",")
     assert tools and all(t.startswith("tp_") for t in tools)
+
+
+def test_a_box_selection_is_named_before_the_question():
+    from trigpoint.agent import focus_note
+
+    assert focus_note([]) == ""
+    assert focus_note(["shop.api"]) == "(The user is looking at `shop.api` on the map.)\n\n"
+    many = focus_note(["shop.api", "shop.models"])
+    assert "2 blocks" in many and "`shop.api`, `shop.models`" in many

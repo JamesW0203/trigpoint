@@ -14,7 +14,7 @@ import json
 import re
 import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from trigpoint import agent_tools, backends, config, graph
@@ -69,9 +69,23 @@ TOOL_NAMES = agent_tools.READ_TOOL_NAMES
 AgentUnavailable = BackendUnavailable
 
 
+def focus_note(focus: Sequence[str]) -> str:
+    """What the user has selected on the map, said before their question."""
+    if not focus:
+        return ""
+    if len(focus) == 1:
+        return f"(The user is looking at `{focus[0]}` on the map.)\n\n"
+    ids = ", ".join(f"`{f}`" for f in focus)
+    return (
+        f"(The user has box-selected {len(focus)} blocks on the map: {ids}. "
+        "A question about \"these\" means this set; look up how they link to each other before answering.)\n\n"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # tools (executed here, called by the pi extension over HTTP)
 # --------------------------------------------------------------------------- #
+
 
 class Tools:
     def __init__(self, store: IndexStore, root: Path):
@@ -220,7 +234,7 @@ class Agent:
             self._session.close()
 
     # -- run -------------------------------------------------------------------
-    def ask(self, question: str, focus: str | None = None) -> Iterator[dict]:
+    def ask(self, question: str, focus: Sequence[str] = ()) -> Iterator[dict]:
         """Send one message in the current conversation; yield UI events."""
         if not config.has_consent(self.root):
             raise AgentUnavailable("consent required before sending code to a model")
@@ -238,7 +252,7 @@ class Agent:
             except BackendUnavailable as e:
                 yield {"type": "error", "message": str(e)}
                 return
-            message = question if not focus else f"(The user is looking at `{focus}` on the map.)\n\n{question}"
+            message = f"{focus_note(focus)}{question}"
             for ev in session.prompt(message, timeout=RUN_TIMEOUT):
                 if ev["type"] in ("usage", "tool_end"):
                     continue  # the Q&A panel shows calls as they start

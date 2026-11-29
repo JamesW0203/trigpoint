@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { api, type AiNoteRow, type AiResult, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
 import { isTestModule, MapView } from "./MapView";
-import { AskPanel, GroupPanel, ModuleSummary, RuleGist, SymbolPanel, TIER_LABEL } from "./Panels";
+import { AskPanel, GroupPanel, ModuleSummary, RuleGist, SelectionPanel, SymbolPanel, TIER_LABEL } from "./Panels";
 import { AiBox } from "./Ai";
 
 type Tab = "detail" | "ask";
@@ -20,7 +20,12 @@ export function App() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [moduleId, setModuleId] = useState<string | null>(null);
   const [moduleView, setModuleView] = useState<ModuleView | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  // one block, or a box selection; the detail panel follows a single selected block
+  const [selection, setSelection] = useState<string[]>([]);
+  const selected = selection.length === 1 ? selection[0] : null;
+  const setSelected = useCallback((id: string | null) => setSelection(id ? [id] : []), []);
+  // a question the map put in the Q&A box (n changes on every request, so the same text can come twice)
+  const [draft, setDraft] = useState<{ text: string; n: number } | null>(null);
   const [tab, setTab] = useState<Tab>("detail");
   const [hideTests, setHideTests] = useState(true);
   const [showAmbiguous, setShowAmbiguous] = useState(false);
@@ -153,6 +158,16 @@ export function App() {
     [moduleId],
   );
 
+  /** "Ask AI" on the map: select those blocks and put a question about them in the Q&A box. */
+  const ask = useCallback((ids: string[]) => {
+    setSelection(ids);
+    setTab("ask");
+    setDraft((d) => ({
+      text: ids.length > 1 ? "这几个是什么关系？各自负责什么？" : "这是做什么的？",
+      n: (d?.n ?? 0) + 1,
+    }));
+  }, []);
+
   const selectedModule = useMemo(
     () => (!moduleId && selected ? overview?.nodes.find((n) => n.id === selected) ?? null : null),
     [overview, moduleId, selected],
@@ -252,9 +267,11 @@ export function App() {
               hideTests={hideTests}
               showAmbiguous={showAmbiguous}
               showInferred={showInferred}
-              selected={selected}
+              selection={selection}
+              storeKey={`trigpoint.moved:${status?.root ?? ""}:${moduleId ?? ""}`}
               aiNotes={aiNotes}
-              onSelect={setSelected}
+              onSelect={setSelection}
+              onAsk={ask}
               onOpenModule={(id) => {
                 setModuleId(id);
                 setSelected(null);
@@ -296,7 +313,9 @@ export function App() {
           </div>
           <div className="tab-body">
             {tab === "detail" &&
-              (selectedGroup && overview ? (
+              (selection.length > 1 ? (
+                <SelectionPanel ids={selection} onPick={setSelected} onAsk={() => ask(selection)} />
+              ) : selectedGroup && overview ? (
                 <GroupPanel group={selectedGroup} overview={overview} onPick={pick} ai={aiBox(selectedGroup.id)} />
               ) : selectedModule ? (
                 <ModuleSummary
@@ -325,7 +344,8 @@ export function App() {
             {tab === "ask" && status && (
               <AskPanel
                 status={status.agent}
-                focus={selected}
+                focus={selection}
+                draft={draft}
                 onStatus={setAgentStatus}
                 onPick={pick}
               />

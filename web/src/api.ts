@@ -294,7 +294,7 @@ export const api = {
   aiExplain: (id: string, again = false) => post<AiResult>("/api/ai/explain", { id, again }),
 
   /** Stream agent events (server-sent events over a POST). */
-  async ask(question: string, focus: string | null, onEvent: (e: AgentEvent) => void): Promise<void> {
+  async ask(question: string, focus: string[], onEvent: (e: AgentEvent) => void): Promise<void> {
     const r = await fetch("/api/agent/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Trigpoint": "1" },

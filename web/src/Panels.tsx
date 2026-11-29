@@ -197,7 +197,7 @@ type Segment =
 
 interface Turn {
   question: string;
-  focus: string | null;
+  focus: string[];
   segments: Segment[];
   running: boolean;
 }
@@ -291,22 +291,37 @@ function RuntimeGate({ status, onStatus }: { status: AgentStatus; onStatus: (s: 
   );
 }
 
+/** a selection in one line: the ids themselves, or the first few and how many in all */
+const focusLabel = (ids: string[]) =>
+  ids.length <= 3 ? ids.join("、") : `${ids.slice(0, 3).join("、")} 等 ${ids.length} 个`;
+
 const AUTH_ERROR = /401|403|authenticat|api[ _-]?key|x-api-key|unauthori[sz]ed|permission/i;
 
 export function AskPanel({
   status,
   focus,
+  draft,
   onStatus,
   onPick,
 }: {
   status: AgentStatus;
-  focus: string | null;
+  /** what is selected on the map: sent with the question */
+  focus: string[];
+  /** a question the map put here ("ask AI" on a selection) */
+  draft: { text: string; n: number } | null;
   onStatus: (s: AgentStatus) => void;
   onPick: (id: string) => void;
 }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [q, setQ] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!draft) return;
+    setQ(draft.text);
+    boxRef.current?.focus();
+    boxRef.current?.select();
+  }, [draft]);
   useEffect(() => {
     // braces matter: newer browsers return a Promise from scrollIntoView,
     // which React would then try to call as the cleanup function.
@@ -375,7 +390,7 @@ export function AskPanel({
           <div className="turn" key={i}>
             <div className="q">
               {t.question}
-              {t.focus && <div className="muted small">关注：{t.focus}</div>}
+              {t.focus.length > 0 && <div className="muted small">关注：{focusLabel(t.focus)}</div>}
             </div>
             {t.segments.map((s, j) =>
               s.kind === "tool" ? (
@@ -413,7 +428,7 @@ export function AskPanel({
       </div>
       <div className="composer">
         <div className="composer-bar">
-          <span className="muted small">{focus ? `将带上当前选中：${focus}` : `${status.backend_label} · ${status.model}`}</span>
+          <span className="muted small">{focus.length ? `将带上当前选中：${focusLabel(focus)}` : `${status.backend_label} · ${status.model}`}</span>
           <span className="bar-actions">
             {turns.length > 0 && (
               <button className="link small" disabled={running} onClick={reset}>
@@ -423,6 +438,7 @@ export function AskPanel({
           </span>
         </div>
         <textarea
+          ref={boxRef}
           value={q}
           placeholder="问点什么（Enter 发送，Shift+Enter 换行）"
           onChange={(e) => setQ(e.target.value)}
@@ -437,6 +453,30 @@ export function AskPanel({
           发送
         </button>
       </div>
+    </div>
+  );
+}
+
+/** A box selection in the detail panel: what is in it; click one to look at it alone. */
+export function SelectionPanel({ ids, onPick, onAsk }: { ids: string[]; onPick: (id: string) => void; onAsk: () => void }) {
+  return (
+    <div className="detail">
+      <div className="kind">已选 {ids.length} 个</div>
+      <ul className="sel-list">
+        {ids.map((id) => (
+          <li key={id}>
+            <button className="link" onClick={() => onPick(id)}>
+              {id}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button className="primary" onClick={onAsk}>
+        问 AI 这几个是什么关系
+      </button>
+      <p className="muted small">
+        地图上选区内部的连线加粗高亮，和选区外相连的连线变淡。按住选中的任意一块拖动，整组一起移动；右键有缩放到选区、复制路径和放回原处。⇧ 点击加入或移出，Esc 清空。
+      </p>
     </div>
   );
 }

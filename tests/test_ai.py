@@ -154,7 +154,7 @@ def test_asking_about_a_module_explains_it(sample_root, claude):
                                    else {"summary": "", "symbols": [], "calls": [], "links": []})  # the Q&A itself
     p = project_for(sample_root)
     c = TestClient(create_app(p), base_url="http://127.0.0.1")
-    c.post("/api/agent/ask", json={"question": "这是做什么的？", "focus": "shop.models.Order"}, headers=H)
+    c.post("/api/agent/ask", json={"question": "这是做什么的？", "focus": ["shop.models.Order"]}, headers=H)
     deadline = time.time() + 20
     while "shop.models" not in p.store.ai_notes() and time.time() < deadline:
         time.sleep(0.02)
