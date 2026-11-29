@@ -333,7 +333,8 @@ def _confirm_send(ai_mod, root: Path, st: dict, yes: bool) -> bool:
     print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录{est}"
           f"（模型 {st['model']}，本次预算 ${ai_mod.budget():g}）")
     if not st.get("priced", True):
-        print("  不知道这个模型的价格，估不了费用；运行时按 agent 报告的花费计预算，报告不了的按已知最贵的模型折算。")
+        print("  不知道这个模型的价格，估不了费用；运行时按 agent 报告的花费计预算，报告不了的按已知最贵的模型折算。"
+              "用包月套餐（coding plan）的话这个数字偏高，可以用 TRIGPOINT_AI_BUDGET 调大预算。")
     print(st.get("what_is_sent") or ai_mod.WHAT_IS_SENT.format(backend="agent 后端", model=st.get("model") or "?"))
     if p["modules"] == 0 and p["groups"] == 0 or yes or not sys.stdin.isatty():
         return True

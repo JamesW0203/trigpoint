@@ -599,3 +599,11 @@ def test_a_damaged_cache_does_not_stop_the_map(sample_root, claude):
     assert (path.parent / "ai.db.broken").exists()
     explain(q)
     assert q.ai.state == "done"
+
+
+def test_default_budget_is_thirty_dollars(monkeypatch):
+    from trigpoint import ai
+    monkeypatch.delenv("TRIGPOINT_AI_BUDGET", raising=False)
+    assert ai.budget() == 30.0
+    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "5")
+    assert ai.budget() == 5.0
