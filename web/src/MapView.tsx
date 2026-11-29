@@ -199,6 +199,10 @@ export function MapView({
   const { fitView } = useReactFlow();
   const fitted = useRef("");
   const boxing = useRef(false);
+  // the selection as of the last change React Flow reported: it can report a click as two batches
+  // (deselect all, then select one) before React renders again, so the prop alone may be stale
+  const selRef = useRef(selection);
+  selRef.current = selection;
   const [menu, setMenu] = useState<Menu | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -337,7 +341,8 @@ export function MapView({
   // ---- selection and dragging come in as React Flow changes ----------------
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
-      const sel = new Set(selection);
+      const base = selRef.current;
+      const sel = new Set(base);
       let selChanged = false;
       let next: Offsets | null = null;
       let dragging = false;
@@ -360,10 +365,14 @@ export function MapView({
           dragging ||= !!c.dragging;
         }
       }
-      if (selChanged) onSelect([...selection.filter((id) => sel.has(id)), ...[...sel].filter((id) => !selection.includes(id))]);
+      if (selChanged) {
+        const ids = [...base.filter((id) => sel.has(id)), ...[...sel].filter((id) => !base.includes(id))];
+        selRef.current = ids;
+        onSelect(ids);
+      }
       if (next) setOffsets(next, !dragging);
     },
-    [selection, byId, offsets, setOffsets, onSelect],
+    [byId, offsets, setOffsets, onSelect],
   );
 
   // ---- the right-click menu closes on any press outside it -----------------
@@ -467,7 +476,18 @@ export function MapView({
         </NodeToolbar>
       </ReactFlow>
       {menu && (
-        <div className="ctx-menu" style={{ left: menu.x, top: menu.y }} onContextMenu={(e) => e.preventDefault()}>
+        <div
+          className="ctx-menu"
+          ref={(el) => {
+            if (!el) return;
+            // open toward the inside of the window near its right or bottom edge
+            const r = el.getBoundingClientRect();
+            el.style.left = `${Math.max(4, Math.min(menu.x, window.innerWidth - r.width - 4))}px`;
+            el.style.top = `${Math.max(4, Math.min(menu.y, window.innerHeight - r.height - 4))}px`;
+          }}
+          style={{ left: menu.x, top: menu.y }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
           {menu.ids.length ? (
             <>
               <button onClick={() => { setMenu(null); onAsk(menu.ids); }}>
