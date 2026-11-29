@@ -569,3 +569,20 @@ def test_an_answer_says_which_index_it_was_checked_against(sample_root, claude, 
     f.write_text(f.read_text() + "\n")
     r = explain(p, "shop.api")  # sending re-indexes first: the page must reload its map
     assert r["indexed_at"] > before
+
+
+def test_a_file_switched_back_before_reindexing_is_shown_after_reindexing(sample_root, claude, tmp_path):
+    # e.g. `git checkout` back to a branch whose code was explained, then a click before the page re-indexed
+    root = tmp_path / "sample"
+    shutil.copytree(sample_root, root)
+    p = project_for(root)
+    f = root / "shop" / "payments" / "fees.py"
+    old = f.read_text()
+    explain(p, "shop.payments.fees")
+    f.write_text(old + "\n\ndef waive(order):\n    return 0\n")
+    assert p.ensure_index()
+    f.write_text(old)  # back: the cache has it, the index still has the other version
+    r = explain(p, "shop.payments.fees")
+    assert len(claude.LOG) == 1  # nothing asked again
+    assert r["notes"]["shop.payments.fees"]["summary"] == "shop.payments.fees 的摘要"
+    assert "waive" not in {s["name"] for s in p.store.query("SELECT name FROM symbols WHERE module='shop.payments.fees'")}

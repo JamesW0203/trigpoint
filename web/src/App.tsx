@@ -100,9 +100,18 @@ export function App() {
     },
     [moduleId, moduleView, status?.summary.indexed_at, load],
   );
+  /** The note the page already has for `id`: landed this session, or carried by the overview. */
+  const knownNote = (id: string): AiNoteRow | undefined => {
+    if (aiNotes[id]) return aiNotes[id];
+    const g = overview?.groups.find((x) => x.id === id);
+    if (g?.ai_name) return { id, kind: "group", title: g.ai_name, summary: g.ai_summary ?? "", model: "" };
+    const m = overview?.nodes.find((x) => x.id === id);
+    if (m?.ai_summary) return { id, kind: "module", title: "", summary: m.ai_summary, model: "" };
+    return undefined;
+  };
   const aiBox = (id: string) =>
     status?.ai ? (
-      <AiBox key={id} id={id} ai={status.ai} agent={status.agent} onAgent={setAgentStatus} onDone={aiDone} />
+      <AiBox key={id} id={id} ai={status.ai} agent={status.agent} onAgent={setAgentStatus} onDone={aiDone} known={knownNote(id)} />
     ) : null;
 
   // Pick up edits: re-index when the tab regains focus and files changed.

@@ -93,7 +93,7 @@ class Cache:
         conn.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, kind TEXT, value TEXT, "
                      "model TEXT, at REAL, target TEXT)")
         cols = {r[1] for r in conn.execute("PRAGMA table_info(cache)")}
-        if "target" not in cols:  # written by the old whole-repository run: see AiLayer.migrate
+        if "target" not in cols:  # written by the old whole-repository run: see AiLayer._migrate
             conn.execute("ALTER TABLE cache ADD COLUMN target TEXT")
         conn.execute("DROP TABLE IF EXISTS meta")  # its failure counts belonged to that run too
         conn.execute("CREATE INDEX IF NOT EXISTS cache_target ON cache (kind, target)")
@@ -245,7 +245,7 @@ class AiLayer:
             job = self._jobs.get(target)
         if job is not None and job["state"] == "running":
             return {**out, **job}  # until its answer is cached *and* on the map
-        if self._cached(target, kind) is not None:
+        if not self._behind(target, kind) and self._cached(target, kind) is not None:
             return {**out, "state": "done", **self._shown(target, kind)}
         with self._jobs_lock:
             job = self._jobs.get(target)
@@ -262,6 +262,22 @@ class AiLayer:
                 self._idle = None
         threading.Thread(target=self._work, args=(target, kind), daemon=True, name="trigpoint-ai").start()
         return {**out, **job}
+
+    def _behind(self, target: str, kind: str) -> bool:
+        """The module's file changed since it was indexed (e.g. a branch switch the page hasn't
+        re-indexed yet): the map's notes are for the indexed content, so a cache hit for the file
+        on disk can't be shown yet. One stat; the job path re-indexes first."""
+        if kind != "module":
+            return False
+        mod = self.store.symbol(target)
+        if not mod:
+            return False
+        rows = self.store.query("SELECT size, mtime_ns FROM files WHERE path=?", (mod["file"],))
+        try:
+            st = (self.root / mod["file"]).stat()
+        except OSError:
+            return False
+        return not rows or (rows[0]["size"], rows[0]["mtime_ns"]) != (st.st_size, st.st_mtime_ns)
 
     def _cached(self, target: str, kind: str) -> dict | None:
         if kind == "group":
@@ -312,6 +328,10 @@ class AiLayer:
             set_detail("")
             if self.fresh is not None:
                 self.fresh()  # the prompt's line numbers and spans must match the file that is sent
+            if self._cached(target, kind) is not None:  # the file went back to explained content
+                with self._jobs_lock:
+                    self._jobs.pop(target, None)
+                return
             llm = self._client()
             if kind == "module":
                 key, value = self._explain_module(llm, target)

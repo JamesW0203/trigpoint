@@ -114,7 +114,7 @@ AI 只在你明确要它的时候才工作，一次只做一件事：
 
 缩放和切换层级不会触发任何请求，也不做预取。结果按**内容哈希**缓存在 `~/.trigpoint/projects/<仓库>/ai.db`：文件不变就不会再问，改了哪个文件，下次点开时只重问那一个；目录昵称只跟目录里有哪些文件和子目录有关，不会因为改代码而变来变去。重启后看过的内容直接从缓存显示。旧版本全量跑出来的模块解释会在第一次启动时认领回来（读一遍文件，只做一次），不用重新花钱；内容已经改了的也留着，文件改回去（比如切回原来的分支）时直接复用。失败的请求在 AI 栏里显示原因，点“重试”再问。花费和额度完全由你的 agent 管：请求算在 pi 或 Claude Code 自己的登录上（API key、订阅或 coding plan 的额度、服务商的消费上限），Trigpoint 不估价、不设上限。第一次用之前会说明会发送什么，确认一次（和问答共用）。
 
-**谁来回答。** AI 解释和问答用同一个 agent 后端（默认 pi，也可以是 Claude Code，见下面的“Agent 后端”），模型和登录都跟问答一致。每个问题是一次全新的对话：agent 只拿到一个“提交”工具（`tp_submit_module` 或 `tp_submit_groups`，参数就是答案的 JSON schema）。工具先按 schema 检查答案：不合格（比如被长度上限截断）就作为工具错误退回给模型重写，连续 3 次不合格就算这次失败；合格就马上结束这次对话，不多花一轮。agent 进程常驻在一个小进程池里：一个进程同时只能跑一个对话，所以池子大小就是能同时解释几个模块，默认 4（`TRIGPOINT_AI_CONCURRENCY`），你连着点开好几个模块时它们并行生成；问答另有自己的进程。默认和问答用同一个模型，`TRIGPOINT_AI_MODEL` 或 `config.json` 里的 `ai_model` 可以单独换（用后端自己的写法，pi 是 `provider/model`，Claude Code 是 `claude-sonnet-5-5` 这样的 id）；思考强度默认 low（`TRIGPOINT_AI_THINKING`）。输出语言默认简体中文（`TRIGPOINT_AI_LANG`）。`TRIGPOINT_AI=0` 在所有仓库关闭这个功能。
+**谁来回答。** AI 解释和问答用同一个 agent 后端（默认 pi，也可以是 Claude Code，见下面的“Agent 后端”），模型和登录都跟问答一致。每个问题是一次全新的对话：agent 只拿到一个“提交”工具（`tp_submit_module` 或 `tp_submit_groups`，参数就是答案的 JSON schema）。工具先按 schema 检查答案：不合格（比如被长度上限截断）就作为工具错误退回给模型重写，连续 3 次不合格就算这次失败；合格就马上结束这次对话，不多花一轮。agent 进程放在一个小进程池里（5 分钟没有新请求就关掉，下次点开时再启动）：一个进程同时只能跑一个对话，所以池子大小就是能同时解释几个模块，默认 4（`TRIGPOINT_AI_CONCURRENCY`），你连着点开好几个模块时它们并行生成；问答另有自己的进程。默认和问答用同一个模型，`TRIGPOINT_AI_MODEL` 或 `config.json` 里的 `ai_model` 可以单独换（用后端自己的写法，pi 是 `provider/model`，Claude Code 是 `claude-sonnet-5-5` 这样的 id）；思考强度默认 low（`TRIGPOINT_AI_THINKING`）。输出语言默认简体中文（`TRIGPOINT_AI_LANG`）。`TRIGPOINT_AI=0` 在所有仓库关闭这个功能。
 
 **发送什么。** 只发你点开的那个模块的文件内容（单个文件最多约 6 万字符）、它的符号列表、没能确定的调用点所在行和候选函数的签名；目录起名只发结构、文件名、docstring 第一行和符号名。整个仓库不会被批量发送。
 

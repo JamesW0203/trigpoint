@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type AgentStatus, type AiEvidence, type AiResult, type AiStatus } from "./api";
+import { api, type AgentStatus, type AiEvidence, type AiNoteRow, type AiResult, type AiStatus } from "./api";
 
 /* AI output is always labelled as such: a purple "AI" tag, the model that wrote it, and for
    inferred edges the exact line of code it rests on, so it can be checked. */
@@ -70,15 +70,19 @@ export function AiBox({
   agent,
   onAgent,
   onDone,
+  known,
 }: {
   id: string;
+  /** what the page already shows for it (from the map or an earlier answer): shown until the answer is in */
+  known?: AiNoteRow;
   ai: AiStatus;
   agent: AgentStatus;
   onAgent: (s: AgentStatus) => void;
   /** `fresh`: it was written just now (not read from the cache), so views showing it may refetch */
   onDone: (r: AiResult, fresh: boolean) => void;
 }) {
-  const [r, setR] = useState<AiResult | null>(null);
+  const [res, setR] = useState<AiResult | null>(null);
+  let r = res;
   const [err, setErr] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const done = useRef(onDone);
@@ -114,6 +118,10 @@ export function AiBox({
   if (!ai.available || r?.state === "off") return null;
   if (err) return <div className="ai-box error small">{err}</div>;
   const group = id.startsWith("pkg:");
+  if ((!r || r.state === "running") && (known?.summary || (group && known?.title))) {
+    // no "loading" for what is already known; a newer answer replaces it when it lands
+    r = { id, target: id, kind: group ? "group" : "module", state: "done", notes: { [id]: known } };
+  }
   if (!r || r.state === "running") {
     return (
       <div className="ai-box pending">
