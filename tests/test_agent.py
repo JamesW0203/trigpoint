@@ -63,3 +63,5 @@ def test_a_box_selection_is_named_before_the_question():
     assert focus_note(["shop.api"]) == "(The user is looking at `shop.api` on the map.)\n\n"
     many = focus_note(["shop.api", "shop.models"])
     assert "2 blocks" in many and "`shop.api`, `shop.models`" in many
+    huge = focus_note([f"m{i}" for i in range(100)])
+    assert "100 blocks" in huge and "`m29`" in huge and "`m30`" not in huge and "70 more" in huge

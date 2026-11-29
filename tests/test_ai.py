@@ -161,6 +161,15 @@ def test_asking_about_a_module_explains_it(sample_root, claude):
     assert any("Module `shop.models`" in m for m in asked())
 
 
+def test_asking_about_a_box_selection_explains_none_of_it(sample_root, claude):
+    claude.RESPOND = lambda body: {"summary": "", "symbols": [], "calls": [], "links": []}
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    c.post("/api/agent/ask", json={"question": "这几个是什么关系？", "focus": ["shop.api", "shop.models"]}, headers=H)
+    time.sleep(0.3)
+    assert not any("Module `" in m for m in asked())  # only the question went out
+
+
 def test_consent_comes_first(sample_root, claude):
     p = project_for(sample_root, consent=False)
     r = p.ai.explain("shop.api")

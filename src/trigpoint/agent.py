@@ -69,13 +69,18 @@ TOOL_NAMES = agent_tools.READ_TOOL_NAMES
 AgentUnavailable = BackendUnavailable
 
 
+FOCUS_LISTED = 30  # a select-all of a big repo must not flood the prompt
+
+
 def focus_note(focus: Sequence[str]) -> str:
     """What the user has selected on the map, said before their question."""
     if not focus:
         return ""
     if len(focus) == 1:
         return f"(The user is looking at `{focus[0]}` on the map.)\n\n"
-    ids = ", ".join(f"`{f}`" for f in focus)
+    ids = ", ".join(f"`{f}`" for f in focus[:FOCUS_LISTED])
+    if len(focus) > FOCUS_LISTED:
+        ids += f" and {len(focus) - FOCUS_LISTED} more (ask the user, or look them up, if they matter)"
     return (
         f"(The user has box-selected {len(focus)} blocks on the map: {ids}. "
         "A question about \"these\" means this set; look up how they link to each other before answering.)\n\n"

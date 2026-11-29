@@ -206,10 +206,11 @@ export function MapView({
   const [moved, setMoved] = useState<{ key: string; o: Offsets }>(() => ({ key: storeKey, o: loadOffsets(storeKey) }));
   if (moved.key !== storeKey) setMoved({ key: storeKey, o: loadOffsets(storeKey) });
   const offsets = moved.o;
+  /** `save`: write to localStorage too (not on every mouse move of a drag, only when it ends) */
   const setOffsets = useCallback(
-    (o: Offsets) => {
+    (o: Offsets, save = true) => {
       setMoved({ key: storeKey, o });
-      saveOffsets(storeKey, o);
+      if (save) saveOffsets(storeKey, o);
     },
     [storeKey],
   );
@@ -339,6 +340,7 @@ export function MapView({
       const sel = new Set(selection);
       let selChanged = false;
       let next: Offsets | null = null;
+      let dragging = false;
       for (const c of changes) {
         if (c.type === "select") {
           // a box takes blocks, not the directories or classes around them
@@ -351,14 +353,28 @@ export function MapView({
           const home = byId.get(c.id)?.position;
           if (!home) continue;
           next ??= { ...offsets };
-          next[c.id] = { dx: c.position.x - home.x, dy: c.position.y - home.y };
+          const dx = c.position.x - home.x;
+          const dy = c.position.y - home.y;
+          if (dx || dy) next[c.id] = { dx, dy };
+          else delete next[c.id]; // back home: nothing to put back
+          dragging ||= !!c.dragging;
         }
       }
       if (selChanged) onSelect([...selection.filter((id) => sel.has(id)), ...[...sel].filter((id) => !selection.includes(id))]);
-      if (next) setOffsets(next);
+      if (next) setOffsets(next, !dragging);
     },
     [selection, byId, offsets, setOffsets, onSelect],
   );
+
+  // ---- the right-click menu closes on any press outside it -----------------
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: PointerEvent) => {
+      if (!(e.target instanceof Element && e.target.closest(".ctx-menu"))) setMenu(null);
+    };
+    window.addEventListener("pointerdown", close, true);
+    return () => window.removeEventListener("pointerdown", close, true);
+  }, [menu]);
 
   // ---- keyboard: Esc, ⇧2, ⌘A, ⌘C -------------------------------------------
   useEffect(() => {
@@ -393,6 +409,7 @@ export function MapView({
         edges={edges}
         nodeTypes={nodeTypes}
         onNodesChange={onNodesChange}
+        onNodeClick={() => setMenu(null)}
         onNodeDoubleClick={(_, n) => {
           if (n.type === "module") onOpenModule(n.id);
           const d = n.data as { kind?: string; module?: string };
