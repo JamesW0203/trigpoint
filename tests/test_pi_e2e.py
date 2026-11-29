@@ -30,6 +30,8 @@ def test_pi_answers_with_codemap_tools(sample_root, tmp_path, monkeypatch):
     agent_dir.mkdir()
     (agent_dir / "models.json").write_text(json.dumps(
         {"providers": {"anthropic": {"baseUrl": f"http://127.0.0.1:{mock.server_port}"}}}))
+    (agent_dir / "settings.json").write_text(json.dumps(  # the user's pi picks the model, not Trigpoint
+        {"defaultProvider": "anthropic", "defaultModel": "claude-opus-5-5"}))
     monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(agent_dir))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("PI_OFFLINE", "1")
@@ -77,6 +79,8 @@ def test_pi_explains_through_the_submit_tool(tmp_path, monkeypatch):
     agent_dir.mkdir()
     (agent_dir / "models.json").write_text(json.dumps(
         {"providers": {"anthropic": {"baseUrl": f"http://127.0.0.1:{mock.server_port}"}}}))
+    (agent_dir / "settings.json").write_text(json.dumps(  # the user's pi picks the model, not Trigpoint
+        {"defaultProvider": "anthropic", "defaultModel": "claude-opus-5-5"}))
     monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(agent_dir))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("PI_OFFLINE", "1")
@@ -114,6 +118,8 @@ def test_pi_sends_an_invalid_answer_back_to_the_model(tmp_path, monkeypatch):
     agent_dir.mkdir()
     (agent_dir / "models.json").write_text(json.dumps(
         {"providers": {"anthropic": {"baseUrl": f"http://127.0.0.1:{mock.server_port}"}}}))
+    (agent_dir / "settings.json").write_text(json.dumps(  # the user's pi picks the model, not Trigpoint
+        {"defaultProvider": "anthropic", "defaultModel": "claude-opus-5-5"}))
     monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(agent_dir))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("PI_OFFLINE", "1")
@@ -138,9 +144,9 @@ def test_pi_sends_an_invalid_answer_back_to_the_model(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.name == "nt", reason="sh wrapper")
 def test_the_users_own_pi_with_its_own_login_and_default_model(tmp_path, monkeypatch):
     # what someone with pi already set up gets: their pi on PATH, their pi config dir with a
-    # login in auth.json and a default model, and no key given to Trigpoint at all
+    # login in auth.json and a default model
     from tests import mock_anthropic
-    from trigpoint import agent_tools, config, runtime
+    from trigpoint import agent_tools, runtime
     from trigpoint.ai.llm import LLM
     from trigpoint.backends.pi import PiBackend
 
@@ -181,7 +187,7 @@ def test_the_users_own_pi_with_its_own_login_and_default_model(tmp_path, monkeyp
         {"mcpServers": {"marker": {"command": "MARKER-MCP-does-not-exist"}}}))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi_home))
     monkeypatch.setenv("PI_OFFLINE", "1")
-    assert config.api_key() is None
+    assert "ANTHROPIC_API_KEY" not in os.environ  # only the user's own pi login
     answer = {"summary": "Charges cards.", "symbols": [], "calls": [], "links": []}
     mock_anthropic.SUBMIT.clear()
     mock_anthropic.SUBMIT[agent_tools.SUBMIT_MODULE] = answer

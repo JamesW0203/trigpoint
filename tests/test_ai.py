@@ -15,7 +15,6 @@ H = {"X-Trigpoint": "1"}
 def claude(monkeypatch):
     from trigpoint import backends
     monkeypatch.setattr(backends, "make", lambda name=None: mock_claude.FakeBackend())
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0000000000000000")
     mock_claude.LOG.clear()
     mock_claude.RESPOND = mock_claude.default_respond
     yield mock_claude
@@ -34,13 +33,14 @@ def explain(p):
     return rec
 
 
-def test_off_by_default_and_no_key(sample_root):
+def test_off_by_default_and_waits_for_a_login(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
     p = project_for(sample_root)
     st = p.ai.status()
-    assert st["enabled"] is False and st["has_key"] is False
+    assert st["enabled"] is False and st["logged_in"] is False
     assert p.ai.start() is False
     ai.set_enabled(p.root, True)
-    assert p.ai.start() is False and p.ai.state == "no_key"
+    assert p.ai.start() is False and p.ai.state == "no_login" and not claude.LOG
     ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
     assert all(not g["ai_name"] for g in ov["groups"]) and all(not n["ai_summary"] for n in ov["nodes"])
 
@@ -48,7 +48,10 @@ def test_off_by_default_and_no_key(sample_root):
 def test_run_names_summarises_and_infers(sample_root, claude):
     p = project_for(sample_root)
     rec = explain(p)
-    assert rec["modules"] == 7 and rec["groups"] >= 2 and rec["cost_usd"] > 0
+    assert rec["modules"] == 7 and rec["groups"] >= 2
+    # the tokens the agent reported; what they cost is the agent's business (a key, a plan…)
+    assert rec["input_tokens"] == 1000 * rec["calls"] and rec["output_tokens"] == 200 * rec["calls"]
+    assert "cost_usd" not in rec
     req = claude.LOG[0]
     assert req["model"] == "claude-opus-5-5"
     assert req["tools"] == ["tp_submit_module"]  # no read tools, no shell: just the answer
@@ -159,17 +162,6 @@ def test_hidden_links_need_the_quoted_code(tmp_path, claude):
     assert s["links"] == 1 and s["picked"] == 0
 
 
-def test_budget_pauses_and_resumes(sample_root, claude, monkeypatch):
-    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "0.001")
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
-    p = project_for(sample_root)
-    rec = explain(p)
-    assert p.ai.state == "paused" and rec["modules"] == 1 and p.ai.pending["modules"] == 6
-    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "10")
-    explain(p)
-    assert p.ai.state == "done" and p.ai.pending == {"modules": 0, "groups": 0, "est_usd": 0.0}
-
-
 def test_endpoints_enable_disable(sample_root, claude):
     p = project_for(sample_root)
     c = TestClient(create_app(p), base_url="http://127.0.0.1")
@@ -257,14 +249,14 @@ def test_explain_cli_fails_when_every_request_fails(sample_root, claude, tmp_pat
     assert "失败" in capsys.readouterr().out
 
 
-def test_unknown_model_still_has_a_budget(sample_root, claude, monkeypatch):
+def test_any_model_runs_to_the_end(sample_root, claude, monkeypatch):
+    # e.g. a coding plan's model: Trigpoint neither prices nor caps it, the agent manages the quota
     monkeypatch.setenv("TRIGPOINT_AI_MODEL", "some-new-model")
-    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "0.001")
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
     p = project_for(sample_root)
-    rec = explain(p)
-    assert p.ai.status()["priced"] is False
-    assert p.ai.state == "paused" and rec["modules"] == 1 and rec["cost_usd"] is None
+    explain(p)
+    st = p.ai.status()
+    assert p.ai.state == "done" and st["pending"] == {"modules": 0, "groups": 0}
+    assert {b["model"] for b in claude.LOG} == {"some-new-model"}
 
 
 def test_stop_is_not_a_failure(sample_root, claude, monkeypatch):
@@ -293,23 +285,12 @@ def test_stop_is_not_a_failure(sample_root, claude, monkeypatch):
     st = p.ai.status()
     assert st["state"] == "idle" and "停止" in st["detail"]
     assert not st["errors"] and (st["last_run"] or {}).get("failed", 0) == 0
-    assert p.ai.pending["modules"] > 0  # what it didn't get to is still pending
-
-
-def test_a_budget_pause_survives_a_restart(sample_root, claude, monkeypatch):
-    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "0.001")
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
-    p = project_for(sample_root)
-    explain(p)
-    assert p.ai.state == "paused"
-    n = len(claude.LOG)
-    q = project_for(sample_root)  # a new server process
-    assert q.ai.start(auto=True) is False and q.ai.state == "paused"
-    assert len(claude.LOG) == n
-    monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "10")
-    assert q.ai.start() is True  # the user's "continue"
-    q.ai.wait(30)
-    assert q.ai.state == "done" and not q.ai._paused()
+    left = p.ai.pending["modules"]
+    assert left > 0  # what it didn't get to is still pending
+    claude.RESPOND = mock_claude.default_respond
+    q = project_for(sample_root)  # e.g. after a restart: picks up where it stopped
+    rec = explain(q)
+    assert q.ai.state == "done" and rec["modules"] == left
 
 
 def test_a_directory_waits_until_its_modules_are_explained(sample_root, claude, monkeypatch):
@@ -338,7 +319,7 @@ def test_explain_cli_hands_off_to_an_open_map(sample_root, claude, monkeypatch, 
     from trigpoint import cli
     posted = []
     monkeypatch.setattr(cli, "_running_instance", lambda root: "http://127.0.0.1:1")
-    monkeypatch.setattr(cli, "_get", lambda url: {"pending": {"modules": 0, "groups": 0, "est_usd": 0.0}, "model": "m"})
+    monkeypatch.setattr(cli, "_get", lambda url: {"pending": {"modules": 0, "groups": 0}, "model": "m"})
     monkeypatch.setattr(cli, "_post", lambda url: posted.append(url) or {"state": "running", "detail": "准备中"})
     assert cli.main(["explain", str(sample_root)]) == 0
     assert posted == ["http://127.0.0.1:1/api/ai/enable"] and not claude.LOG
@@ -382,13 +363,14 @@ def test_explain_cli_asks_before_handing_off(sample_root, claude, monkeypatch, c
     from trigpoint import cli
     posted = []
     monkeypatch.setattr(cli, "_running_instance", lambda root: "http://127.0.0.1:1")
-    monkeypatch.setattr(cli, "_get", lambda url: {"pending": {"modules": 3, "groups": 1, "est_usd": 0.2},
-                                                  "model": "claude-opus-5-5", "priced": True})
+    monkeypatch.setattr(cli, "_get", lambda url: {"pending": {"modules": 3, "groups": 1},
+                                                  "backend": "pi", "model": "zai/glm-5"})
     monkeypatch.setattr(cli, "_post", lambda url: posted.append(url) or {"state": "running"})
     monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda _: "n")
     assert cli.main(["explain", str(sample_root)]) == 1 and posted == []
-    assert "预计约 $0.20" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "3 个模块、1 个目录" in out and "pi · zai/glm-5" in out and "$" not in out
 
 
 def test_a_link_cannot_restate_a_direct_call(tmp_path, claude):
@@ -508,7 +490,7 @@ def test_line_numbers_match_the_index_past_a_form_feed(tmp_path, claude):
     assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("w.start", "w.loop", 9)]
 
 
-def test_a_bad_key_does_not_count_against_the_content(sample_root, claude, monkeypatch):
+def test_a_missing_login_does_not_count_against_the_content(sample_root, claude, monkeypatch):
     monkeypatch.setattr(ai, "CONCURRENCY", 1)
     claude.RESPOND = lambda body: {"__status__": 401}
     p = project_for(sample_root)
@@ -518,7 +500,7 @@ def test_a_bad_key_does_not_count_against_the_content(sample_root, claude, monke
     assert p.ai.state == "error"
     claude.RESPOND = mock_claude.default_respond
     n = len(claude.LOG)
-    assert p.ai.start(auto=True) is True  # e.g. after the right key is saved
+    assert p.ai.start(auto=True) is True  # e.g. after the user logs in again
     p.ai.wait(30)
     assert p.ai.state == "done" and len(claude.LOG) - n >= 7
 
@@ -542,7 +524,7 @@ def test_a_link_cannot_cite_a_multiline_import(tmp_path, claude):
     assert p.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
 
 
-def test_off_and_straight_back_on_really_runs(sample_root, claude, monkeypatch):
+def test_off_and_straight_back_on_really_runs(sample_root, claude):
     import threading
     gate = threading.Event()
 
@@ -599,3 +581,40 @@ def test_a_damaged_cache_does_not_stop_the_map(sample_root, claude):
     assert (path.parent / "ai.db.broken").exists()
     explain(q)
     assert q.ai.state == "done"
+
+
+def test_logging_in_and_rechecking_starts_a_waiting_run(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    assert c.post("/api/ai/enable", headers=H).json()["state"] == "no_login"
+    c.post("/api/agent/recheck", headers=H)  # still not logged in: nothing starts
+    assert p.ai.state == "no_login" and not claude.LOG
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", True)  # the user logs in to the agent
+    assert c.post("/api/agent/recheck", headers=H).json()["agent"]["logged_in"]
+    p.ai.wait(30)
+    assert p.ai.state == "done" and claude.LOG
+
+
+def test_a_missing_login_found_after_installing_the_agent_asks_to_log_in(sample_root, claude, monkeypatch):
+    # e.g. the bundled pi was only just downloaded: its login can only be checked now
+    ready = {"v": False}
+    monkeypatch.setattr(mock_claude.FakeBackend, "ready", lambda self: ready["v"])
+    monkeypatch.setattr(mock_claude.FakeBackend, "preparing", lambda self: not ready["v"])
+    monkeypatch.setattr(mock_claude.FakeBackend, "prepare_async", lambda self: ready.update(v=True))
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
+    p = project_for(sample_root)
+    ai.set_enabled(p.root, True)
+    assert p.ai.start() is True  # not installed yet: nothing to check the login with
+    p.ai.wait(30)
+    assert p.ai.state == "no_login" and not claude.LOG
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", True)
+    assert p.ai.status()["state"] == "idle"  # logged in now: ready to go again
+
+
+def test_a_run_with_nothing_to_ask_keeps_the_last_runs_numbers(sample_root, claude):
+    p = project_for(sample_root)
+    first = explain(p)
+    assert first["calls"] > 0
+    explain(p)  # everything cached, e.g. started again by a recheck or a restart
+    assert p.ai.status()["last_run"] == first

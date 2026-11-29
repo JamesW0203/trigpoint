@@ -217,10 +217,6 @@ aside {
 .tool { margin: 2px 0; }
 .detail > button:not(.primary) { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; }
 
-.key-form { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-.key-form input { flex: 1 1 180px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; font-family: var(--mono, monospace); }
-.key-form p { flex-basis: 100%; margin: 0; }
-.key-change { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .bar-actions { display: flex; gap: 10px; flex-shrink: 0; }
 
 @media (prefers-color-scheme: dark) {
@@ -257,7 +253,6 @@ aside {
 .ai-actions { display: flex; gap: 12px; align-items: center; margin: 6px 0 8px; }
 .ai-actions button:not(.primary):not(.link) { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; }
 .ai-errors { margin: 0 0 8px; padding-left: 16px; max-height: 90px; overflow: auto; }
-.ai-key .key-form { margin-top: 4px; }
 .evidence { list-style: none; margin: 4px 0 2px; padding: 4px 8px; width: 100%; border-left: 2px dotted var(--edge-inferred); }
 .evidence li + li { margin-top: 6px; }
 .evidence .mono { white-space: pre-wrap; word-break: break-all; }

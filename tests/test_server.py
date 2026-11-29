@@ -15,7 +15,7 @@ def test_status_and_overview(sample_root):
     c = client_for(sample_root)
     s = c.get("/api/status").json()
     assert s["name"] == "sample"
-    assert s["agent"]["has_key"] is False
+    assert s["agent"]["logged_in"] is False
     assert s["agent"]["backend"] == "pi" and s["agent"]["runtime"]["state"] in ("idle", "ready")
     ov = c.get("/api/overview").json()
     ids = {n["id"] for n in ov["nodes"]}
@@ -89,3 +89,13 @@ def test_status_recheck_asks_the_backend_again(sample_root):
     assert c.post("/api/agent/recheck").status_code == 403 and calls == []  # it starts pi: not for other pages
     r = c.post("/api/agent/recheck", headers={"X-Trigpoint": "1"})
     assert r.status_code == 200 and calls == [1] and r.json()["agent"]["backend"] == "pi"
+
+
+def test_the_config_file_is_private():
+    import os
+    import stat
+
+    from trigpoint import config
+    config.save_config({"agent_consent": ["/x"]})
+    mode = stat.S_IMODE(os.stat(config.home() / "config.json").st_mode)
+    assert os.name == "nt" or mode == 0o600

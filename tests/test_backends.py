@@ -77,7 +77,7 @@ def pi_settings(**cfg):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
 def test_the_users_own_pi_is_used_with_its_own_config_and_login(local_pi, tmp_path, monkeypatch):
-    # pi logged in by the user (no key given to Trigpoint), their default model in pi's settings
+    # pi logged in by the user, their default model in pi's settings
     monkeypatch.setenv("FAKE_PI_AUTH", "1")
     monkeypatch.setenv("FAKE_PI_MODEL", "zai/glm-5.4")
     pi_settings(defaultProvider="zai", defaultModel="glm-5.4")
@@ -93,7 +93,7 @@ def test_the_users_own_pi_is_used_with_its_own_config_and_login(local_pi, tmp_pa
     finally:
         s.close()
     start = next(c for c in read_log(tmp_path / "pi.log") if c["type"] == "start")
-    assert not start["has_key"] and "--model" not in start["argv"]
+    assert "--model" not in start["argv"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
@@ -104,38 +104,28 @@ def test_no_login_anywhere_means_no_credentials(local_pi):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
-def test_which_model_trigpoint_asks_pi_for(local_pi, monkeypatch):
-    b = PiBackend()
-    assert b.launch_model() is None
-    config.save_api_key("sk-ant-saved-0000000000000000")
-    b.forget_auth()
-    assert b.launch_model() == "anthropic/claude-opus-5-5"  # pi has no default; the key is Anthropic's
-    assert b.has_credentials() and b.model() == "anthropic/claude-opus-5-5"
+def test_trigpoint_passes_a_model_only_when_the_user_names_one(local_pi, monkeypatch):
+    argv = lambda: PiBackend().argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None)  # noqa: E731
+    assert "--model" not in argv()  # pi's own default, whatever it is
     pi_settings(defaultProvider="openai", defaultModel="gpt-5")
-    assert b.launch_model() is None  # the user's pi default wins over our fallback
+    assert "--model" not in argv() and PiBackend().model() == "openai/gpt-5"
     monkeypatch.setenv("TRIGPOINT_MODEL", "zai/glm-5.4")
-    assert b.launch_model() == "zai/glm-5.4"
-    argv = b.argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None)
-    assert argv[argv.index("--model") + 1] == "zai/glm-5.4"
+    assert argv()[argv().index("--model") + 1] == "zai/glm-5.4"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
-def test_a_running_session_follows_a_changed_key_and_model(local_pi, tmp_path):
-    config.save_api_key("sk-ant-saved-0000000000000000")
+def test_a_running_session_follows_a_changed_model(local_pi, tmp_path, monkeypatch):
     b = PiBackend()
     s = b.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
     try:
         list(s.prompt("hi", timeout=30))
-        config.save_api_key(None)  # removed on the page: pi picks its own model again
+        monkeypatch.setenv("TRIGPOINT_MODEL", "zai/glm-5.4")
         list(s.prompt("hi again", timeout=30))
         list(s.prompt("and again", timeout=30))  # nothing changed: same process
-        pi_settings(defaultProvider="zai", defaultModel="glm-5.4")
-        config.save_api_key("sk-ant-saved-1111111111111111")  # key back, but pi has a default now
-        list(s.prompt("once more", timeout=30))
     finally:
         s.close()
-    starts = [("--model" in c["argv"], c["has_key"]) for c in read_log(tmp_path / "pi.log") if c["type"] == "start"]
-    assert starts == [(True, True), (False, False), (False, True)]
+    starts = [c["argv"] for c in read_log(tmp_path / "pi.log") if c["type"] == "start"]
+    assert ["--model" in a for a in starts] == [False, True]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
@@ -208,15 +198,17 @@ def test_a_recheck_during_a_background_probe_gets_a_fresh_answer(local_pi, monke
     assert b.has_credentials() and b.model() == "zai/glm-5.4"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
-def test_a_saved_key_that_pis_default_model_cannot_use_is_explained(local_pi, monkeypatch):
-    monkeypatch.setenv("FAKE_PI_MODEL", "openai/gpt-5")  # pi's default, not logged in
-    monkeypatch.setenv("FAKE_PI_FAIL_AUTH", "1")
-    pi_settings(defaultProvider="openai", defaultModel="gpt-5")
-    config.save_api_key("sk-ant-saved-0000000000000000")
-    b = PiBackend()
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX quoting")
+def test_the_login_hint_for_the_bundled_pi_can_be_followed(monkeypatch):
+    # there is no `pi` on PATH then: say how to log it in anyway
+    monkeypatch.setenv("FAKE_PI_MODEL", "unknown/unknown")
+    b = fake_pi_backend()
     assert not b.has_credentials()
-    assert "openai/gpt-5" in b.login_hint() and "TRIGPOINT_MODEL=anthropic/" in b.login_hint()
+    hint = b.login_hint()
+    assert "brew install pi-coding-agent" in hint and f"{HERE / 'fake_pi.py'} auth login" in hint
+    monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", "/tmp/tp-pi")  # Trigpoint's own pi config dir
+    b.forget_auth()
+    assert "PI_CODING_AGENT_DIR=/tmp/tp-pi pi " in b.login_hint() and "/tmp/tp-pi，" in b.login_hint()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
@@ -285,7 +277,6 @@ def test_an_old_or_unwanted_local_pi_is_skipped(local_pi, monkeypatch):
 
 
 def test_pi_answers_through_the_submit_tool_and_keeps_its_process(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
     llm = LLM(fake_pi_backend(), tmp_path, size=1)
     try:
@@ -300,14 +291,13 @@ def test_pi_answers_through_the_submit_tool_and_keeps_its_process(tmp_path, monk
     # pi ends the run on the answer by itself (the abort is only a backstop), and each
     # question starts a fresh conversation
     assert cmds == ["get_state", "prompt", "abort", "new_session", "prompt", "abort", "new_session"]
-    assert llm.usage.calls == 2 and llm.usage.cost_usd == pytest.approx(0.0024)  # pi's reported cost
-    assert llm.usage.input_tokens == 210
+    assert llm.usage.calls == 2 and llm.usage.input_tokens == 210 and llm.usage.output_tokens == 40
+    assert llm.model == "anthropic/claude-haiku-5-5"  # answers are labelled with the model pi used
 
 
-def test_an_invalid_answer_is_not_taken(tmp_path, monkeypatch):
+def test_an_invalid_answer_is_not_taken(tmp_path):
     # pi checks the schema after announcing the call: a rejected (e.g. cut-off) answer must not
     # be used, the model's corrected one must
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     llm = LLM(fake_pi_backend(), tmp_path, size=1)
     try:
         assert llm.submit("sys", "retry please", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS) == {"summary": "Does things.", "symbols": [], "calls": [], "links": []}
@@ -337,22 +327,6 @@ def test_an_answer_the_backend_accepted_is_still_checked(tmp_path):
         llm.submit("sys", "m", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
 
 
-def test_removing_the_saved_key_restarts_pi_without_it(tmp_path, monkeypatch):
-    monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
-    config.save_api_key("sk-ant-saved-0000000000000000")
-    s = fake_pi_backend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
-    try:
-        list(s.prompt("hi", timeout=30))
-        assert s.proc.proc.args and s.key == "sk-ant-saved-0000000000000000"
-        config.save_api_key(None)
-        list(s.prompt("hi again", timeout=30))
-        assert s.key is None
-        starts = [c["has_key"] for c in read_log(tmp_path / "pi.log") if c["type"] == "start"]
-        assert starts == [True, False]  # restarted, and without the old key in its environment
-    finally:
-        s.close()
-
-
 def test_error_text_is_classified_by_what_it_says():
     from trigpoint.ai.llm import LLMError, RateLimited, classify
     cases = {
@@ -375,8 +349,7 @@ def test_error_text_is_classified_by_what_it_says():
         assert type(classify(text)) is cls, text
 
 
-def test_a_question_that_takes_too_long_is_aborted(tmp_path, monkeypatch, claude_cli):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+def test_a_question_that_takes_too_long_is_aborted(tmp_path, claude_cli):
     for backend in (fake_pi_backend(), ClaudeCodeBackend()):
         s = backend.open_session(system="s", tools=[agent_tools.SUBMIT_MODULE], cwd=tmp_path)
         try:
@@ -387,21 +360,7 @@ def test_a_question_that_takes_too_long_is_aborted(tmp_path, monkeypatch, claude
         assert events[-1] == {"type": "done", "aborted": True}
 
 
-def test_a_new_or_removed_key_restarts_claude_code(tmp_path, claude_cli):
-    config.save_api_key("sk-ant-saved-0000000000000000")
-    s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
-    try:
-        list(s.prompt("hi", timeout=30))
-        list(s.prompt("hi", timeout=30))  # same key: same process
-        config.save_api_key(None)
-        list(s.prompt("hi", timeout=30))
-    finally:
-        s.close()
-    assert [r["has_key"] for r in read_log(claude_cli)] == [True, False]
-
-
-def test_pi_errors_are_classified(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+def test_pi_errors_are_classified(tmp_path):
     llm = LLM(fake_pi_backend(), tmp_path, size=1)
     try:
         with pytest.raises(AuthError):
@@ -410,8 +369,7 @@ def test_pi_errors_are_classified(tmp_path, monkeypatch):
         llm.close()
 
 
-def test_the_pool_runs_questions_in_parallel_up_to_its_size(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+def test_the_pool_runs_questions_in_parallel_up_to_its_size(tmp_path):
     llm = LLM(fake_pi_backend(), tmp_path, size=2)
     results = []
     try:
@@ -452,8 +410,7 @@ def _stop_mid_question(llm, prompt):
     return out
 
 
-def test_stop_cuts_off_a_pi_question(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+def test_stop_cuts_off_a_pi_question(tmp_path):
     llm = LLM(fake_pi_backend(), tmp_path, size=1)
     out = _stop_mid_question(llm, "hang")
     assert out["error"] == "已停止" and out["seconds"] < 5
@@ -466,7 +423,6 @@ def test_stop_while_pi_is_starting_sends_nothing(tmp_path, monkeypatch):
     import time
 
     from trigpoint.ai.llm import LLMError
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("FAKE_PI_LOG", str(tmp_path / "pi.log"))
     monkeypatch.setenv("FAKE_PI_SLOW_START", "1")
     llm = LLM(fake_pi_backend(), tmp_path, size=1)
@@ -500,8 +456,7 @@ def test_stop_cuts_off_a_claude_code_question(tmp_path, claude_cli):
     assert s.proc is None and not llm._idle
 
 
-def test_the_pool_does_not_mix_up_setups(tmp_path, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+def test_the_pool_does_not_mix_up_setups(tmp_path):
     llm = LLM(fake_pi_backend(), tmp_path, size=1)
     try:
         assert "summary" in llm.submit("sys", "m", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
@@ -528,9 +483,18 @@ def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
     assert argv[argv.index("--tools") + 1] == ""  # no shell, no file edits
     assert "tok" not in " ".join(argv)  # the callback token stays off the command line (ps shows it)
     assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
+    assert "--model" not in argv  # Claude Code's own default model
     assert argv[argv.index("--allowedTools") + 1] == "mcp__trigpoint"
     assert sorted(run["tools"]) == sorted(agent_tools.READ_TOOL_NAMES)
     assert Path(run["cwd"]).resolve() != tmp_path.resolve() and not any(Path(run["cwd"]).iterdir())
+
+
+def test_claude_code_gets_a_model_only_when_the_user_names_one(monkeypatch):
+    b = ClaudeCodeBackend()
+    argv = lambda: b.argv(system_file=Path("s.md"), mcp_config=Path("m.json"), thinking="low", model=None)  # noqa: E731
+    assert "--model" not in argv() and b.model() == "Claude Code 默认模型"
+    monkeypatch.setenv("TRIGPOINT_CLAUDE_MODEL", "claude-sonnet-5-5")
+    assert argv()[argv().index("--model") + 1] == "claude-sonnet-5-5" == b.model()
 
 
 def test_claude_code_answers_questions(tmp_path, claude_cli):
@@ -543,7 +507,8 @@ def test_claude_code_answers_questions(tmp_path, claude_cli):
     assert {"type": "tool", "id": "t1", "name": "tp_grep", "input": {"pattern": "x"}} in events  # prefix stripped
     assert "".join(e["delta"] for e in events if e["type"] == "text_delta") == "答案是 `shop.api.checkout`"
     [usage] = [e for e in events if e["type"] == "usage"]
-    assert usage["input_tokens"] == 100 and usage["cost_usd"] == 0.0021
+    # tokens and the model that answered; what it cost is the agent's business
+    assert usage == {"type": "usage", "input_tokens": 100, "output_tokens": 30, "model": "claude-sonnet-5-5"}
     assert again[-1]["type"] == "done"
     assert len(read_log(claude_cli)) == 1  # the follow-up stayed in the same conversation
 
@@ -579,16 +544,6 @@ def test_claude_code_gives_up_on_answers_that_keep_failing(tmp_path, claude_cli)
             llm.submit("sys", "garbage", agent_tools.SUBMIT_MODULE, SUBMIT_TOOLS)
     finally:
         llm.close()
-
-
-def test_a_zero_cost_from_claude_code_is_estimated_not_free(tmp_path, claude_cli):
-    # Claude Code reports 0 for a model it has no price for: the budget must still count it
-    s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
-    try:
-        [usage] = [e for e in s.prompt("unpriced please", timeout=30) if e["type"] == "usage"]
-    finally:
-        s.close()
-    assert usage["cost_usd"] is None and usage["input_tokens"] == 100
 
 
 def test_claude_code_errors_are_classified(tmp_path, claude_cli):

@@ -4,8 +4,8 @@ Trigpoint's tools reach Claude Code as an MCP server (``python -m
 trigpoint.mcp_server``), and only those: built-in tools are switched off
 (``--tools ""``), other MCP servers are ignored (``--strict-mcp-config``), and
 the process runs in an empty directory so no CLAUDE.md, settings or hooks from
-the analysed repo load. Credentials are Claude Code's own (its login, or
-``ANTHROPIC_API_KEY`` / the key saved in Trigpoint).
+the analysed repo load. Login and model are Claude Code's own; Trigpoint only
+passes a model when the user names one (``TRIGPOINT_CLAUDE_MODEL``).
 """
 from __future__ import annotations
 
@@ -24,7 +24,6 @@ import trigpoint
 from trigpoint import agent_tools, config
 from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
 
-DEFAULT_MODEL = "claude-opus-5-5"
 MCP_NAME = "trigpoint"
 PREFIX = f"mcp__{MCP_NAME}__"
 # Keep the user's own Claude Code context out of Trigpoint's requests: their global CLAUDE.md and
@@ -62,7 +61,6 @@ class ClaudeSession(Session):
         self.proc: subprocess.Popen | None = None
         self.events: queue.Queue = queue.Queue()
         self.stderr_tail: list[str] = []
-        self.key: str | None = None
         self._aborted = False
         self._dirty = False
 
@@ -72,18 +70,10 @@ class ClaudeSession(Session):
         return self.proc is not None and self.proc.poll() is None
 
     def _ensure(self) -> subprocess.Popen:
-        key = config.api_key()
-        if self.alive and key != self.key:
-            self.close()
         if not self.alive:
-            env = dict(self.env)
-            env.pop("ANTHROPIC_API_KEY", None)  # the env was captured earlier: use the key as it is now
-            if key:
-                env["ANTHROPIC_API_KEY"] = key
-            self.key = key
             self.events = queue.Queue()
             self.stderr_tail = []
-            self.proc = subprocess.Popen(self.argv, cwd=self.cwd, env=env, stdin=subprocess.PIPE,
+            self.proc = subprocess.Popen(self.argv, cwd=self.cwd, env=self.env, stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             threading.Thread(target=self._read_stdout, args=(self.proc, self.events), daemon=True).start()
             threading.Thread(target=self._read_stderr, args=(self.proc,), daemon=True).start()
@@ -135,7 +125,7 @@ class ClaudeSession(Session):
         reported: set[str] = set()  # messages whose final usage was already yielded
         current: str | None = None  # the message being streamed
         names: dict[str, str] = {}  # tool_use id -> tool name, to label the results
-        model = self.backend.model()
+        model: str | None = None  # the model that answered, as Claude Code reports it
         while True:
             try:
                 ev = events.get(timeout=1)
@@ -193,18 +183,12 @@ class ClaudeSession(Session):
             elif t == "system" and ev.get("subtype") == "api_retry":
                 yield {"type": "status", "text": f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）"}
             elif t == "result":
-                if reported:  # usage went out per message: add what is left, at list price
+                if reported:  # usage went out per message: add what is left
                     rest = {k: v for k, v in usage.items() if k not in reported}
                     if rest:
                         yield self._usage_event(model, rest)
-                else:  # the turn's totals, with Claude Code's own cost when it has one
-                    u = ev.get("usage") or {}
-                    cost = ev.get("total_cost_usd")
-                    yield {"type": "usage", "model": model,
-                           "input_tokens": int(u.get("input_tokens") or 0)
-                           + int(u.get("cache_read_input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
-                           "output_tokens": int(u.get("output_tokens") or 0),
-                           "cost_usd": float(cost) if cost else None}  # 0 = it couldn't price it: estimate
+                else:  # the turn's totals
+                    yield self._usage_event(model, {"turn": ev.get("usage") or {}})
                 if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                     errs = ev.get("errors") or []
                     yield {"type": "error", "message": str(ev.get("result") or "; ".join(map(str, errs))
@@ -213,11 +197,11 @@ class ClaudeSession(Session):
                 return
 
     @staticmethod
-    def _usage_event(model: str, usage: dict[str, dict]) -> dict:
+    def _usage_event(model: str | None, usage: dict[str, dict]) -> dict:
         inp = sum(int(u.get("input_tokens") or 0) + int(u.get("cache_read_input_tokens") or 0)
                   + int(u.get("cache_creation_input_tokens") or 0) for u in usage.values())
         out = sum(int(u.get("output_tokens") or 0) for u in usage.values())
-        return {"type": "usage", "model": model, "input_tokens": inp, "output_tokens": out, "cost_usd": None}
+        return {"type": "usage", "input_tokens": inp, "output_tokens": out, **({"model": model} if model else {})}
 
     def reset(self) -> None:
         self._aborted = False
@@ -273,15 +257,20 @@ class ClaudeCodeBackend(Backend):
         # Claude Code signs in by itself (its login or a key); a missing login shows up as an error on use.
         return self.ready()
 
+    def chosen_model(self) -> str | None:
+        """The model the user named for Claude Code, if any; otherwise it uses its own default."""
+        return os.environ.get("TRIGPOINT_CLAUDE_MODEL") or config.load_config().get("claude_model") or None
+
     def model(self) -> str:
-        return os.environ.get("TRIGPOINT_CLAUDE_MODEL") or config.load_config().get("claude_model") or DEFAULT_MODEL
+        return self.chosen_model() or "Claude Code 默认模型"
 
     def argv(self, *, system_file: Path, mcp_config: Path, thinking: str, model: str | None) -> list[str]:
         return [
             claude_path() or "claude", "-p",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--no-session-persistence",
-            "--model", model or self.model(), "--effort", EFFORT.get(thinking, "medium"),
+            *(["--model", m] if (m := model or self.chosen_model()) else []),
+            "--effort", EFFORT.get(thinking, "medium"),
             "--system-prompt-file", str(system_file),
             "--tools", "",  # no built-in tools: no shell, no file edits
             "--strict-mcp-config", "--mcp-config", str(mcp_config),

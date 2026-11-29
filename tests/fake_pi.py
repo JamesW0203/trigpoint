@@ -8,7 +8,7 @@ and a valid call ends the run (the tool returns ``terminate``). "retry" in the
 prompt makes the first answer invalid; "garbage" makes every answer invalid.
 
 Also answers ``--version`` (FAKE_PI_VERSION) and ``auth check`` (ready when
-there is an ANTHROPIC_API_KEY or FAKE_PI_AUTH=1). ``get_state`` reports the
+FAKE_PI_AUTH=1, as if the user had logged in to pi). ``get_state`` reports the
 ``--model`` it was given, else FAKE_PI_MODEL, else none ("unknown"), as pi does.
 """
 import json
@@ -40,16 +40,15 @@ if "--version" in argv:
     sys.exit(0)
 if argv[:2] == ["auth", "check"] or argv[2:4] == ["auth", "check"]:  # maybe after --agent-dir X
     log({"type": "auth", "argv": argv, "agent_dir": os.environ.get("PI_CODING_AGENT_DIR")})
-    ready = ("ANTHROPIC_API_KEY" in os.environ or os.environ.get("FAKE_PI_AUTH") == "1") \
-        and not os.environ.get("FAKE_PI_FAIL_AUTH")
+    ready = os.environ.get("FAKE_PI_AUTH") == "1"
     print(json.dumps({"status": "ready" if ready else "not_ready"}))
     sys.exit(0 if ready else 1)
 PROBE = "--extension" not in argv  # Trigpoint asking pi which model it will use
-log({"type": "probe" if PROBE else "start", "has_key": "ANTHROPIC_API_KEY" in os.environ, "argv": argv,
+log({"type": "probe" if PROBE else "start", "argv": argv,
      "agent_dir": os.environ.get("PI_CODING_AGENT_DIR")})
 if PROBE and os.environ.get("FAKE_PI_SLOW_PROBE"):
     time.sleep(float(os.environ["FAKE_PI_SLOW_PROBE"]))
-usage = {"input": 100, "output": 20, "cacheRead": 5, "cacheWrite": 0, "cost": {"total": 0.0012}}
+usage = {"input": 100, "output": 20, "cacheRead": 5, "cacheWrite": 0, "cost": {"total": 0.0012}}  # as pi reports it
 for raw in sys.stdin.buffer:
     cmd = json.loads(raw)
     t, cid = cmd["type"], cmd.get("id")
@@ -72,7 +71,8 @@ for raw in sys.stdin.buffer:
             bad = {"summary": "Does thi"}  # e.g. cut off by the token limit
             attempts = [bad] * 5 if "garbage" in cmd["message"] else [bad, good] if "retry" in cmd["message"] else [good]
             for n, args in enumerate(attempts):
-                emit({"type": "message_end", "message": {"role": "assistant", "model": "claude-haiku-5-5",
+                emit({"type": "message_end", "message": {"role": "assistant", "provider": "anthropic",
+                                                         "model": "claude-haiku-5-5",
                                                          "usage": usage, "stopReason": "toolUse"}})
                 emit({"type": "tool_execution_start", "toolCallId": f"s{n}", "toolName": submit, "args": args})
                 ok = args is good

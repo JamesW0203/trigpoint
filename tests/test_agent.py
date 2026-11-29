@@ -17,7 +17,8 @@ def project(sample_root, monkeypatch):
     # Point the runtime at a fake pi so the RPC glue is tested without Node.
     rt = p.agent.runtime
     rt.state, rt.node, rt.cli = "ready", Path(sys.executable), FAKE_PI
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("FAKE_PI_AUTH", "1")  # as if the user had logged in to pi
+    monkeypatch.setenv("FAKE_PI_MODEL", "zai/glm-5.4")
     yield p
     p.agent.shutdown()
 
@@ -53,14 +54,3 @@ def test_argv_locks_pi_down(project):
     assert "--no-extensions" in argv and "--no-context-files" in argv and "--no-approve" in argv
     tools = argv[argv.index("--tools") + 1].split(",")
     assert tools and all(t.startswith("tp_") for t in tools)
-
-
-def test_new_key_restarts_pi(project, monkeypatch):
-    config.grant_consent(project.root)
-    list(project.agent.ask("hi"))
-    pid = project.agent._session.proc.proc.pid
-    monkeypatch.delenv("ANTHROPIC_API_KEY")
-    project.agent.set_key("sk-ant-a-different-key-0000")
-    list(project.agent.ask("again"))
-    assert project.agent._session.proc.proc.pid != pid  # restarted with the new key in its env
-    assert project.agent._session.key == "sk-ant-a-different-key-0000"

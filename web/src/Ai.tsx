@@ -1,11 +1,10 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type AiEvidence, type AiStatus } from "./api";
 
 /* AI output is always labelled as such: a purple "AI" tag, the model that wrote it, and for
    inferred edges the exact line of code it rests on, so it can be checked. */
 
-const money = (v: number | null | undefined) =>
-  v == null ? "—" : v < 0.01 ? "<$0.01" : `$${v.toFixed(2)}`;
+const tokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`);
 
 export function AiNote({ text, model, label = "AI 摘要" }: { text?: string; model?: string; label?: string }) {
   if (!text) return null;
@@ -64,17 +63,8 @@ export function Evidence({ items, onPick }: { items: AiEvidence[]; onPick: (id: 
   );
 }
 
-/** Header chip: turn the AI layer on (after saying what is sent and what it costs), follow a run, pause/resume. */
-export function AiChip({
-  ai,
-  onStatus,
-  keyForm,
-}: {
-  ai: AiStatus;
-  onStatus: (a: AiStatus) => void;
-  /** the Q&A panel's key form: the AI layer uses the same saved Anthropic key */
-  keyForm: (done: () => void) => ReactNode;
-}) {
+/** Header chip: turn the AI layer on (after saying what is sent), follow a run, stop it, fill in the rest. */
+export function AiChip({ ai, onStatus }: { ai: AiStatus; onStatus: (a: AiStatus) => void }) {
   const [open, setOpen] = useState(false);
   const [plan, setPlan] = useState<AiStatus | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -105,9 +95,8 @@ export function AiChip({
   if (!ai.enabled) chip = { cls: "off", text: "开启 AI 解释" };
   else if (ai.state === "running")
     chip = { cls: "busy", text: ai.progress.total ? `AI 解释 ${ai.progress.done}/${ai.progress.total}` : ai.detail || "AI 解释中" };
-  else if (ai.state === "no_key" || !ai.has_key) chip = { cls: "err", text: "AI 解释需要模型登录" };
+  else if (ai.state === "no_login" || !ai.logged_in) chip = { cls: "err", text: "AI 解释需要模型登录" };
   else if (ai.state === "error") chip = { cls: "err", text: "AI 解释失败" };
-  else if (ai.state === "paused") chip = { cls: "ok warn", text: "AI 解释已暂停" };
   else chip = { cls: "ok", text: "AI 解释" };
 
   const p = plan ?? ai;
@@ -125,6 +114,7 @@ export function AiChip({
             （点线，附上依据的代码行，可以核对）。静态分析的边不会被改动。
           </p>
           <p className="muted small">{ai.what_is_sent}</p>
+          {ai.runtime_note && <p className="muted small">{ai.runtime_note}</p>}
           <dl className="facts">
             <dt>模型</dt>
             <dd>
@@ -134,22 +124,15 @@ export function AiChip({
             <dt>待解释</dt>
             <dd>
               {plan ? `${p.pending.modules} 个模块、${p.pending.groups} 个目录` : "计算中…"}
-              {plan && p.pending.est_usd != null && p.pending.modules + p.pending.groups > 0 && (
-                <span className="muted">，预计约 {money(p.pending.est_usd)}</span>
-              )}
             </dd>
-            <dt>预算</dt>
-            <dd>
-              每次最多 {money(ai.budget_usd)}，超出就暂停<span className="muted">（TRIGPOINT_AI_BUDGET 可改）</span>
-              {!ai.priced && (
-                <div className="muted small">不知道 {ai.model} 的价格，估不了费用：运行时按 agent 报告的花费计预算，报告不了的按已知最贵的模型（每百万 token $8 / $40）折算。</div>
-              )}
-            </dd>
+            <dt>花费</dt>
+            <dd className="muted">算在你的 {ai.backend || "agent"} 自己的账号或套餐上，Trigpoint 不另外计费或限额</dd>
             {run && (
               <>
                 <dt>上次</dt>
                 <dd>
-                  {run.modules} 个模块、{run.groups} 个目录，{run.calls} 次调用，{money(run.cost_usd)}，{run.seconds}s
+                  {run.modules} 个模块、{run.groups} 个目录，{run.calls} 次调用，
+                  {tokens(run.input_tokens)} / {tokens(run.output_tokens)} tokens（输入 / 输出），{run.seconds}s
                   {run.failed > 0 && <span className="error">，{run.failed} 个失败</span>}
                 </dd>
               </>
@@ -165,10 +148,9 @@ export function AiChip({
           )}
           {err && <p className="error small">{err}</p>}
           <div className="ai-actions">
-            {!ai.has_key ? (
+            {!ai.logged_in ? (
               <div className="ai-key">
-                <p className="small">{ai.login_hint || "需要你自己的模型 API key（和问答共用，只填一次）："}</p>
-                {keyForm(() => api.aiPlan().then(onStatus, () => undefined))}
+                <p className="small">{ai.login_hint || `先登录 ${ai.backend || "agent"}（和问答共用同一个登录）`}</p>
                 <button
                   className="link small"
                   onClick={() => api.recheckAgent().then(() => api.aiPlan()).then(onStatus, () => undefined)}
@@ -183,9 +165,9 @@ export function AiChip({
             ) : ai.state === "running" ? (
               <button onClick={act(api.aiStop)}>停止</button>
             ) : (
-              (ai.state === "paused" || ai.state === "error" || (plan && p.pending.modules + p.pending.groups > 0)) && (
+              (ai.state === "error" || (plan && p.pending.modules + p.pending.groups > 0)) && (
                 <button className="primary" onClick={act(api.aiRun)}>
-                  {ai.state === "paused" ? "继续" : ai.state === "error" ? "重试" : "补齐"}
+                  {ai.state === "error" ? "重试" : "补齐"}
                 </button>
               )
             )}
@@ -195,7 +177,7 @@ export function AiChip({
               </button>
             )}
           </div>
-          <p className="muted small">只有内容变化的文件会重新发送；结果缓存在 ~/.trigpoint，关闭后再开启不会重复花钱。</p>
+          <p className="muted small">只有内容变化的文件会重新发送；结果缓存在 ~/.trigpoint：停止或关闭后再开始，已解释的不会重做。</p>
         </div>
       )}
     </div>
