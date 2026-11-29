@@ -205,6 +205,38 @@ def test_several_at_once_share_the_pool(sample_root, claude, monkeypatch):
     assert len(claude.LOG) == 3 and {"shop.api", "shop.models", "shop.payments.fees"} <= set(p.store.ai_notes())
 
 
+def test_idle_agent_processes_are_stopped(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(ai, "IDLE_CLOSE", 0.05)
+    p = project_for(sample_root)
+    explain(p, "shop.api")
+    deadline = time.time() + 5
+    while p.ai._llm is not None and time.time() < deadline:
+        time.sleep(0.02)
+    assert p.ai._llm is None
+    explain(p, "shop.models")  # the next request starts new ones
+    assert len(claude.LOG) == 2
+
+
+def test_closing_cuts_off_a_request_in_flight(sample_root, claude):
+    import threading
+    gate = threading.Event()
+
+    def respond(body):
+        gate.wait(5)
+        return mock_claude.default_respond(body)
+
+    claude.RESPOND = respond
+    p = project_for(sample_root)
+    assert p.ai.explain("shop.api")["state"] == "running"
+    deadline = time.time() + 5
+    while not claude.LOG and time.time() < deadline:
+        time.sleep(0.02)
+    p.ai.close()  # what shutting the server down (Ctrl+C) does
+    gate.set()
+    r = follow(p, "shop.api")
+    assert r["state"] == "error" and "shop.api" not in p.store.ai_notes()
+
+
 def test_any_model(sample_root, claude, monkeypatch):
     # e.g. a coding plan's model: Trigpoint neither prices nor caps it, the agent manages the quota
     monkeypatch.setenv("TRIGPOINT_AI_MODEL", "some-new-model")

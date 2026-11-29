@@ -38,7 +38,13 @@ export function App() {
 
   const load = useCallback(() => {
     api.status().then(setStatus, (e) => setError(String(e)));
-    api.overview().then(setOverview, (e) => setError(String(e)));
+    api.overview().then(
+      (ov) => {
+        setOverview(ov);
+        setAiNotes({}); // the fresh overview carries every AI note that still matches the code
+      },
+      (e) => setError(String(e)),
+    );
   }, []);
   useEffect(load, [load]);
 

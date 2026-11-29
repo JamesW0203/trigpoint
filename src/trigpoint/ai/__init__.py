@@ -44,11 +44,13 @@ from trigpoint.indexer.store import SCHEMA_VERSION, IndexStore
 
 WHAT_IS_SENT = (
     "AI 解释只在你选中或点开一个模块（或在问答里问到它）时才发送：这个文件的内容（最多约 6 万字符）、它的符号列表、"
-    "静态分析没能确定的调用点及候选函数签名。选中一个目录时只发送它的结构、文件名和主要符号名，不发源码。"
+    "静态分析没能确定的调用点及候选函数签名。选中一个目录时只发送它的结构、文件名、每个文件 docstring 的第一行和主要符号名，"
+    "不发其余源码。"
     "都通过 agent 后端（{backend}，模型 {model}）发给它的模型服务商，结果按内容缓存，没改过的不会再发。"
 )
 
 SUMMARIZED_KINDS = ("class", "function", "method", "object")
+IDLE_CLOSE = 5 * 60  # seconds without a request before the agent processes are stopped
 
 
 def _concurrency() -> int:
@@ -146,6 +148,7 @@ class AiLayer:
         self._jobs_lock = threading.Lock()
         self._show_lock = threading.Lock()  # one materialisation at a time
         self._llm: LLM | None = None
+        self._idle: threading.Timer | None = None  # stops the agent processes once nothing is asked for a while
         self._closed = False
         if self.cache.untargeted():
             threading.Thread(target=self.migrate, daemon=True, name="trigpoint-ai-migrate").start()
@@ -196,12 +199,12 @@ class AiLayer:
                     mod["file"], text), text
 
     def _groups(self) -> dict[str, dict]:
-        """Directories as the map draws them, with their files and subdirectories."""
-        ov = graph.overview(self.store)
-        groups = {g["id"]: {**g, "modules": [], "children": []} for g in ov["groups"]}
-        for n in ov["nodes"]:
-            if n["group"] in groups:
-                groups[n["group"]]["modules"].append(n)
+        """Directories as the map draws them, with their files and subdirectories (paths only: cheap)."""
+        groups, placed = graph.directories(self.store)
+        groups = {gid: {**g, "modules": [], "children": []} for gid, g in groups.items()}
+        for m, gid in placed:
+            if gid in groups:
+                groups[gid]["modules"].append(m)
         for g in groups.values():
             if g["parent"] in groups:
                 groups[g["parent"]]["children"].append(g["id"])
@@ -240,6 +243,9 @@ class AiLayer:
                 self._jobs.pop(target, None)
                 return {**out, "state": "no_login", "detail": self._login_hint()}
             self._jobs[target] = job = {"state": "running", "detail": ""}
+            if self._idle is not None:
+                self._idle.cancel()
+                self._idle = None
         threading.Thread(target=self._work, args=(target, kind), daemon=True, name="trigpoint-ai").start()
         return {**out, **job}
 
@@ -291,6 +297,23 @@ class AiLayer:
             state = "no_login" if isinstance(e, AuthError) else "error"
             with self._jobs_lock:
                 self._jobs[target] = {"state": state, "detail": str(e) or type(e).__name__}
+        finally:
+            with self._jobs_lock:
+                if self._llm is not None and not any(j["state"] == "running" for j in self._jobs.values()):
+                    if self._idle is not None:
+                        self._idle.cancel()
+                    self._idle = threading.Timer(IDLE_CLOSE, self._close_idle)
+                    self._idle.daemon = True
+                    self._idle.start()
+
+    def _close_idle(self) -> None:
+        """Nothing was asked for a while: stop the agent processes; the next request starts new ones."""
+        with self._jobs_lock:
+            if any(j["state"] == "running" for j in self._jobs.values()):
+                return
+            llm, self._llm, self._idle = self._llm, None, None
+        if llm is not None:
+            llm.close()
 
     def _wait_for_backend(self, say: Callable[[str], None]) -> None:
         b = self.backend
@@ -309,7 +332,10 @@ class AiLayer:
     def close(self) -> None:
         """Stop: cut off requests in flight."""
         self._closed = True
-        llm = self._llm
+        with self._jobs_lock:
+            llm, self._llm = self._llm, None
+            if self._idle is not None:
+                self._idle.cancel()
         if llm is not None:
             llm.close()
 
