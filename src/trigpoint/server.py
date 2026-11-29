@@ -34,7 +34,7 @@ NOT_BUILT = """<!doctype html><meta charset=utf-8><title>Trigpoint</title>
 
 class Ask(BaseModel):
     question: str
-    focus: str | None = None
+    focus: list[str] = []  # what is selected on the map: one block, or a box selection
 
 
 class Explain(BaseModel):
@@ -177,9 +177,9 @@ def create_app(project: Project) -> FastAPI:
     @app.post("/api/agent/ask")
     def ask(body: Ask, request: Request):
         _require_local_header(request)
-        if body.focus:
+        if len(body.focus) == 1:
             try:
-                project.ai.explain(body.focus)  # a question about it asks for its explanation too
+                project.ai.explain(body.focus[0])  # a question about it asks for its explanation too
             except KeyError:
                 pass
         try:

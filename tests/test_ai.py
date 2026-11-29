@@ -154,11 +154,20 @@ def test_asking_about_a_module_explains_it(sample_root, claude):
                                    else {"summary": "", "symbols": [], "calls": [], "links": []})  # the Q&A itself
     p = project_for(sample_root)
     c = TestClient(create_app(p), base_url="http://127.0.0.1")
-    c.post("/api/agent/ask", json={"question": "这是做什么的？", "focus": "shop.models.Order"}, headers=H)
+    c.post("/api/agent/ask", json={"question": "这是做什么的？", "focus": ["shop.models.Order"]}, headers=H)
     deadline = time.time() + 20
     while "shop.models" not in p.store.ai_notes() and time.time() < deadline:
         time.sleep(0.02)
     assert any("Module `shop.models`" in m for m in asked())
+
+
+def test_asking_about_a_box_selection_explains_none_of_it(sample_root, claude):
+    claude.RESPOND = lambda body: {"summary": "", "symbols": [], "calls": [], "links": []}
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    c.post("/api/agent/ask", json={"question": "这几个是什么关系？", "focus": ["shop.api", "shop.models"]}, headers=H)
+    assert not p.ai._jobs  # explain() registers a job before it returns: none was started
+    assert not any("Module `" in m for m in asked())
 
 
 def test_consent_comes_first(sample_root, claude):
