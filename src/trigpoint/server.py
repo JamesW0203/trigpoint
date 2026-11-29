@@ -37,6 +37,11 @@ class Ask(BaseModel):
     focus: str | None = None
 
 
+class Explain(BaseModel):
+    id: str
+    again: bool = False  # retry after a failure
+
+
 class Project:
     """One analysed repository: its index and the agent over it."""
 
@@ -45,11 +50,11 @@ class Project:
         self.store = IndexStore(config.project_dir(self.root) / "index.db")
         self.agent = Agent(self.store, self.root)
         self.precise = Precise(self.root, self.store, config.project_dir(self.root))
-        self.ai = ai.AiLayer(self.root, self.store, config.project_dir(self.root), precise=self.precise,
-                             backend=self.agent.backend)  # same backend as the Q&A, its own sessions
+        # same backend as the Q&A, its own sessions; asked about one module or directory at a time
+        self.ai = ai.AiLayer(self.root, self.store, config.project_dir(self.root), backend=self.agent.backend,
+                             fresh=self.ensure_index)
         self.precise.on_done = self.ai.refresh  # SCIP may settle sites the AI had picked
-        if self.store.get_meta("indexed_at") is not None:
-            self.ai.refresh()  # off (e.g. TRIGPOINT_AI=0): clear what an earlier run left; on: re-check it
+        self._shown = False  # cached AI explanations go on the map once the index is known to be current
         if config.has_consent(self.root):
             self.agent.backend.prepare_async()  # pi: no-op once Node + pi are installed
         self._reindex_lock = threading.Lock()
@@ -58,16 +63,15 @@ class Project:
         """Re-index when any source file changed. Returns True if it re-indexed."""
         with self._reindex_lock:
             if not force and self.store.is_fresh(file_signature(self.root)):
+                if not self._shown:
+                    self._shown = True
+                    self.ai.refresh()  # cached explanations of unchanged code, re-checked against the index
                 return False
             self.store.replace(index_repository(self.root, progress=progress))
             self.precise.state = "idle"
+            self._shown = True
             self.ai.refresh()  # cached explanations for unchanged code come back at once
             return True
-
-    def start_ai(self) -> None:
-        """Explain what the cache doesn't cover yet, in the background, if turned on here."""
-        if self.ai.enabled():
-            self.ai.start(auto=True)  # skips content that keeps failing; the user's "retry" doesn't
 
     def start_precise(self) -> None:
         """Run the SCIP pass in the background if the user turned it on."""
@@ -85,7 +89,7 @@ def _require_local_header(request: Request) -> None:
 def create_app(project: Project) -> FastAPI:
     app = FastAPI(title="Trigpoint", version=__version__, docs_url=None, redoc_url=None)
     app.router.on_shutdown.append(project.agent.shutdown)
-    app.router.on_shutdown.append(project.ai.stop)  # don't hold Ctrl+C up on requests in flight
+    app.router.on_shutdown.append(project.ai.close)  # don't hold Ctrl+C up on requests in flight
     # Only answer to localhost names (guards against DNS rebinding).
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
@@ -100,10 +104,7 @@ def create_app(project: Project) -> FastAPI:
         """"I've logged in now": ask the backend again instead of using its cached answer."""
         _require_local_header(request)  # it starts pi processes: not for other pages to trigger
         project.agent.forget_auth()
-        status = project.agent.status()
-        if status["logged_in"]:
-            project.start_ai()  # AI explanations may have been waiting for this login
-        return {"agent": status}
+        return {"agent": project.agent.status()}
 
     @app.get("/api/overview")
     def overview():
@@ -132,52 +133,17 @@ def create_app(project: Project) -> FastAPI:
         _require_local_header(request)
         changed = project.ensure_index()
         project.start_precise()
-        if changed:
-            project.start_ai()
         return {"reindexed": changed, "summary": project.store.summary()}
 
-    @app.get("/api/ai/plan")
-    def ai_plan():
-        """What a run would cover right now (reads the files, no model calls)."""
-        if project.ai.state != "running":
-            project.ai.refresh(even_if_off=True)
-        return project.ai.status()
-
-    @app.post("/api/ai/enable")
-    def ai_enable(request: Request):
-        """The user read what is sent and turned AI explanations on for this repository."""
+    @app.post("/api/ai/explain")
+    def ai_explain(body: Explain, request: Request):
+        """Explain the module (or directory) the user selected or opened, or follow that request.
+        Never blocks on the model: the answer lands in the background and the next call returns it."""
         _require_local_header(request)
-        if ai.globally_off():
-            raise HTTPException(409, "AI 解释被环境变量 TRIGPOINT_AI=0 关闭了")
-        ai.set_enabled(project.root, True)
-        if not project.ensure_index():  # line numbers and spans must match the files that get sent
-            project.ai.refresh()
-        project.ai.start()
-        return project.ai.status()
-
-    @app.post("/api/ai/run")
-    def ai_run(request: Request):
-        """Fill in what is missing: after a stop, an error, or modules that failed."""
-        _require_local_header(request)
-        project.ensure_index()
-        project.ai.start()
-        return project.ai.status()
-
-    @app.post("/api/ai/stop")
-    def ai_stop(request: Request):
-        _require_local_header(request)
-        project.ai.stop()
-        return project.ai.status()
-
-    @app.post("/api/ai/disable")
-    def ai_disable(request: Request):
-        _require_local_header(request)
-        project.ai.stop()
-        project.ai.wait(10)  # stop cut its requests off; let the thread settle its state first
-        ai.set_enabled(project.root, False)
-        project.ai.refresh()  # takes the AI notes and edges off the map; the cache is kept
-        project.ai.state, project.ai.detail = "idle", ""
-        return project.ai.status()
+        try:
+            return project.ai.explain(body.id, again=body.again)
+        except KeyError:
+            raise HTTPException(404, f"unknown id {body.id}") from None
 
     @app.post("/api/precise/enable")
     def precise_enable(request: Request):
@@ -211,6 +177,11 @@ def create_app(project: Project) -> FastAPI:
     @app.post("/api/agent/ask")
     def ask(body: Ask, request: Request):
         _require_local_header(request)
+        if body.focus:
+            try:
+                project.ai.explain(body.focus)  # a question about it asks for its explanation too
+            except KeyError:
+                pass
         try:
             events = project.agent.ask(body.question, body.focus)
             first = next(events)  # surface setup errors as HTTP errors

@@ -191,14 +191,6 @@ class IndexStore:
                 "call_sites": {k: r[k] or 0 for k in ("resolved", "ambiguous", "unresolved", "external")},
                 "coverage": round((r["resolved"] or 0) / inside, 3) if inside else None,
             })
-        picks = self.ai_picks()
-        picked = sum(picks.values())
-        ai = {
-            "notes": self.query("SELECT COUNT(*) n FROM ai_notes")[0]["n"],
-            "picked": picked,
-            "links": self.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] - picked,
-            "coverage": round((tiers["resolved"] + picked) / internal, 3) if internal else None,
-        }
         return {
             "root": self.get_meta("root"),
             "indexed_at": float(self.get_meta("indexed_at") or 0),
@@ -208,7 +200,6 @@ class IndexStore:
             "parse_errors": errors,
             "languages": languages,
             "precise": self.precise_info(),
-            "ai": ai,
         }
 
     def to_json(self) -> str:  # handy for debugging: `trigpoint index --json`

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
-import { api, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
+import { api, type AiNoteRow, type AiResult, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
 import { isTestModule, MapView } from "./MapView";
-import { AskPanel, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
-import { AiChip } from "./Ai";
+import { AskPanel, GroupPanel, ModuleSummary, RuleGist, SymbolPanel, TIER_LABEL } from "./Panels";
+import { AiBox } from "./Ai";
 
 type Tab = "detail" | "ask";
 
@@ -28,15 +28,28 @@ export function App() {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // AI notes that landed since the map was loaded: laid over it without a new layout
+  const [aiNotes, setAiNotes] = useState<Record<string, AiNoteRow>>({});
+  const [aiRev, setAiRev] = useState(0); // the open module gained inferred edges: refetch it
+  const [symRev, setSymRev] = useState(0); // some module did: refetch the selected symbol's neighbours
+  const landedAt = useRef<Record<string, number>>({});
 
   const setAgentStatus = useCallback((a: Status["agent"]) => {
     setStatus((st) => (st ? { ...st, agent: a } : st));
-    api.status().then(setStatus, () => undefined); // a new login can start AI explanations too
   }, []);
 
   const load = useCallback(() => {
     api.status().then(setStatus, (e) => setError(String(e)));
-    api.overview().then(setOverview, (e) => setError(String(e)));
+    const sent = Date.now();
+    api.overview().then(
+      (ov) => {
+        setOverview(ov);
+        // the fresh overview carries every AI note that still matches the code, except ones that
+        // landed while it was on its way
+        setAiNotes((n) => Object.fromEntries(Object.entries(n).filter(([id]) => (landedAt.current[id] ?? 0) > sent)));
+      },
+      (e) => setError(String(e)),
+    );
   }, []);
   useEffect(load, [load]);
 
@@ -52,29 +65,6 @@ export function App() {
     return () => clearInterval(t);
   }, [preciseState, load]);
 
-  // While the AI layer runs, poll; reload the map whenever more AI notes have landed.
-  const aiState = status?.ai?.state;
-  const aiSum = status?.summary?.ai;
-  const aiNotes = aiSum ? `${aiSum.notes}/${aiSum.picked}/${aiSum.links}` : undefined;
-  const prevNotes = useRef(aiNotes);
-  useEffect(() => {
-    const was = prevNotes.current;
-    prevNotes.current = aiNotes;
-    if (was !== undefined && aiNotes !== undefined && was !== aiNotes) load();
-  }, [aiNotes, load]);
-  useEffect(() => {
-    if (aiState !== "running") return;
-    const t = setInterval(() => api.status().then(setStatus, () => undefined), 2000);
-    return () => clearInterval(t);
-  }, [aiState]);
-  const setAiStatus = useCallback(
-    (a: NonNullable<Status["ai"]>) => {
-      setStatus((st) => (st ? { ...st, ai: a } : st));
-      api.status().then(setStatus, () => undefined);
-    },
-    [],
-  );
-
   const enablePrecise = useCallback(() => {
     api.enablePrecise().then(
       (p) => setStatus((st) => (st ? { ...st, precise: p } : st)),
@@ -88,7 +78,41 @@ export function App() {
       return;
     }
     api.module(moduleId).then(setModuleView, (e) => setError(String(e)));
-  }, [moduleId, overview]);
+  }, [moduleId, overview, aiRev]);
+
+  /** An AI explanation is in: show its notes at once; refetch the open module only for new inferred edges. */
+  const aiDone = useCallback(
+    (r: AiResult, fresh: boolean) => {
+      if ((r.indexed_at ?? 0) > (status?.summary.indexed_at ?? Infinity)) {
+        load(); // files changed and were re-indexed before sending: the whole map is out of date
+        return;
+      }
+      if (r.notes) {
+        const now = Date.now();
+        for (const id of Object.keys(r.notes)) landedAt.current[id] = now;
+        setAiNotes((n) => ({ ...n, ...r.notes }));
+      }
+      if (r.kind !== "module" || !(r.edges ?? 0)) return;
+      if (fresh) setSymRev((v) => v + 1);
+      // the open module was loaded before its edges existed (written just now, or while no panel watched)
+      const shown = moduleView?.module.id === moduleId && moduleView?.edges.some((e) => e.tier === "inferred");
+      if (r.target === moduleId && (fresh || !shown)) setAiRev((v) => v + 1);
+    },
+    [moduleId, moduleView, status?.summary.indexed_at, load],
+  );
+  /** The note the page already has for `id`: landed this session, or carried by the overview. */
+  const knownNote = (id: string): AiNoteRow | undefined => {
+    if (aiNotes[id]) return aiNotes[id];
+    const g = overview?.groups.find((x) => x.id === id);
+    if (g?.ai_name) return { id, kind: "group", title: g.ai_name, summary: g.ai_summary ?? "", model: "" };
+    const m = overview?.nodes.find((x) => x.id === id);
+    if (m?.ai_summary) return { id, kind: "module", title: "", summary: m.ai_summary, model: "" };
+    return undefined;
+  };
+  const aiBox = (id: string) =>
+    status?.ai ? (
+      <AiBox key={id} id={id} ai={status.ai} agent={status.agent} onAgent={setAgentStatus} onDone={aiDone} known={knownNote(id)} />
+    ) : null;
 
   // Pick up edits: re-index when the tab regains focus and files changed.
   useEffect(() => {
@@ -134,25 +158,26 @@ export function App() {
     [overview, moduleId, selected],
   );
 
+  const selectedGroup = useMemo(
+    () => (!moduleId && selected?.startsWith("pkg:") ? overview?.groups.find((g) => g.id === selected) ?? null : null),
+    [overview, moduleId, selected],
+  );
+
   const s = status?.summary;
   // The headline rate follows the map: with tests hidden, test code (pytest fixtures, mocks)
   // doesn't drag the number down. flask is 33% with its tests and 55% without.
   const shown = useMemo(() => {
     if (!overview || !hideTests) return null;
     let res = 0;
-    let picked = 0;
     let internal = 0;
     for (const n of overview.nodes) {
       if (isTestModule(n.file)) continue;
       res += n.call_sites.resolved;
-      picked += n.ai_picked ?? 0;
       internal += n.call_sites.resolved + n.call_sites.ambiguous + n.call_sites.unresolved;
     }
-    return internal ? { cov: res / internal, aiCov: (res + picked) / internal } : { cov: null, aiCov: null };
+    return internal ? res / internal : null;
   }, [overview, hideTests]);
-  const cov = shown ? shown.cov : s?.coverage;
-  // the same rate counting call sites the AI pinned to one candidate (shown next to it, never instead of it)
-  const aiCov = shown ? shown.aiCov : s?.ai?.coverage ?? null;
+  const cov = shown !== null ? shown : s?.coverage;
   return (
     <div className="app">
       <header>
@@ -203,12 +228,6 @@ export function App() {
               ...(hideTests && overview
                 ? [`这里不含测试代码（和地图一致）；含测试是 ${s.coverage == null ? "—" : `${(s.coverage * 100).toFixed(0)}%`}，下面按语言的数字也含测试。`]
                 : []),
-              ...(s.ai && (s.ai.picked || s.ai.links)
-                ? [
-                    `AI 推断：${s.ai.picked} 个调用点从候选里选定了目标，另有 ${s.ai.links} 条静态分析看不到的依赖。` +
-                      `算上 AI 选定的调用点，解析率 ${aiCov == null ? "—" : `${(aiCov * 100).toFixed(0)}%`}（AI 推断不一定对，图上用紫色点线单独标出）。`,
-                  ]
-                : []),
               ...(s.languages ?? []).map(
                 (l) => `${LANG_NAME[l.lang] ?? l.lang}：${l.modules} 个文件，解析率 ${l.coverage == null ? "—" : `${(l.coverage * 100).toFixed(0)}%`}`,
               ),
@@ -218,15 +237,9 @@ export function App() {
               ? (s.languages ?? []).map((l) => `${LANG_NAME[l.lang] ?? l.lang} ${l.modules}`).join(" · ")
               : `${s.counts.module ?? 0} 模块`}{" "}
             · 解析率 {cov == null ? "—" : `${(cov * 100).toFixed(0)}%`}
-            {s.ai && s.ai.picked > 0 && aiCov != null && (
-              <span className="ai-cov">（含 AI 推断 {(aiCov * 100).toFixed(0)}%）</span>
-            )}
           </div>
         )}
         {status?.precise && <PreciseChip p={status.precise} onEnable={enablePrecise} />}
-        {status?.ai && (
-<AiChip ai={status.ai} onStatus={setAiStatus} />
-        )}
       </header>
 
       <main>
@@ -240,6 +253,7 @@ export function App() {
               showAmbiguous={showAmbiguous}
               showInferred={showInferred}
               selected={selected}
+              aiNotes={aiNotes}
               onSelect={setSelected}
               onOpenModule={(id) => {
                 setModuleId(id);
@@ -282,13 +296,27 @@ export function App() {
           </div>
           <div className="tab-body">
             {tab === "detail" &&
-              (selectedModule ? (
-                <ModuleSummary mod={selectedModule} onOpen={() => { setModuleId(selectedModule.id); setSelected(null); }} />
+              (selectedGroup && overview ? (
+                <GroupPanel group={selectedGroup} overview={overview} onPick={pick} ai={aiBox(selectedGroup.id)} />
+              ) : selectedModule ? (
+                <ModuleSummary
+                  mod={selectedModule}
+                  ai={aiBox(selectedModule.id)}
+                  onOpen={() => { setModuleId(selectedModule.id); setSelected(null); }}
+                />
               ) : selected ? (
-                <SymbolPanel id={selected} onPick={pick} />
+                <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={aiRev + symRev} />
+              ) : moduleId ? (
+                <div className="detail">
+                  <div className="kind">模块</div>
+                  <h3>{moduleId}</h3>
+                  {moduleView && moduleView.module.id === moduleId && <RuleGist doc={moduleView.module.doc} />}
+                  {aiBox(moduleId)}
+                  <p className="muted small">点击类或函数看详情；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。</p>
+                </div>
               ) : (
                 <div className="detail muted">
-                  <p>点击地图上的节点查看详情，双击模块放大进入。</p>
+                  <p>点击地图上的模块或目录查看详情，双击模块放大进入。AI 摘要只在你选中或点开时才生成，地图本身不等它。</p>
                   <p>
                     实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。
                   </p>

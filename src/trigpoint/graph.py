@@ -37,6 +37,26 @@ def _coverage(stats: dict) -> float | None:
     return round(stats["resolved"] / internal, 3) if internal else None
 
 
+def directories(store: IndexStore, modules: list[dict] | None = None) -> tuple[dict[str, dict], list[tuple[dict, str | None]]]:
+    """The directory groups as the map draws them, and each module with its group: from file paths
+    alone, without the edges and statistics the full overview needs."""
+    if modules is None:
+        modules = store.query("SELECT id, name, file, doc, loc FROM symbols WHERE kind='module' ORDER BY id")
+    groups: dict[str, dict] = {}
+    placed = []
+    for m in modules:
+        pkg = _dir_of(m["file"])
+        p = pkg
+        while p and f"pkg:{p}" not in groups:  # every ancestor directory exists as a group
+            parent = _dir_of(p)
+            groups[f"pkg:{p}"] = {"id": f"pkg:{p}", "label": PurePosixPath(p).name, "full": p,
+                                  "parent": f"pkg:{parent}" if parent else None}
+            p = parent
+        placed.append((m, f"pkg:{pkg}" if pkg else None))
+    _compact_groups(groups, [{"group": g} for _, g in placed])
+    return groups, placed
+
+
 def overview(store: IndexStore) -> dict:
     """Modules (files) as nodes, directories as nested groups — for every language.
 
@@ -48,27 +68,25 @@ def overview(store: IndexStore) -> dict:
     kind_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for r in store.query("SELECT module, kind, COUNT(*) n FROM symbols WHERE kind!='module' GROUP BY module, kind"):
         kind_counts[r["module"]][r["kind"]] = r["n"]
+    # the rule-made gist of a module without a docstring: its largest top-level definitions
+    main: dict[str, list[str]] = defaultdict(list)
+    for r in store.query("SELECT module, name FROM symbols WHERE parent=module AND kind IN ('class','function','object') "
+                         "ORDER BY module, loc DESC"):
+        if len(main[r["module"]]) < 5:
+            main[r["module"]].append(r["name"])
 
-    groups: dict[str, dict] = {}
+    groups, placed = directories(store, modules)
     nodes = []
-    for m in modules:
-        is_pkg = m["file"].endswith("__init__.py")
-        pkg = _dir_of(m["file"])
-        # make sure every ancestor directory exists as a group
-        p = pkg
-        while p and f"pkg:{p}" not in groups:
-            parent = _dir_of(p)
-            groups[f"pkg:{p}"] = {"id": f"pkg:{p}", "label": PurePosixPath(p).name, "full": p,
-                                  "parent": f"pkg:{parent}" if parent else None}
-            p = parent
+    for m, group in placed:
         st = stats.get(m["id"], {"resolved": 0, "ambiguous": 0, "unresolved": 0, "external": 0, "parse_error": ""})
         nodes.append({
             "id": m["id"],
-            "label": "__init__" if is_pkg else m["name"],
-            "group": f"pkg:{pkg}" if pkg else None,
+            "label": "__init__" if m["file"].endswith("__init__.py") else m["name"],
+            "group": group,
             "file": m["file"],
             "loc": m["loc"],
             "doc": m["doc"],
+            "main": main.get(m["id"], []),
             "classes": kind_counts[m["id"]].get("class", 0),
             "functions": kind_counts[m["id"]].get("function", 0) + kind_counts[m["id"]].get("method", 0),
             "call_sites": {k: st[k] for k in ("resolved", "ambiguous", "unresolved", "external")},
@@ -76,7 +94,6 @@ def overview(store: IndexStore) -> dict:
             "parse_error": st["parse_error"],
             "lang": m.get("lang") or "python",
         })
-    _compact_groups(groups, nodes)
     notes = store.ai_notes()
     picks = store.ai_picks()
     for g in groups.values():
