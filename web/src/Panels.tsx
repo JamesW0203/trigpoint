@@ -301,6 +301,7 @@ export function AskPanel({
   status,
   focus,
   draft,
+  onDraftUsed,
   onStatus,
   onPick,
 }: {
@@ -308,7 +309,9 @@ export function AskPanel({
   /** what is selected on the map: sent with the question */
   focus: string[];
   /** a question the map put here ("ask AI" on a selection) */
-  draft: { text: string; n: number } | null;
+  draft: string | null;
+  /** the draft is in the box: drop it, so coming back to this tab doesn't put it there again */
+  onDraftUsed: () => void;
   onStatus: (s: AgentStatus) => void;
   onPick: (id: string) => void;
 }) {
@@ -318,10 +321,11 @@ export function AskPanel({
   const boxRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!draft) return;
-    setQ(draft.text);
+    setQ(draft);
     boxRef.current?.focus();
     boxRef.current?.select();
-  }, [draft]);
+    onDraftUsed();
+  }, [draft, onDraftUsed]);
   useEffect(() => {
     // braces matter: newer browsers return a Promise from scrollIntoView,
     // which React would then try to call as the cleanup function.

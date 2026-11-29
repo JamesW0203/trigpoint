@@ -276,25 +276,35 @@ export function MapView({
   }, [selection, byId, laid]);
 
   // ---- the nodes and edges as drawn ----------------------------------------
-  const { nodes, edges } = useMemo(() => {
+  // Everything but the position, so a drag (one offset change per mouse move) keeps every node's
+  // data object and React Flow doesn't re-render the cards.
+  const styled = useMemo(() => {
     const sel = new Set(selection);
     const withAi = (n: Node) => {
       const note = aiNotes[n.id];
       if (!note) return n.data;
       return n.type === "group" ? { ...n.data, ai_name: note.title, ai_summary: note.summary } : { ...n.data, ai_summary: note.summary };
     };
-    const nodes = laid.nodes.map((n) => {
-      const off = offsets[n.id];
-      return {
-        ...n,
-        position: off ? { x: n.position.x + off.dx, y: n.position.y + off.dy } : n.position,
-        selected: sel.has(n.id),
-        // a block moves only once it is selected: dragging an unselected block does nothing
-        draggable: sel.has(n.id),
-        data: { ...withAi(n), dim: focus !== null && !isContainer(n) && !focus.near.has(n.id) },
-      };
-    });
-    const edges = laid.edges.map((e) => {
+    return laid.nodes.map((n) => ({
+      ...n,
+      selected: sel.has(n.id),
+      // a block moves only once it is selected: dragging an unselected block does nothing
+      draggable: sel.has(n.id),
+      data: { ...withAi(n), dim: focus !== null && !isContainer(n) && !focus.near.has(n.id) },
+    }));
+  }, [laid, selection, aiNotes, focus]);
+
+  const nodes = useMemo(
+    () =>
+      styled.map((n) => {
+        const off = offsets[n.id];
+        return off ? { ...n, position: { x: n.position.x + off.dx, y: n.position.y + off.dy } } : n;
+      }),
+    [styled, offsets],
+  );
+
+  const edges = useMemo(() => {
+    return laid.edges.map((e) => {
       const tier = e.data!.tier as Tier;
       const weight = e.data!.weight as number;
       if (!focus) return { ...e, style: edgeStyle(tier, weight, null) };
@@ -303,8 +313,7 @@ export function MapView({
       const mode = focus.inner.has(e.id) ? "focus" : focus.outer.has(e.id) ? (focus.multi ? "side" : "focus") : "off";
       return { ...e, style: edgeStyle(tier, weight, mode) };
     });
-    return { nodes, edges };
-  }, [laid, selection, aiNotes, offsets, focus]);
+  }, [laid, focus]);
 
   // ---- actions on a selection ---------------------------------------------
   const present = useCallback((ids: string[]) => ids.filter((id) => byId.has(id)), [byId]);
@@ -320,6 +329,7 @@ export function MapView({
     (ids: string[]) => {
       const paths = [...new Set(present(ids).map((id) => pathOf(byId.get(id)!)))];
       if (!paths.length) return;
+      if (!navigator.clipboard) return flash("浏览器不允许写剪贴板"); // only on 127.0.0.1 / https
       navigator.clipboard.writeText(paths.join("\n")).then(
         () => flash(paths.length > 1 ? `已复制 ${paths.length} 条路径` : `已复制 ${paths[0]}`),
         () => flash("浏览器不允许写剪贴板"),

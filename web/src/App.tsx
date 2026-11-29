@@ -24,8 +24,8 @@ export function App() {
   const [selection, setSelection] = useState<string[]>([]);
   const selected = selection.length === 1 ? selection[0] : null;
   const setSelected = useCallback((id: string | null) => setSelection(id ? [id] : []), []);
-  // a question the map put in the Q&A box (n changes on every request, so the same text can come twice)
-  const [draft, setDraft] = useState<{ text: string; n: number } | null>(null);
+  // a question the map put in the Q&A box, until the box has taken it
+  const [draft, setDraft] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("detail");
   const [hideTests, setHideTests] = useState(true);
   const [showAmbiguous, setShowAmbiguous] = useState(false);
@@ -158,14 +158,12 @@ export function App() {
     [moduleId],
   );
 
+  const dropDraft = useCallback(() => setDraft(null), []);
   /** "Ask AI" on the map: select those blocks and put a question about them in the Q&A box. */
   const ask = useCallback((ids: string[]) => {
     setSelection(ids);
     setTab("ask");
-    setDraft((d) => ({
-      text: ids.length > 1 ? "这几个是什么关系？各自负责什么？" : "这是做什么的？",
-      n: (d?.n ?? 0) + 1,
-    }));
+    setDraft(ids.length > 1 ? "这几个是什么关系？各自负责什么？" : "这是做什么的？");
   }, []);
 
   const selectedModule = useMemo(
@@ -346,6 +344,7 @@ export function App() {
                 status={status.agent}
                 focus={selection}
                 draft={draft}
+                onDraftUsed={dropDraft}
                 onStatus={setAgentStatus}
                 onPick={pick}
               />
