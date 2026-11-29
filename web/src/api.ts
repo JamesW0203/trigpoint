@@ -15,41 +15,39 @@ export interface Summary {
   coverage: number | null;
   parse_errors: { module: string; parse_error: string }[];
   languages: { lang: string; modules: number; coverage: number | null; call_sites: CallSites }[];
-  /** AI layer: notes shown, call sites it pinned to one candidate, hidden links, coverage counting its picks */
-  ai?: { notes: number; picked: number; links: number; coverage: number | null };
-}
-
-export interface AiRun {
-  at: number;
-  seconds: number;
-  model: string;
-  modules: number;
-  groups: number;
-  failed: number;
-  calls: number;
-  input_tokens: number;
-  output_tokens: number;
 }
 
 export interface AiStatus {
-  enabled: boolean;
   available: boolean;
-  /** whether the agent backend has a working login (true while it is still being installed) */
-  logged_in: boolean;
-  /** what to do when logged_in is false, may be empty */
-  login_hint: string;
-  state: "idle" | "running" | "done" | "error" | "no_login";
-  detail: string;
-  progress: { done: number; total: number };
-  pending: { modules: number; groups: number };
-  last_run: AiRun | null;
-  errors: string[];
   /** the agent backend's display name, e.g. "pi" or "Claude Code" */
   backend: string;
   model: string;
   what_is_sent: string;
-  /** what turning it on installs first, when the agent isn't installed yet; else empty */
+  /** what the first request installs, when the agent isn't installed yet; else empty */
   runtime_note: string;
+  running: number;
+}
+
+/** An AI note as the map shows it: a directory's name (title) or a module's or symbol's summary. */
+export interface AiNoteRow {
+  id: string;
+  kind: "module" | "symbol" | "group";
+  title: string;
+  summary: string;
+  model: string;
+}
+
+/** The AI explanation of one module (for a module or symbol id) or directory, asked for on demand. */
+export interface AiResult {
+  id: string;
+  target: string;
+  kind: "module" | "group";
+  state: "done" | "running" | "error" | "no_login" | "consent" | "off";
+  detail?: string;
+  /** when done: every note it put on the map, by id */
+  notes?: Record<string, AiNoteRow>;
+  /** when done: inferred edges it added */
+  edges?: number;
 }
 
 /** Why the AI layer drew an inferred edge: the call site or code line it rests on. */
@@ -140,6 +138,8 @@ export interface ModuleNode {
   file: string;
   loc: number;
   doc: string;
+  /** its largest top-level definitions: the rule-made gist when there is no docstring */
+  main: string[];
   classes: number;
   functions: number;
   call_sites: CallSites;
@@ -288,11 +288,8 @@ export const api = {
   consent: () => post<AgentStatus>("/api/agent/consent"),
   enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
-  aiPlan: () => get<AiStatus>("/api/ai/plan"),
-  aiEnable: () => post<AiStatus>("/api/ai/enable"),
-  aiRun: () => post<AiStatus>("/api/ai/run"),
-  aiStop: () => post<AiStatus>("/api/ai/stop"),
-  aiDisable: () => post<AiStatus>("/api/ai/disable"),
+  /** explain what this id belongs to (cached: at once; else starts it, call again to follow) */
+  aiExplain: (id: string, again = false) => post<AiResult>("/api/ai/explain", { id, again }),
 
   /** Stream agent events (server-sent events over a POST). */
   async ask(question: string, focus: string | null, onEvent: (e: AgentEvent) => void): Promise<void> {

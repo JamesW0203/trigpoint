@@ -12,7 +12,7 @@ import {
   type NodeProps,
   useReactFlow,
 } from "@xyflow/react";
-import type { ModuleNode, ModuleView, Overview, Tier } from "./api";
+import type { AiNoteRow, ModuleNode, ModuleView, Overview, Tier } from "./api";
 import { layoutGraph } from "./layout";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
@@ -42,7 +42,7 @@ function ModuleCard({ data, selected }: NodeProps<Node<ModuleData>>) {
   return (
     <div
       className={`mod ${selected ? "sel" : ""} ${data.dim ? "dim" : ""} ${data.parse_error ? "err" : ""}`}
-      title={data.ai_summary ? `AI 摘要：${data.ai_summary}` : undefined}
+      title={data.ai_summary ? `AI 摘要：${data.ai_summary}` : data.doc || (data.main?.length ? `主要定义：${data.main.join("、")}` : undefined)}
     >
       <Handle type="target" position={Position.Left} />
       <div className="mod-name">{data.label}</div>
@@ -60,10 +60,10 @@ function ModuleCard({ data, selected }: NodeProps<Node<ModuleData>>) {
 
 type GroupData = { label: string; full: string; ai_name?: string; ai_summary?: string };
 
-function GroupBox({ data }: NodeProps<Node<GroupData>>) {
+function GroupBox({ data, selected }: NodeProps<Node<GroupData>>) {
   const tip = [data.full, data.ai_summary && `AI：${data.ai_summary}`].filter(Boolean).join("\n");
   return (
-    <div className="grp" title={tip}>
+    <div className={`grp ${selected ? "sel" : ""}`} title={tip}>
       <span className="grp-label">
         {data.ai_name ? (
           <>
@@ -128,6 +128,8 @@ interface Props {
   showAmbiguous: boolean;
   showInferred: boolean;
   selected: string | null;
+  /** AI notes that landed after the map was laid out: shown in place, no new layout */
+  aiNotes: Record<string, AiNoteRow>;
   onSelect: (id: string | null) => void;
   onOpenModule: (id: string) => void;
 }
@@ -137,7 +139,7 @@ interface Laid {
   edges: Edge[];
 }
 
-export function MapView({ overview, moduleView, hideTests, showAmbiguous, showInferred, selected, onSelect, onOpenModule }: Props) {
+export function MapView({ overview, moduleView, hideTests, showAmbiguous, showInferred, selected, aiNotes, onSelect, onOpenModule }: Props) {
   const [laid, setLaid] = useState<Laid>({ nodes: [], edges: [] });
   const { fitView } = useReactFlow();
   const fitted = useRef("");
@@ -167,11 +169,17 @@ export function MapView({ overview, moduleView, hideTests, showAmbiguous, showIn
     };
   }, [overview, moduleView, hideTests, showAmbiguous, showInferred, fitView]);
 
-  // ---- highlight the selection's neighbourhood (cheap) --------------------
+  // ---- highlight the selection's neighbourhood, lay AI notes over it (cheap) -
   const { nodes, edges } = useMemo(() => {
-    if (!selected) {
+    const withAi = (n: Node) => {
+      const note = aiNotes[n.id];
+      if (!note) return n.data;
+      return n.type === "group" ? { ...n.data, ai_name: note.title, ai_summary: note.summary } : { ...n.data, ai_summary: note.summary };
+    };
+    const isGroup = selected !== null && laid.nodes.some((n) => n.id === selected && n.type === "group");
+    if (!selected || isGroup) {
       return {
-        nodes: laid.nodes.map((n) => ({ ...n, selected: false, data: { ...n.data, dim: false } })),
+        nodes: laid.nodes.map((n) => ({ ...n, selected: n.id === selected, data: { ...withAi(n), dim: false } })),
         edges: laid.edges.map((e) => ({ ...e, style: edgeStyle(e.data!.tier as Tier, e.data!.weight as number, null) })),
       };
     }
@@ -184,24 +192,21 @@ export function MapView({ overview, moduleView, hideTests, showAmbiguous, showIn
       nodes: laid.nodes.map((n) => ({
         ...n,
         selected: n.id === selected,
-        data: { ...n.data, dim: n.type !== "group" && n.type !== "classgroup" && !near.has(n.id) },
+        data: { ...withAi(n), dim: n.type !== "group" && n.type !== "classgroup" && !near.has(n.id) },
       })),
       edges: laid.edges.map((e) => {
         const active = e.source === selected || e.target === selected;
         return { ...e, style: edgeStyle(e.data!.tier as Tier, e.data!.weight as number, active) };
       }),
     };
-  }, [laid, selected]);
+  }, [laid, selected, aiNotes]);
 
   return (
     <ReactFlow
       nodes={nodes}
       edges={edges}
       nodeTypes={nodeTypes}
-      onNodeClick={(_, n) => {
-        if (n.type === "group") return;
-        onSelect(n.id);
-      }}
+      onNodeClick={(_, n) => onSelect(n.id)}
       onNodeDoubleClick={(_, n) => {
         if (n.type === "module") onOpenModule(n.id);
         const d = n.data as { kind?: string; module?: string };

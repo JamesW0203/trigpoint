@@ -1,7 +1,7 @@
 """Structured answers from the configured agent backend, with usage accounting.
 
-The AI layer asks many small, independent questions (one per module, a few for
-directory names). Each goes to a session of the agent backend (pi or Claude
+The AI layer asks small, independent questions (one per module or directory the
+user opens). Each goes to a session of the agent backend (pi or Claude
 Code, see :mod:`trigpoint.backends`) that has no tools but one submit tool,
 whose parameters are the answer's JSON schema: tool calling gives a structured
 answer on any model the backend supports. The tool checks the answer against
@@ -10,7 +10,7 @@ session stops as soon as a valid one is in, so no extra turn is paid for.
 
 Sessions are long-lived processes in a small pool (``TRIGPOINT_AI_CONCURRENCY``,
 default 4): one agent process runs one conversation at a time, so the pool size
-is how many modules are explained in parallel. Each question starts from a reset
+is how many modules can be explained at once. Each question starts from a reset
 session, so no context carries over between modules.
 """
 from __future__ import annotations

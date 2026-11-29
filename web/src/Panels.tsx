@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from "react";
-import { AiNote, Evidence } from "./Ai";
-import { api, type AgentEvent, type AgentStatus, type ModuleNode, type Neighbor, type SymbolDetail, type Tier } from "./api";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { Evidence } from "./Ai";
+import { api, type AgentEvent, type AgentStatus, type Group, type ModuleNode, type Neighbor, type Overview, type SymbolDetail, type Tier } from "./api";
 
 export const TIER_LABEL: Record<Tier, string> = { resolved: "已解析", ambiguous: "多候选", inferred: "AI 推断" };
 
@@ -38,15 +38,22 @@ function NeighborList({ title, items, onPick }: { title: string; items: Neighbor
   );
 }
 
-export function ModuleSummary({ mod, onOpen }: { mod: ModuleNode; onOpen: () => void }) {
+/** What the rules say about a module when it has no docstring: its largest top-level definitions. */
+export function RuleGist({ doc, main }: { doc: string; main?: string[] }) {
+  if (doc) return <p>{doc}</p>;
+  if (main && main.length) return <p className="muted">主要定义：{main.join("、")}</p>;
+  return null;
+}
+
+export function ModuleSummary({ mod, onOpen, ai }: { mod: ModuleNode; onOpen: () => void; ai: ReactNode }) {
   const cs = mod.call_sites;
   return (
     <div className="detail">
       <div className="kind">模块</div>
       <h3>{mod.id}</h3>
       <div className="muted mono">{mod.file}</div>
-      {mod.doc && <p>{mod.doc}</p>}
-      <AiNote text={mod.ai_summary} />
+      <RuleGist doc={mod.doc} main={mod.main} />
+      {ai}
       {mod.parse_error && <p className="error">解析失败：{mod.parse_error}</p>}
       <dl className="facts">
         <dt>规模</dt>
@@ -70,16 +77,15 @@ export function ModuleSummary({ mod, onOpen }: { mod: ModuleNode; onOpen: () => 
   );
 }
 
-export function SymbolPanel({ id, onPick }: { id: string; onPick: (id: string) => void }) {
+export function SymbolPanel({ id, onPick, ai, rev }: { id: string; onPick: (id: string) => void; ai: ReactNode; rev: number }) {
   const [d, setD] = useState<SymbolDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    setD(null);
     setErr(null);
     api.symbol(id).then(setD, (e) => setErr(String(e)));
-  }, [id]);
+  }, [id, rev]); // rev: new AI edges landed for its module
   if (err) return <div className="detail error">{err}</div>;
-  if (!d) return <div className="detail muted">加载中…</div>;
+  if (!d || d.id !== id) return <div className="detail muted">加载中…</div>;
   const kindLabel = { module: "模块", class: "类", object: "对象", function: "函数", method: "方法" }[d.kind] ?? d.kind;
   return (
     <div className="detail">
@@ -90,7 +96,7 @@ export function SymbolPanel({ id, onPick }: { id: string; onPick: (id: string) =
       </div>
       {d.signature && <pre className="sig">{d.signature}</pre>}
       {d.doc && <p>{d.doc}</p>}
-      <AiNote text={d.ai_summary} model={d.ai_model} />
+      {ai}
       <NeighborList title="被谁调用 / 引用" items={d.callers.filter((c) => c.kind !== "contains")} onPick={onPick} />
       <NeighborList title="调用了谁" items={d.callees.filter((c) => c.kind !== "contains")} onPick={onPick} />
       {d.kind !== "module" && (
@@ -107,6 +113,67 @@ export function SymbolPanel({ id, onPick }: { id: string; onPick: (id: string) =
           </pre>
         </section>
       )}
+    </div>
+  );
+}
+
+/** A directory: what the rules can tell at once (size, languages, biggest files), and its AI nickname. */
+export function GroupPanel({ group, overview, onPick, ai }: { group: Group; overview: Overview; onPick: (id: string) => void; ai: ReactNode }) {
+  const below = new Set([group.id]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const g of overview.groups) {
+      if (g.parent && below.has(g.parent) && !below.has(g.id)) {
+        below.add(g.id);
+        grew = true;
+      }
+    }
+  }
+  const mods = overview.nodes.filter((n) => n.group && below.has(n.group));
+  const direct = mods.filter((n) => n.group === group.id);
+  const subdirs = overview.groups.filter((g) => g.parent === group.id);
+  const loc = mods.reduce((a, n) => a + n.loc, 0);
+  const langs = [...new Set(mods.map((n) => n.lang))];
+  const biggest = [...mods].sort((a, b) => b.loc - a.loc).slice(0, 6);
+  return (
+    <div className="detail">
+      <div className="kind">目录</div>
+      <h3>{group.full}</h3>
+      {ai}
+      <dl className="facts">
+        <dt>规模</dt>
+        <dd>
+          {mods.length} 个文件（直接在这里的 {direct.length} 个）· {subdirs.length} 个子目录 · {loc} 行
+        </dd>
+        <dt>语言</dt>
+        <dd>{langs.join("、") || "—"}</dd>
+      </dl>
+      {subdirs.length > 0 && (
+        <section>
+          <h4>子目录</h4>
+          <ul className="nbrs">
+            {subdirs.map((g) => (
+              <li key={g.id}>
+                <span className="mono">{g.full}</span>
+                {g.ai_name && <span className="grp-ai small">{g.ai_name}</span>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      <section>
+        <h4>最大的文件</h4>
+        <ul className="nbrs">
+          {biggest.map((n) => (
+            <li key={n.id}>
+              <button className="link" onClick={() => onPick(n.id)} title={n.doc || n.main.join("、")}>
+                {n.file}
+              </button>
+              <span className="muted">{n.loc} 行</span>
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
 }
@@ -251,7 +318,7 @@ export function AskPanel({
           {status.runtime.source === "local" ? "（本机）" : ""} · 模型 {status.model}。这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。
         </p>
         <button className="primary" onClick={() => api.consent().then(onStatus)}>
-          我知道了，开启问答
+          我知道了，开启问答和 AI 解释
         </button>
       </div>
     );

@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type AiEvidence, type AiStatus } from "./api";
+import { api, type AgentStatus, type AiEvidence, type AiResult, type AiStatus } from "./api";
 
 /* AI output is always labelled as such: a purple "AI" tag, the model that wrote it, and for
    inferred edges the exact line of code it rests on, so it can be checked. */
-
-const tokens = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`);
 
 export function AiNote({ text, model, label = "AI 摘要" }: { text?: string; model?: string; label?: string }) {
   if (!text) return null;
@@ -63,123 +61,125 @@ export function Evidence({ items, onPick }: { items: AiEvidence[]; onPick: (id: 
   );
 }
 
-/** Header chip: turn the AI layer on (after saying what is sent), follow a run, stop it, fill in the rest. */
-export function AiChip({ ai, onStatus }: { ai: AiStatus; onStatus: (a: AiStatus) => void }) {
-  const [open, setOpen] = useState(false);
-  const [plan, setPlan] = useState<AiStatus | null>(null);
+/** The AI part of a detail panel. Asks for the explanation of what `id` belongs to (its module, or the
+ * directory) when the panel opens: cached answers come back at once, new ones land while the map stays
+ * fully usable. Nothing else on the map waits for it. */
+export function AiBox({
+  id,
+  ai,
+  agent,
+  onAgent,
+  onDone,
+}: {
+  id: string;
+  ai: AiStatus;
+  agent: AgentStatus;
+  onAgent: (s: AgentStatus) => void;
+  /** `fresh`: it was written just now (not read from the cache), so views showing it may refetch */
+  onDone: (r: AiResult, fresh: boolean) => void;
+}) {
+  const [r, setR] = useState<AiResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
+  const [retry, setRetry] = useState(0);
+  const done = useRef(onDone);
+  done.current = onDone;
 
   useEffect(() => {
-    if (!open) return;
+    if (!ai.available) return;
+    let stopped = false;
+    let timer: number | undefined;
+    let waited = false;
+    setR(null);
     setErr(null);
-    api.aiPlan().then(setPlan, (e) => setErr(String(e)));
-    const close = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    const go = (again: boolean) =>
+      api.aiExplain(id, again).then(
+        (res) => {
+          if (stopped) return;
+          setR(res);
+          if (res.state === "running") {
+            waited = true;
+            timer = window.setTimeout(() => go(false), 1500);
+          } else if (res.state === "done") done.current(res, waited);
+        },
+        (e) => !stopped && setErr(String(e)),
+      );
+    go(retry > 0);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
     };
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
-  }, [open]);
+  }, [id, retry, ai.available, agent.consented]);
 
-  if (!ai.available) return null;
-  const act = (fn: () => Promise<AiStatus>) => () =>
-    fn().then(
-      (s) => {
-        onStatus(s);
-        setOpen(false);
-      },
-      (e) => setErr(String(e)),
+  if (!ai.available || r?.state === "off") return null;
+  if (err) return <div className="ai-box error small">{err}</div>;
+  const group = id.startsWith("pkg:");
+  if (!r || r.state === "running") {
+    return (
+      <div className="ai-box pending">
+        <span className="ai-tag">AI</span>
+        <i className="spinner" />
+        {r?.detail || (group ? "正在起名…" : "正在读这段代码…")}
+      </div>
     );
-
-  let chip: { cls: string; text: string };
-  if (!ai.enabled) chip = { cls: "off", text: "开启 AI 解释" };
-  else if (ai.state === "running")
-    chip = { cls: "busy", text: ai.progress.total ? `AI 解释 ${ai.progress.done}/${ai.progress.total}` : ai.detail || "AI 解释中" };
-  else if (ai.state === "no_login" || !ai.logged_in) chip = { cls: "err", text: "AI 解释需要模型登录" };
-  else if (ai.state === "error") chip = { cls: "err", text: "AI 解释失败" };
-  else chip = { cls: "ok", text: "AI 解释" };
-
-  const p = plan ?? ai;
-  const run = ai.last_run;
+  }
+  if (r.state === "consent") {
+    return (
+      <div className="ai-box">
+        <p className="small">{ai.what_is_sent}</p>
+        {ai.runtime_note && <p className="muted small">{ai.runtime_note}</p>}
+        <p className="muted small">和问答共用一个确认，只针对当前仓库；花费和额度算在 {ai.backend || "agent"} 自己的账号或套餐上。</p>
+        <button className="primary" onClick={() => api.consent().then(onAgent)}>
+          允许发送，开始解释
+        </button>
+      </div>
+    );
+  }
+  if (r.state === "no_login" || r.state === "error") {
+    return (
+      <div className="ai-box">
+        <p className={r.state === "error" ? "error small" : "small"}>
+          {r.state === "error" ? `AI 解释失败：${r.detail}` : r.detail || `先登录 ${ai.backend || "agent"}（和问答共用同一个登录）`}
+        </p>
+        {r.state === "no_login" ? (
+          <button
+            className="link small"
+            onClick={() =>
+              api.recheckAgent().then((s) => {
+                onAgent(s.agent);
+                setRetry((n) => n + 1);
+              })
+            }
+          >
+            我已经在终端登录好了
+          </button>
+        ) : (
+          <button className="link small" onClick={() => setRetry((n) => n + 1)}>
+            重试
+          </button>
+        )}
+      </div>
+    );
+  }
+  const note = r.notes?.[id];
+  if (group) {
+    return note?.title ? (
+      <AiNote label="AI 昵称" model={note.model} text={note.summary ? `${note.title}：${note.summary}` : note.title} />
+    ) : (
+      <div className="ai-box muted small">AI 没有给这个目录起名。</div>
+    );
+  }
   return (
-    <div className="ai-chip" ref={ref}>
-      <button className={`precise ai ${chip.cls}`} onClick={() => setOpen((o) => !o)}>
-        {chip.cls === "busy" && <i className="spinner" />}
-        {chip.text}
-      </button>
-      {open && (
-        <div className="ai-pop">
-          <p>
-            用 AI 给目录起名、给模块和主要函数写一句话摘要，并在静态分析确定不了的地方补上<b className="inferred-word">推断边</b>
-            （点线，附上依据的代码行，可以核对）。静态分析的边不会被改动。
-          </p>
-          <p className="muted small">{ai.what_is_sent}</p>
-          {ai.runtime_note && <p className="muted small">{ai.runtime_note}</p>}
-          <dl className="facts">
-            <dt>模型</dt>
-            <dd>
-              {ai.model}
-              {ai.backend && <span className="muted">（经 {ai.backend}）</span>}
-            </dd>
-            <dt>待解释</dt>
-            <dd>
-              {plan ? `${p.pending.modules} 个模块、${p.pending.groups} 个目录` : "计算中…"}
-            </dd>
-            <dt>花费</dt>
-            <dd className="muted">算在你的 {ai.backend || "agent"} 自己的账号或套餐上，Trigpoint 不另外计费或限额</dd>
-            {run && (
-              <>
-                <dt>上次</dt>
-                <dd>
-                  {run.modules} 个模块、{run.groups} 个目录，{run.calls} 次调用，
-                  {tokens(run.input_tokens)} / {tokens(run.output_tokens)} tokens（输入 / 输出），{run.seconds}s
-                  {run.failed > 0 && <span className="error">，{run.failed} 个失败</span>}
-                </dd>
-              </>
-            )}
-          </dl>
-          {ai.detail && ai.state !== "running" && <p className={ai.state === "error" ? "error small" : "muted small"}>{ai.detail}</p>}
-          {ai.errors.length > 0 && ai.state !== "running" && (
-            <ul className="muted small ai-errors">
-              {ai.errors.map((e, i) => (
-                <li key={i}>{e}</li>
-              ))}
-            </ul>
-          )}
-          {err && <p className="error small">{err}</p>}
-          <div className="ai-actions">
-            {!ai.logged_in ? (
-              <div className="ai-key">
-                <p className="small">{ai.login_hint || `先登录 ${ai.backend || "agent"}（和问答共用同一个登录）`}</p>
-                <button
-                  className="link small"
-                  onClick={() => api.recheckAgent().then(() => api.aiPlan()).then(onStatus, () => undefined)}
-                >
-                  我已经在终端登录好了
-                </button>
-              </div>
-            ) : !ai.enabled ? (
-              <button className="primary" onClick={act(api.aiEnable)}>
-                开启并开始
-              </button>
-            ) : ai.state === "running" ? (
-              <button onClick={act(api.aiStop)}>停止</button>
-            ) : (
-              (ai.state === "error" || (plan && p.pending.modules + p.pending.groups > 0)) && (
-                <button className="primary" onClick={act(api.aiRun)}>
-                  {ai.state === "error" ? "重试" : "补齐"}
-                </button>
-              )
-            )}
-            {ai.enabled && (
-              <button className="link small" onClick={act(api.aiDisable)}>
-                关闭 AI 解释
-              </button>
-            )}
-          </div>
-          <p className="muted small">只有内容变化的文件会重新发送；结果缓存在 ~/.trigpoint：停止或关闭后再开始，已解释的不会重做。</p>
+    <>
+      {note?.summary ? (
+        <AiNote text={note.summary} model={note.model} />
+      ) : (
+        <div className="ai-box muted small">
+          {id === r.target ? "AI 没有写出这个模块的摘要。" : "这个符号太短，AI 没有单独写摘要；模块的摘要在模块详情里。"}
         </div>
       )}
-    </div>
+      {id === r.target && (r.edges ?? 0) > 0 && (
+        <p className="small inferred-word">AI 在这个模块里补了 {r.edges} 条推断边（紫色点线）。</p>
+      )}
+    </>
   );
 }

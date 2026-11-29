@@ -1,11 +1,13 @@
 import json
 import shutil
+import sqlite3
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from tests import mock_claude
-from trigpoint import ai
+from trigpoint import ai, config
 from trigpoint.server import Project, create_app
 
 H = {"X-Trigpoint": "1"}
@@ -20,55 +22,67 @@ def claude(monkeypatch):
     yield mock_claude
 
 
-def project_for(root):
+def project_for(root, consent=True):
     p = Project(root)
     p.ensure_index()
+    if consent:
+        config.grant_consent(p.root)
     return p
 
 
-def explain(p):
-    ai.set_enabled(p.root, True)
-    rec = p.ai.run()
-    assert rec is not None, p.ai.detail
-    return rec
+def follow(p, ident, again=False, timeout=20):
+    """Ask about ``ident`` and wait for the background request, like the detail panel polls."""
+    r = p.ai.explain(ident, again=again)
+    deadline = time.time() + timeout
+    while r["state"] == "running" and time.time() < deadline:
+        time.sleep(0.02)
+        r = p.ai.explain(ident)
+    return r
 
 
-def test_off_by_default_and_waits_for_a_login(sample_root, claude, monkeypatch):
-    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
+def explain(p, ident):
+    r = follow(p, ident)
+    assert r["state"] == "done", r
+    return r
+
+
+def asked(log=None):
+    return [b["messages"][0]["content"] for b in (mock_claude.LOG if log is None else log)]
+
+
+def test_nothing_is_asked_until_something_is_opened(sample_root, claude):
     p = project_for(sample_root)
-    st = p.ai.status()
-    assert st["enabled"] is False and st["logged_in"] is False
-    assert p.ai.start() is False
-    ai.set_enabled(p.root, True)
-    assert p.ai.start() is False and p.ai.state == "no_login" and not claude.LOG
-    ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
-    assert all(not g["ai_name"] for g in ov["groups"]) and all(not n["ai_summary"] for n in ov["nodes"])
-
-
-def test_run_names_summarises_and_infers(sample_root, claude):
-    p = project_for(sample_root)
-    rec = explain(p)
-    assert rec["modules"] == 7 and rec["groups"] >= 2
-    # the tokens the agent reported; what they cost is the agent's business (a key, a plan…)
-    assert rec["input_tokens"] == 1000 * rec["calls"] and rec["output_tokens"] == 200 * rec["calls"]
-    assert "cost_usd" not in rec
-    req = claude.LOG[0]
-    assert req["model"] == "claude-opus-5-5"
-    assert req["tools"] == ["tp_submit_module"]  # no read tools, no shell: just the answer
-    assert [b["tools"] for b in claude.LOG if "Name each directory" in b["messages"][0]["content"]][0] == [
-        "tp_submit_groups"]
-    assert "tp_submit_module" in req["messages"][0]["content"]
-
     c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    c.get("/api/overview")
+    c.get("/api/module/shop.api")
+    c.get("/api/symbol/shop.api.checkout")
+    c.post("/api/reindex", headers=H)
+    assert not claude.LOG  # indexing, opening and browsing the map never wait for or call the model
+    assert c.get("/api/status").json()["ai"]["available"] is True
+
+
+def test_a_module_is_explained_when_asked_and_only_that_module(sample_root, claude):
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    assert c.post("/api/ai/explain", json={"id": "shop.api"}).status_code == 403
+    assert c.post("/api/ai/explain", json={"id": "nope"}, headers=H).status_code == 404
+    first = c.post("/api/ai/explain", json={"id": "shop.api.checkout"}, headers=H).json()
+    assert first["target"] == "shop.api" and first["kind"] == "module" and first["state"] == "running"
+    r = explain(p, "shop.api.checkout")  # a symbol stands for its module
+    assert r["notes"]["shop.api"]["summary"] == "shop.api 的摘要"
+    assert r["notes"]["shop.api.checkout"]["summary"] == "shop.api.checkout 做的事"
+    assert r["edges"] >= 1
+    assert len(claude.LOG) == 1 and "Module `shop.api`" in asked()[0]
+    req = claude.LOG[0]
+    assert req["model"] == "claude-opus-5-5" and req["tools"] == ["tp_submit_module"]
+
     ov = c.get("/api/overview").json()
-    grp = next(g for g in ov["groups"] if g["id"] == "pkg:shop/payments")
-    assert grp["ai_name"] == "名字:shop/payments"
     api_node = next(n for n in ov["nodes"] if n["id"] == "shop.api")
     assert api_node["ai_summary"] == "shop.api 的摘要" and api_node["ai_picked"] == 1
+    assert all(not n["ai_summary"] for n in ov["nodes"] if n["id"] != "shop.api")
 
     # `order.save()` was ambiguous (one candidate by name); the model picked it, with evidence
     sym = c.get("/api/symbol/shop.api.checkout").json()
-    assert sym["ai_summary"] == "shop.api.checkout 做的事"
     picked = next(x for x in sym["callees"] if x["id"] == "shop.models.Base.save" and x["tier"] == "inferred")
     ev = picked["evidence"][0]
     assert ev["type"] == "pick" and ev["line"] == 7 and ev["code"] == "order.save()" and ev["confidence"] == "high"
@@ -77,29 +91,171 @@ def test_run_names_summarises_and_infers(sample_root, claude):
     # static edges are untouched: the ambiguous candidate edge is still there, separately
     assert any(x["id"] == "shop.models.Base.save" and x["tier"] == "ambiguous" for x in sym["callees"])
 
-    s = c.get("/api/status").json()["summary"]
-    assert s["ai"]["picked"] == 2 and s["ai"]["coverage"] > s["coverage"]
 
-
-def test_cache_makes_reruns_free_and_incremental(sample_root, claude, tmp_path):
+def test_the_cache_answers_unchanged_code_and_reasks_edited_code(sample_root, claude, tmp_path):
     root = tmp_path / "sample"
     shutil.copytree(sample_root, root)
     p = project_for(root)
-    explain(p)
-    n = len(claude.LOG)
-    rec = explain(p)
-    assert rec["calls"] == 0 and len(claude.LOG) == n
-    assert p.store.ai_notes()["shop.api"]["summary"] == "shop.api 的摘要"
+    explain(p, "shop.payments.fees")
+    explain(p, "shop.payments.fees")
+    assert len(claude.LOG) == 1
+    q = project_for(root)  # a restart shows it straight away, without asking
+    assert q.store.ai_notes()["shop.payments.fees"]["summary"] == "shop.payments.fees 的摘要"
+    assert q.ai.explain("shop.payments.fees")["state"] == "done" and len(claude.LOG) == 1
 
-    # edit one file: re-index keeps everything else, and only that module is asked again
     f = root / "shop" / "payments" / "fees.py"
     f.write_text(f.read_text() + "\n\ndef waive(order):\n    return 0\n")
-    assert p.ensure_index()
-    assert "shop.api" in p.store.ai_notes()  # back from the cache straight after re-indexing
-    assert p.ai.pending["modules"] == 1 and p.ai.pending["groups"] == 0  # names follow membership, not content
-    rec = explain(p)
-    asked = [b["messages"][0]["content"] for b in claude.LOG[n:]]
-    assert rec["modules"] == 1 and len(asked) == 1 and "Module `shop.payments.fees`" in asked[0]
+    assert q.ensure_index()
+    assert "shop.payments.fees" not in q.store.ai_notes()  # it describes code that is gone
+    r = explain(q, "shop.payments.fees")
+    assert len(claude.LOG) == 2 and "def waive" in asked()[1]
+    assert r["notes"]["shop.payments.fees"]["summary"]
+
+
+def test_a_file_edited_since_indexing_is_reindexed_before_it_is_sent(sample_root, claude, tmp_path):
+    root = tmp_path / "sample"
+    shutil.copytree(sample_root, root)
+    p = project_for(root)
+    f = root / "shop" / "api.py"
+    f.write_text("\n\n" + f.read_text())  # every line moves down by two
+    explain(p, "shop.api")
+    ev = json.loads(p.store.query("SELECT note FROM edges WHERE source='ai' AND dst='shop.models.Base.save'")[0]["note"])
+    assert ev["line"] == 9 and ev["code"] == "order.save()"
+
+
+def test_a_directory_is_named_from_its_layout_without_source(sample_root, claude):
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    r = explain(p, "pkg:shop/payments")
+    assert r["kind"] == "group" and r["notes"]["pkg:shop/payments"]["title"] == "名字:shop/payments"
+    prompt = asked()[0]
+    assert claude.LOG[0]["tools"] == ["tp_submit_groups"]
+    assert "file gateway.py" in prompt and "defines" in prompt
+    assert "def " not in prompt and "import " not in prompt  # names only: no source goes out
+    assert len(claude.LOG) == 1  # no module had to be explained first
+    grp = next(g for g in c.get("/api/overview").json()["groups"] if g["id"] == "pkg:shop/payments")
+    assert grp["ai_name"] == "名字:shop/payments" and grp["full"] == "shop/payments"  # the path stays too
+    explain(p, "pkg:shop/payments")
+    assert len(claude.LOG) == 1
+
+
+def test_a_parent_directory_sees_its_named_children(sample_root, claude):
+    p = project_for(sample_root)
+    explain(p, "pkg:shop/payments")
+    explain(p, "pkg:shop")
+    assert "subdirectory shop/payments: 名字:shop/payments" in asked()[1]
+
+
+def test_asking_about_a_module_explains_it(sample_root, claude):
+    claude.RESPOND = lambda body: (mock_claude.default_respond(body) if "Module `" in body["messages"][0]["content"]
+                                   else {"summary": "", "symbols": [], "calls": [], "links": []})  # the Q&A itself
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    c.post("/api/agent/ask", json={"question": "这是做什么的？", "focus": "shop.models.Order"}, headers=H)
+    deadline = time.time() + 20
+    while "shop.models" not in p.store.ai_notes() and time.time() < deadline:
+        time.sleep(0.02)
+    assert any("Module `shop.models`" in m for m in asked())
+
+
+def test_consent_comes_first(sample_root, claude):
+    p = project_for(sample_root, consent=False)
+    r = p.ai.explain("shop.api")
+    assert r["state"] == "consent" and "选中或点开" in r["detail"] and not claude.LOG
+    config.grant_consent(p.root)  # the same consent as the Q&A
+    explain(p, "shop.api")
+
+
+def test_a_missing_login_is_said_and_nothing_is_sent(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
+    p = project_for(sample_root)
+    assert p.ai.explain("shop.api")["state"] == "no_login" and not claude.LOG
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", True)
+    explain(p, "shop.api")
+
+
+def test_a_login_found_missing_after_installing_the_agent(sample_root, claude, monkeypatch):
+    # e.g. the bundled pi was only just downloaded: its login can only be checked now
+    ready = {"v": False}
+    monkeypatch.setattr(mock_claude.FakeBackend, "ready", lambda self: ready["v"])
+    monkeypatch.setattr(mock_claude.FakeBackend, "preparing", lambda self: not ready["v"])
+    monkeypatch.setattr(mock_claude.FakeBackend, "prepare_async", lambda self: ready.update(v=True))
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
+    p = project_for(sample_root)
+    assert follow(p, "shop.api")["state"] == "no_login" and not claude.LOG
+
+
+def test_a_failure_stays_until_retried(sample_root, claude):
+    claude.RESPOND = lambda body: {"__status__": 400}
+    p = project_for(sample_root)
+    r = follow(p, "shop.api")
+    assert r["state"] == "error" and "400" in r["detail"]
+    assert p.ai.explain("shop.api")["state"] == "error" and len(claude.LOG) == 1  # following it doesn't resend
+    claude.RESPOND = mock_claude.default_respond
+    assert follow(p, "shop.api", again=True)["state"] == "done" and len(claude.LOG) == 2
+
+
+def test_several_at_once_share_the_pool(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(ai, "CONCURRENCY", 1)
+    p = project_for(sample_root)
+    for m in ("shop.api", "shop.models", "shop.payments.fees"):
+        p.ai.explain(m)
+    for m in ("shop.api", "shop.models", "shop.payments.fees"):
+        explain(p, m)
+    assert len(claude.LOG) == 3 and {"shop.api", "shop.models", "shop.payments.fees"} <= set(p.store.ai_notes())
+
+
+def test_any_model(sample_root, claude, monkeypatch):
+    # e.g. a coding plan's model: Trigpoint neither prices nor caps it, the agent manages the quota
+    monkeypatch.setenv("TRIGPOINT_AI_MODEL", "some-new-model")
+    p = project_for(sample_root)
+    explain(p, "shop.api")
+    assert {b["model"] for b in claude.LOG} == {"some-new-model"}
+
+
+def test_global_off(sample_root, claude, monkeypatch):
+    p = project_for(sample_root)
+    explain(p, "shop.api")
+    monkeypatch.setenv("TRIGPOINT_AI", "0")
+    p2 = Project(sample_root)  # fresh index: no re-index happens
+    assert not p2.ensure_index()
+    c = TestClient(create_app(p2), base_url="http://127.0.0.1")
+    ov = c.get("/api/overview").json()
+    assert all(not g["ai_name"] for g in ov["groups"]) and all(not n["ai_summary"] for n in ov["nodes"])
+    assert p2.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
+    assert c.get("/api/status").json()["ai"]["available"] is False
+    assert c.post("/api/ai/explain", json={"id": "shop.api"}, headers=H).json()["state"] == "off"
+
+
+def test_a_damaged_cache_does_not_stop_the_map(sample_root, claude):
+    p = project_for(sample_root)
+    path = config.project_dir(p.root) / "ai.db"
+    p.ai.cache.conn.close()
+    path.write_bytes(b"this is not a sqlite database" * 100)
+    q = project_for(sample_root)  # restart
+    assert (path.parent / "ai.db.broken").exists()
+    explain(q, "shop.api")
+
+
+def test_results_of_the_old_whole_repository_run_are_kept(sample_root, claude):
+    p = project_for(sample_root)
+    explain(p, "shop.api")
+    path = config.project_dir(p.root) / "ai.db"
+    p.ai.cache.conn.close()
+    # what the old cache looked like: no target column, a meta table of failure counts
+    conn = sqlite3.connect(path)
+    rows = conn.execute("SELECT key, kind, value, model, at FROM cache").fetchall()
+    conn.executescript("DROP TABLE cache; CREATE TABLE cache (key TEXT PRIMARY KEY, kind TEXT, value TEXT, "
+                       "model TEXT, at REAL); CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);")
+    conn.executemany("INSERT INTO cache VALUES (?,?,?,?,?)", rows + [("old-group", "group", "{}", "m", 0)])
+    conn.commit()
+    conn.close()
+    p.store.replace_ai([], [])
+    q = project_for(sample_root)
+    q.ai.migrate()  # also started in the background on open; doing it twice is harmless
+    assert q.store.ai_notes()["shop.api"]["summary"] == "shop.api 的摘要"
+    assert q.ai.explain("shop.api")["state"] == "done" and len(claude.LOG) == 1
+    assert q.ai.cache.untargeted() == set()
 
 
 def test_answers_are_checked_against_the_index(sample_root, claude):
@@ -126,10 +282,11 @@ def test_answers_are_checked_against_the_index(sample_root, claude):
 
     claude.RESPOND = respond
     p = project_for(sample_root)
-    explain(p)
+    explain(p, "shop.api")
     notes = p.store.ai_notes()
     assert notes["shop.api.checkout"]["summary"] == "fine" and "shop.models.Order" not in notes
     assert p.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
+
 
 
 def test_hidden_links_need_the_quoted_code(tmp_path, claude):
@@ -151,40 +308,14 @@ def test_hidden_links_need_the_quoted_code(tmp_path, claude):
 
     claude.RESPOND = respond
     p = project_for(root)
-    explain(p)
+    explain(p, "worker")
     rows = p.store.query("SELECT src, dst, tier, line, note FROM edges WHERE source='ai'")
     assert len(rows) == 1
     r = rows[0]
     note = json.loads(r["note"])
     assert (r["src"], r["dst"], r["tier"], r["line"]) == ("worker.start", "worker.loop", "inferred", 9)
     assert note["type"] == "link" and note["kind"] == "callback" and "Thread(target=loop)" in note["code"]
-    s = p.store.summary()["ai"]
-    assert s["links"] == 1 and s["picked"] == 0
 
-
-def test_endpoints_enable_disable(sample_root, claude):
-    p = project_for(sample_root)
-    c = TestClient(create_app(p), base_url="http://127.0.0.1")
-    assert c.post("/api/ai/enable").status_code == 403
-    st = c.post("/api/ai/enable", headers=H).json()
-    assert st["enabled"] is True
-    p.ai.wait(20)
-    assert p.ai.state == "done", p.ai.detail
-    assert c.get("/api/status").json()["ai"]["last_run"]["modules"] == 7
-    n = len(claude.LOG)
-    c.post("/api/ai/disable", headers=H)
-    assert p.store.ai_notes() == {} and p.store.summary()["ai"]["picked"] == 0
-    c.post("/api/ai/enable", headers=H)  # cached: back without a single request
-    p.ai.wait(20)
-    assert len(claude.LOG) == n and "shop.api" in p.store.ai_notes()
-
-
-def test_global_off(sample_root, claude, monkeypatch):
-    monkeypatch.setenv("TRIGPOINT_AI", "0")
-    p = project_for(sample_root)
-    c = TestClient(create_app(p), base_url="http://127.0.0.1")
-    assert c.post("/api/ai/enable", headers=H).status_code == 409
-    assert c.get("/api/status").json()["ai"]["available"] is False
 
 
 def test_links_must_name_their_target(tmp_path, claude):
@@ -206,171 +337,24 @@ def test_links_must_name_their_target(tmp_path, claude):
 
     claude.RESPOND = respond
     p = project_for(root)
-    explain(p)
+    explain(p, "worker")
     assert p.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
 
-
-def test_turning_off_globally_clears_the_map_on_next_start(sample_root, claude, monkeypatch):
-    p = project_for(sample_root)
-    explain(p)
-    assert p.store.ai_notes()
-    monkeypatch.setenv("TRIGPOINT_AI", "0")
-    p2 = Project(sample_root)  # fresh index: no re-index happens
-    assert not p2.ensure_index()
-    ov = TestClient(create_app(p2), base_url="http://127.0.0.1").get("/api/overview").json()
-    assert all(not g["ai_name"] for g in ov["groups"]) and all(not n["ai_summary"] for n in ov["nodes"])
-    assert p2.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
 
 
 def test_picks_drop_when_a_precise_pass_resolves_the_site(sample_root, claude):
     p = project_for(sample_root)
-    explain(p)
-    assert p.store.summary()["ai"]["picked"] == 2
+    explain(p, "shop.api")
+    picks = lambda: {(r["src"], r["dst"]) for r in p.store.query("SELECT src, dst FROM edges WHERE source='ai'")}
+    assert ("shop.api.checkout", "shop.models.Base.save") in picks()
     sites = p.store.call_sites()
     for cs in sites:
         if cs.name == "save":
             cs.tier, cs.targets, cs.via = "resolved", ["shop.models.Base.save"], "scip"
     p.store.replace_calls(sites, {"at": 0})
     p.precise.on_done()  # what Precise.run calls after a pass
-    assert p.store.summary()["ai"]["picked"] == 1
-    picks = p.store.query("SELECT src, dst FROM edges WHERE source='ai'")
-    assert ("shop.api.checkout", "shop.models.Base.save") not in {(r["src"], r["dst"]) for r in picks}
+    assert ("shop.api.checkout", "shop.models.Base.save") not in picks()
 
-
-def test_explain_cli_fails_when_every_request_fails(sample_root, claude, tmp_path, capsys):
-    def respond(body):
-        return {"__status__": 400}
-
-    root = tmp_path / "sample"
-    shutil.copytree(sample_root, root)
-    claude.RESPOND = respond
-    from trigpoint.cli import main
-    assert main(["explain", str(root)]) == 1
-    assert "失败" in capsys.readouterr().out
-
-
-def test_any_model_runs_to_the_end(sample_root, claude, monkeypatch):
-    # e.g. a coding plan's model: Trigpoint neither prices nor caps it, the agent manages the quota
-    monkeypatch.setenv("TRIGPOINT_AI_MODEL", "some-new-model")
-    p = project_for(sample_root)
-    explain(p)
-    st = p.ai.status()
-    assert p.ai.state == "done" and st["pending"] == {"modules": 0, "groups": 0}
-    assert {b["model"] for b in claude.LOG} == {"some-new-model"}
-
-
-def test_stop_is_not_a_failure(sample_root, claude, monkeypatch):
-    import threading
-    gate = threading.Event()
-
-    def respond(body):
-        gate.wait(5)
-        return mock_claude.default_respond(body)
-
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
-    claude.RESPOND = respond
-    p = project_for(sample_root)
-    ai.set_enabled(p.root, True)
-    assert p.ai.start() is True
-    for _ in range(100):
-        if claude.LOG:
-            break
-        gate.wait(0.05)
-    import time
-    t0 = time.time()
-    p.ai.stop()
-    p.ai.wait(10)
-    assert time.time() - t0 < 3  # the request in flight was cut off, not waited for
-    gate.set()
-    st = p.ai.status()
-    assert st["state"] == "idle" and "停止" in st["detail"]
-    assert not st["errors"] and (st["last_run"] or {}).get("failed", 0) == 0
-    left = p.ai.pending["modules"]
-    assert left > 0  # what it didn't get to is still pending
-    claude.RESPOND = mock_claude.default_respond
-    q = project_for(sample_root)  # e.g. after a restart: picks up where it stopped
-    rec = explain(q)
-    assert q.ai.state == "done" and rec["modules"] == left
-
-
-def test_a_directory_waits_until_its_modules_are_explained(sample_root, claude, monkeypatch):
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
-
-    def respond(body):
-        if "Module `shop.payments." in body["messages"][0]["content"]:
-            return {"__status__": 400}
-        return mock_claude.default_respond(body)
-
-    claude.RESPOND = respond
-    p = project_for(sample_root)
-    explain(p)
-    ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
-    named = {g["id"]: g["ai_name"] for g in ov["groups"]}
-    assert not named["pkg:shop/payments"] and not named.get("pkg:shop")  # nor its parent
-    assert p.ai.pending["groups"] >= 2
-    claude.RESPOND = mock_claude.default_respond
-    explain(p)
-    ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
-    assert next(g for g in ov["groups"] if g["id"] == "pkg:shop/payments")["ai_name"] == "名字:shop/payments"
-    assert p.ai.pending["groups"] == 0
-
-
-def test_explain_cli_hands_off_to_an_open_map(sample_root, claude, monkeypatch, capsys):
-    from trigpoint import cli
-    posted = []
-    monkeypatch.setattr(cli, "_running_instance", lambda root: "http://127.0.0.1:1")
-    monkeypatch.setattr(cli, "_get", lambda url: {"pending": {"modules": 0, "groups": 0}, "model": "m"})
-    monkeypatch.setattr(cli, "_post", lambda url: posted.append(url) or {"state": "running", "detail": "准备中"})
-    assert cli.main(["explain", str(sample_root)]) == 0
-    assert posted == ["http://127.0.0.1:1/api/ai/enable"] and not claude.LOG
-    out = capsys.readouterr().out
-    assert "通过 agent 后端（agent 后端，模型 m）" in out and "{backend}" not in out and "已经在为" in out
-
-
-def test_a_directory_of_only_tests_does_not_hold_up_its_parents(sample_root, claude, tmp_path):
-    root = tmp_path / "sample"
-    shutil.copytree(sample_root, root)
-    (root / "shop" / "checks").mkdir()
-    (root / "shop" / "checks" / "test_smoke.py").write_text("def test_ok():\n    assert True\n")
-    p = project_for(root)
-    explain(p)
-    assert p.ai.pending["groups"] == 0 and p.ai.state == "done"
-    ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
-    named = {g["id"]: g["ai_name"] for g in ov["groups"]}
-    assert named["pkg:shop/payments"] and not named.get("pkg:shop/checks")
-
-
-def test_rate_limits_are_retried_not_failed(sample_root, claude, monkeypatch):
-    from trigpoint.ai.llm import LLM, RateLimited
-    monkeypatch.setattr(ai, "RATE_LIMIT_WAIT", 0)
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
-    real = LLM.submit
-    hits = {"n": 0}
-
-    def flaky(self, *a, **k):
-        hits["n"] += 1
-        if hits["n"] <= 6:
-            raise RateLimited("模型服务限流，稍后重试")
-        return real(self, *a, **k)
-
-    monkeypatch.setattr(LLM, "submit", flaky)
-    p = project_for(sample_root)
-    rec = explain(p)
-    assert p.ai.state == "done" and rec["failed"] == 0 and rec["modules"] == 7
-
-
-def test_explain_cli_asks_before_handing_off(sample_root, claude, monkeypatch, capsys):
-    from trigpoint import cli
-    posted = []
-    monkeypatch.setattr(cli, "_running_instance", lambda root: "http://127.0.0.1:1")
-    monkeypatch.setattr(cli, "_get", lambda url: {"pending": {"modules": 3, "groups": 1},
-                                                  "backend": "pi", "model": "zai/glm-5"})
-    monkeypatch.setattr(cli, "_post", lambda url: posted.append(url) or {"state": "running"})
-    monkeypatch.setattr(cli.sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda _: "n")
-    assert cli.main(["explain", str(sample_root)]) == 1 and posted == []
-    out = capsys.readouterr().out
-    assert "3 个模块、1 个目录" in out and "pi · zai/glm-5" in out and "$" not in out
 
 
 def test_a_link_cannot_restate_a_direct_call(tmp_path, claude):
@@ -390,36 +374,9 @@ def test_a_link_cannot_restate_a_direct_call(tmp_path, claude):
 
     claude.RESPOND = respond
     p = project_for(tmp_path)
-    explain(p)
+    explain(p, "app.main")
     assert p.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
 
-
-def test_a_module_that_keeps_failing_stops_holding_up_its_directory(sample_root, claude, monkeypatch):
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
-    fail = {"on": True}
-
-    def respond(body):
-        if fail["on"] and "Module `shop.payments.fees`" in body["messages"][0]["content"]:
-            return {"__status__": 400}
-        return mock_claude.default_respond(body)
-
-    claude.RESPOND = respond
-    p = project_for(sample_root)
-
-    def name():
-        ov = TestClient(create_app(p), base_url="http://127.0.0.1").get("/api/overview").json()
-        return next(g for g in ov["groups"] if g["id"] == "pkg:shop/payments")["ai_name"]
-
-    explain(p)
-    assert not name()
-    explain(p)  # the same content failed twice: name the directory from the rest
-    assert name() == "名字:shop/payments" and p.ai.pending == {**p.ai.pending, "modules": 1, "groups": 0}
-    fail["on"] = False
-    n = len(claude.LOG)
-    explain(p)  # once it is explained, the directory is named again with the full picture
-    assert any("Name each directory" in b["messages"][0]["content"] and "pkg:shop/payments" in
-               b["messages"][0]["content"] for b in claude.LOG[n:])
-    assert p.ai.pending["modules"] == 0 and p.ai.pending["groups"] == 0
 
 
 def test_a_dispatch_table_link_lands_on_the_line_that_names_the_target(tmp_path, claude):
@@ -445,29 +402,10 @@ def test_a_dispatch_table_link_lands_on_the_line_that_names_the_target(tmp_path,
 
     claude.RESPOND = respond
     p = project_for(root)
-    explain(p)
+    explain(p, "ops")
     rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
     assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("ops.run", "calc.add", 6)]
 
-
-def test_automatic_runs_do_not_resend_content_that_keeps_failing(sample_root, claude, monkeypatch):
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
-
-    def respond(body):
-        if "Module `shop.payments.fees`" in body["messages"][0]["content"]:
-            return {"__status__": 400}
-        return mock_claude.default_respond(body)
-
-    claude.RESPOND = respond
-    p = project_for(sample_root)
-    explain(p)
-    explain(p)  # failed twice on the same content
-    n = len(claude.LOG)
-    assert p.ai.start(auto=True) is True
-    p.ai.wait(30)
-    assert not any("Module `shop.payments.fees`" in b["messages"][0]["content"] for b in claude.LOG[n:])
-    explain(p)  # an explicit run still tries it
-    assert any("Module `shop.payments.fees`" in b["messages"][0]["content"] for b in claude.LOG[n:])
 
 
 def test_line_numbers_match_the_index_past_a_form_feed(tmp_path, claude):
@@ -485,24 +423,10 @@ def test_line_numbers_match_the_index_past_a_form_feed(tmp_path, claude):
 
     claude.RESPOND = respond
     p = project_for(root)
-    explain(p)
+    explain(p, "w")
     rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
     assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("w.start", "w.loop", 9)]
 
-
-def test_a_missing_login_does_not_count_against_the_content(sample_root, claude, monkeypatch):
-    monkeypatch.setattr(ai, "CONCURRENCY", 1)
-    claude.RESPOND = lambda body: {"__status__": 401}
-    p = project_for(sample_root)
-    ai.set_enabled(p.root, True)
-    p.ai.run()
-    p.ai.run()
-    assert p.ai.state == "error"
-    claude.RESPOND = mock_claude.default_respond
-    n = len(claude.LOG)
-    assert p.ai.start(auto=True) is True  # e.g. after the user logs in again
-    p.ai.wait(30)
-    assert p.ai.state == "done" and len(claude.LOG) - n >= 7
 
 
 def test_a_link_cannot_cite_a_multiline_import(tmp_path, claude):
@@ -520,32 +444,9 @@ def test_a_link_cannot_cite_a_multiline_import(tmp_path, claude):
 
     claude.RESPOND = respond
     p = project_for(root)
-    explain(p)
+    explain(p, "ops")
     assert p.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai'")[0]["n"] == 0
 
-
-def test_off_and_straight_back_on_really_runs(sample_root, claude):
-    import threading
-    gate = threading.Event()
-
-    def respond(body):
-        gate.wait(5)
-        return mock_claude.default_respond(body)
-
-    claude.RESPOND = respond
-    p = project_for(sample_root)
-    c = TestClient(create_app(p), base_url="http://127.0.0.1")
-    assert c.post("/api/ai/enable", headers=H).json()["state"] == "running"
-    for _ in range(100):
-        if claude.LOG:
-            break
-        gate.wait(0.05)
-    c.post("/api/ai/disable", headers=H)
-    claude.RESPOND = mock_claude.default_respond
-    gate.set()
-    assert c.post("/api/ai/enable", headers=H).json()["state"] == "running"
-    p.ai.wait(30)
-    assert p.ai.state == "done" and p.ai.pending["modules"] == 0
 
 
 def test_links_in_a_javascript_repo(tmp_path, claude):
@@ -566,55 +467,7 @@ def test_links_in_a_javascript_repo(tmp_path, claude):
 
     claude.RESPOND = respond
     p = project_for(tmp_path)
-    explain(p)
+    explain(p, "ops.js")
     rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
     assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("ops.js#run", "calc.js#addNumbers", 4)]
 
-
-def test_a_damaged_cache_does_not_stop_the_map(sample_root, claude):
-    from trigpoint import config
-    p = project_for(sample_root)
-    path = config.project_dir(p.root) / "ai.db"
-    p.ai.cache.conn.close()
-    path.write_bytes(b"this is not a sqlite database" * 100)
-    q = project_for(sample_root)  # restart
-    assert (path.parent / "ai.db.broken").exists()
-    explain(q)
-    assert q.ai.state == "done"
-
-
-def test_logging_in_and_rechecking_starts_a_waiting_run(sample_root, claude, monkeypatch):
-    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
-    p = project_for(sample_root)
-    c = TestClient(create_app(p), base_url="http://127.0.0.1")
-    assert c.post("/api/ai/enable", headers=H).json()["state"] == "no_login"
-    c.post("/api/agent/recheck", headers=H)  # still not logged in: nothing starts
-    assert p.ai.state == "no_login" and not claude.LOG
-    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", True)  # the user logs in to the agent
-    assert c.post("/api/agent/recheck", headers=H).json()["agent"]["logged_in"]
-    p.ai.wait(30)
-    assert p.ai.state == "done" and claude.LOG
-
-
-def test_a_missing_login_found_after_installing_the_agent_asks_to_log_in(sample_root, claude, monkeypatch):
-    # e.g. the bundled pi was only just downloaded: its login can only be checked now
-    ready = {"v": False}
-    monkeypatch.setattr(mock_claude.FakeBackend, "ready", lambda self: ready["v"])
-    monkeypatch.setattr(mock_claude.FakeBackend, "preparing", lambda self: not ready["v"])
-    monkeypatch.setattr(mock_claude.FakeBackend, "prepare_async", lambda self: ready.update(v=True))
-    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
-    p = project_for(sample_root)
-    ai.set_enabled(p.root, True)
-    assert p.ai.start() is True  # not installed yet: nothing to check the login with
-    p.ai.wait(30)
-    assert p.ai.state == "no_login" and not claude.LOG
-    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", True)
-    assert p.ai.status()["state"] == "idle"  # logged in now: ready to go again
-
-
-def test_a_run_with_nothing_to_ask_keeps_the_last_runs_numbers(sample_root, claude):
-    p = project_for(sample_root)
-    first = explain(p)
-    assert first["calls"] > 0
-    explain(p)  # everything cached, e.g. started again by a recheck or a restart
-    assert p.ai.status()["last_run"] == first

@@ -48,6 +48,12 @@ def overview(store: IndexStore) -> dict:
     kind_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for r in store.query("SELECT module, kind, COUNT(*) n FROM symbols WHERE kind!='module' GROUP BY module, kind"):
         kind_counts[r["module"]][r["kind"]] = r["n"]
+    # the rule-made gist of a module without a docstring: its largest top-level definitions
+    main: dict[str, list[str]] = defaultdict(list)
+    for r in store.query("SELECT module, name FROM symbols WHERE parent=module AND kind IN ('class','function','object') "
+                         "ORDER BY module, loc DESC"):
+        if len(main[r["module"]]) < 5:
+            main[r["module"]].append(r["name"])
 
     groups: dict[str, dict] = {}
     nodes = []
@@ -69,6 +75,7 @@ def overview(store: IndexStore) -> dict:
             "file": m["file"],
             "loc": m["loc"],
             "doc": m["doc"],
+            "main": main.get(m["id"], []),
             "classes": kind_counts[m["id"]].get("class", 0),
             "functions": kind_counts[m["id"]].get("function", 0) + kind_counts[m["id"]].get("method", 0),
             "call_sites": {k: st[k] for k in ("resolved", "ambiguous", "unresolved", "external")},

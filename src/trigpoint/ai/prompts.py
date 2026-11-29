@@ -15,13 +15,15 @@ from __future__ import annotations
 import os
 import re
 
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "1"        # module requests; bump when their prompt or checks change
+GROUP_PROMPT_VERSION = "2"  # directory names: from the layout and symbol names, no source
 
 SOURCE_CHARS = 60_000      # source sent per module; longer files are cut (the outline still lists every symbol)
 MAX_SYMBOL_SUMMARIES = 40  # per module, largest symbols first
 MAX_SITES = 80             # undecided call sites sent per module
 MAX_CANDIDATES = 12        # unresolved sites with more same-named candidates than this are skipped
-GROUP_BATCH = 25
+GROUP_MODULES = 60         # files listed per directory
+GROUP_SYMBOLS = 8          # main symbol names listed per file
 
 LINK_KINDS = ["callback", "dispatch", "event", "registry", "http", "other"]
 
@@ -170,18 +172,27 @@ def module_prompt(repo: str, mod: dict, symbols: list[dict], source: str, sites:
     return "\n".join(out)
 
 
-def group_prompt(repo: str, groups: list[dict]) -> str:
+def group_prompt(repo: str, group: dict) -> str:
+    """One directory, described by its layout only: subdirectories, file names, each file's first doc
+    line and the names of its main symbols. No source is sent."""
     out = [f"Repository: {repo}",
-           "Name each directory of this repository by what it does in the system (not by its path), and give a "
-           "one-sentence summary. Names must be short and specific, unique among siblings.", ""]
-    for g in groups:
-        out.append(f"## {g['id']} (path {g['full']})")
-        for c in g["children"]:
-            out.append(f"- subdirectory {c['full']}" + (f": {c['name']}" if c.get("name") else ""))
-        for m in g["modules"]:
-            out.append(f"- {m['id']}: {m['summary']}" if m.get("summary") else f"- {m['id']}")
-        out.append("")
-    out.append("Submit the answer by calling `tp_submit_groups`.")
+           "Name each directory listed below by what it does in the system (not by its path), and give a "
+           "one-sentence summary. Names must be short and specific. You only see the layout, file names, "
+           "their first doc line and the names of their main symbols, not the source: infer from those, and "
+           "keep the summary modest when they say little.", "",
+           f"## {group['id']} (path {group['full']})"]
+    for c in group["children"]:
+        out.append(f"- subdirectory {c['full']}" + (f": {c['name']}" if c.get("name") else ""))
+    for m in group["modules"][:GROUP_MODULES]:
+        line = f"- file {m['file']}"
+        if m.get("doc"):
+            line += f" — {m['doc'][:160]}"
+        if m.get("symbols"):
+            line += " — defines " + ", ".join(m["symbols"][:GROUP_SYMBOLS])
+        out.append(line)
+    if len(group["modules"]) > GROUP_MODULES:
+        out.append(f"- … and {len(group['modules']) - GROUP_MODULES} more files")
+    out += ["", f"Submit the answer by calling `tp_submit_groups` with one entry, id `{group['id']}`."]
     return "\n".join(out)
 
 
