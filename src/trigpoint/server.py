@@ -54,8 +54,7 @@ class Project:
         self.ai = ai.AiLayer(self.root, self.store, config.project_dir(self.root), backend=self.agent.backend,
                              fresh=self.ensure_index)
         self.precise.on_done = self.ai.refresh  # SCIP may settle sites the AI had picked
-        if self.store.get_meta("indexed_at") is not None:
-            self.ai.refresh()  # cached explanations of unchanged code, re-checked against the index
+        self._shown = False  # cached AI explanations go on the map once the index is known to be current
         if config.has_consent(self.root):
             self.agent.backend.prepare_async()  # pi: no-op once Node + pi are installed
         self._reindex_lock = threading.Lock()
@@ -64,9 +63,13 @@ class Project:
         """Re-index when any source file changed. Returns True if it re-indexed."""
         with self._reindex_lock:
             if not force and self.store.is_fresh(file_signature(self.root)):
+                if not self._shown:
+                    self._shown = True
+                    self.ai.refresh()  # cached explanations of unchanged code, re-checked against the index
                 return False
             self.store.replace(index_repository(self.root, progress=progress))
             self.precise.state = "idle"
+            self._shown = True
             self.ai.refresh()  # cached explanations for unchanged code come back at once
             return True
 

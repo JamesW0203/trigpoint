@@ -536,3 +536,36 @@ def test_links_in_a_javascript_repo(tmp_path, claude):
     rows = p.store.query("SELECT src, dst, line FROM edges WHERE source='ai'")
     assert [(r["src"], r["dst"], r["line"]) for r in rows] == [("ops.js#run", "calc.js#addNumbers", 4)]
 
+
+
+def test_old_answers_are_matched_against_the_current_index_not_a_stale_one(sample_root, claude, tmp_path):
+    root = tmp_path / "sample"
+    shutil.copytree(sample_root, root)
+    extra = root / "shop" / "extra.py"
+    extra.write_text("def helper(x):\n    return x * 2\n")
+    p = project_for(root)
+    explain(p, "shop.extra")
+    text = extra.read_text()
+    extra.unlink()
+    p.ensure_index()  # the last index before upgrading: no extra.py (another branch)
+    path = config.project_dir(p.root) / "ai.db"
+    p.ai.cache.conn.close()
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE cache SET target=NULL")  # as the old whole-repository run left it
+    conn.commit()
+    conn.close()
+    extra.write_text(text)  # back on the branch where it was explained: that index is stale now
+    q = Project(root)
+    q.ensure_index()
+    assert q.store.ai_notes()["shop.extra"]["summary"] == "shop.extra 的摘要" and len(claude.LOG) == 1
+
+
+def test_an_answer_says_which_index_it_was_checked_against(sample_root, claude, tmp_path):
+    root = tmp_path / "sample"
+    shutil.copytree(sample_root, root)
+    p = project_for(root)
+    before = p.store.summary()["indexed_at"]
+    f = root / "shop" / "api.py"
+    f.write_text(f.read_text() + "\n")
+    r = explain(p, "shop.api")  # sending re-indexes first: the page must reload its map
+    assert r["indexed_at"] > before

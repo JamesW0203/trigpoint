@@ -48,6 +48,8 @@ export interface AiResult {
   notes?: Record<string, AiNoteRow>;
   /** when done: inferred edges it added */
   edges?: number;
+  /** when done: the index it was checked against (newer than the page's if sending it re-indexed first) */
+  indexed_at?: number;
 }
 
 /** Why the AI layer drew an inferred edge: the call site or code line it rests on. */

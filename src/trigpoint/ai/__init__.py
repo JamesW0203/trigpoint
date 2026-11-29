@@ -111,13 +111,20 @@ class Cache:
             self.conn.execute("INSERT OR REPLACE INTO cache (key, kind, value, model, at, target) VALUES (?,?,?,?,?,?)",
                               (key, kind, json.dumps(value, ensure_ascii=False), model, time.time(), target))
 
-    def by_target(self, kind: str) -> dict[str, dict[str, dict]]:
-        """target -> {key: value}, for every version of every target of this kind."""
-        out: dict[str, dict[str, dict]] = {}
+    def targets(self, kind: str) -> list[str]:
+        """Every module or directory of this kind that was ever explained."""
         with self._lock:
-            for t, k, v in self.conn.execute("SELECT target, key, value FROM cache WHERE kind=? AND target IS NOT NULL",
-                                             (kind,)):
-                out.setdefault(t, {})[k] = json.loads(v)
+            return [r[0] for r in self.conn.execute(
+                "SELECT DISTINCT target FROM cache WHERE kind=? AND target IS NOT NULL AND target != ''", (kind,))]
+
+    def get_many(self, keys: list[str]) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        with self._lock:
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                q = ",".join("?" * len(chunk))
+                for k, v in self.conn.execute(f"SELECT key, value FROM cache WHERE key IN ({q})", chunk):
+                    out[k] = json.loads(v)
         return out
 
     def untargeted(self) -> set[str]:
@@ -277,12 +284,15 @@ class AiLayer:
         """What the map now shows for it: notes by id, and how many inferred edges it added."""
         if kind == "group":
             rows = self.store.query("SELECT * FROM ai_notes WHERE id=?", (target,))
-            return {"notes": {r["id"]: r for r in rows}, "edges": 0}
+            return {"notes": {r["id"]: r for r in rows}, "edges": 0,
+                    "indexed_at": float(self.store.get_meta("indexed_at") or 0)}
         rows = self.store.query("SELECT * FROM ai_notes WHERE id=? OR id IN (SELECT id FROM symbols WHERE module=?)",
                                 (target, target))
+        indexed_at = float(self.store.get_meta("indexed_at") or 0)
         edges = self.store.query("SELECT COUNT(*) n FROM edges WHERE source='ai' AND json_extract(note, '$.module')=?",
                                  (target,))[0]["n"]
-        return {"notes": {r["id"]: r for r in rows}, "edges": edges}
+        # the index it was checked against: newer than the page's when sending it re-indexed first
+        return {"notes": {r["id"]: r for r in rows}, "edges": edges, "indexed_at": indexed_at}
 
     def _client(self) -> LLM:
         with self._jobs_lock:
@@ -454,19 +464,22 @@ class AiLayer:
                 self.store.replace_ai([], [])
                 return
             self._migrate()
-            mod_hits: dict[str, dict] = {}
-            for target, versions in self.cache.by_target("module").items():
+            # the current key of everything ever explained, then only those rows: old versions stay unread
+            keys: dict[str, tuple[str, str]] = {}  # key -> (kind, target)
+            for target in self.cache.targets("module"):
                 mod = self.store.symbol(target)
                 got = self._module_key(mod) if mod and mod["kind"] == "module" else None
-                if got and got[0] in versions:
-                    mod_hits[target] = versions[got[0]]
-            grp_hits: dict[str, dict] = {}
-            cached_groups = self.cache.by_target("group")
-            if cached_groups:
+                if got:
+                    keys[got[0]] = ("module", target)
+            group_targets = self.cache.targets("group")
+            if group_targets:
                 groups = self._groups()
-                for gid, versions in cached_groups.items():
-                    if gid in groups and (res := versions.get(self._group_key(groups, gid))):
-                        grp_hits[gid] = res
+                for gid in group_targets:
+                    if gid in groups:
+                        keys[self._group_key(groups, gid)] = ("group", gid)
+            hits = self.cache.get_many(list(keys))
+            mod_hits = {keys[k][1]: v for k, v in hits.items() if keys[k][0] == "module"}
+            grp_hits = {keys[k][1]: v for k, v in hits.items() if keys[k][0] == "group"}
             self._materialise(mod_hits, grp_hits)
 
     def _materialise(self, mod_hits: dict[str, dict], grp_hits: dict[str, dict]) -> None:

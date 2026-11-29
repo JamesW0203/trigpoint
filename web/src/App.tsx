@@ -83,6 +83,10 @@ export function App() {
   /** An AI explanation is in: show its notes at once; refetch the open module only for new inferred edges. */
   const aiDone = useCallback(
     (r: AiResult, fresh: boolean) => {
+      if ((r.indexed_at ?? 0) > (status?.summary.indexed_at ?? Infinity)) {
+        load(); // files changed and were re-indexed before sending: the whole map is out of date
+        return;
+      }
       if (r.notes) {
         const now = Date.now();
         for (const id of Object.keys(r.notes)) landedAt.current[id] = now;
@@ -94,7 +98,7 @@ export function App() {
       const shown = moduleView?.module.id === moduleId && moduleView?.edges.some((e) => e.tier === "inferred");
       if (r.target === moduleId && (fresh || !shown)) setAiRev((v) => v + 1);
     },
-    [moduleId, moduleView],
+    [moduleId, moduleView, status?.summary.indexed_at, load],
   );
   const aiBox = (id: string) =>
     status?.ai ? (
