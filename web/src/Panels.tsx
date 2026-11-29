@@ -81,9 +81,16 @@ export function SymbolPanel({ id, onPick, ai, rev }: { id: string; onPick: (id: 
   const [d, setD] = useState<SymbolDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
+    let live = true; // a slower answer for a symbol clicked earlier must not land
     setErr(null);
-    api.symbol(id).then(setD, (e) => setErr(String(e)));
-  }, [id, rev]); // rev: new AI edges landed for its module
+    api.symbol(id).then(
+      (x) => live && setD(x),
+      (e) => live && setErr(String(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [id, rev]); // rev: new AI edges landed
   if (err) return <div className="detail error">{err}</div>;
   if (!d || d.id !== id) return <div className="detail muted">加载中…</div>;
   const kindLabel = { module: "模块", class: "类", object: "对象", function: "函数", method: "方法" }[d.kind] ?? d.kind;

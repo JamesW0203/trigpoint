@@ -30,7 +30,9 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   // AI notes that landed since the map was loaded: laid over it without a new layout
   const [aiNotes, setAiNotes] = useState<Record<string, AiNoteRow>>({});
-  const [aiRev, setAiRev] = useState(0);
+  const [aiRev, setAiRev] = useState(0); // the open module gained inferred edges: refetch it
+  const [symRev, setSymRev] = useState(0); // some module did: refetch the selected symbol's neighbours
+  const landedAt = useRef<Record<string, number>>({});
 
   const setAgentStatus = useCallback((a: Status["agent"]) => {
     setStatus((st) => (st ? { ...st, agent: a } : st));
@@ -38,10 +40,13 @@ export function App() {
 
   const load = useCallback(() => {
     api.status().then(setStatus, (e) => setError(String(e)));
+    const sent = Date.now();
     api.overview().then(
       (ov) => {
         setOverview(ov);
-        setAiNotes({}); // the fresh overview carries every AI note that still matches the code
+        // the fresh overview carries every AI note that still matches the code, except ones that
+        // landed while it was on its way
+        setAiNotes((n) => Object.fromEntries(Object.entries(n).filter(([id]) => (landedAt.current[id] ?? 0) > sent)));
       },
       (e) => setError(String(e)),
     );
@@ -78,13 +83,23 @@ export function App() {
   /** An AI explanation is in: show its notes at once; refetch the open module only for new inferred edges. */
   const aiDone = useCallback(
     (r: AiResult, fresh: boolean) => {
-      if (r.notes) setAiNotes((n) => ({ ...n, ...r.notes }));
-      if (fresh && (r.edges ?? 0) > 0 && r.kind === "module" && r.target === moduleId) setAiRev((v) => v + 1);
+      if (r.notes) {
+        const now = Date.now();
+        for (const id of Object.keys(r.notes)) landedAt.current[id] = now;
+        setAiNotes((n) => ({ ...n, ...r.notes }));
+      }
+      if (r.kind !== "module" || !(r.edges ?? 0)) return;
+      if (fresh) setSymRev((v) => v + 1);
+      // the open module was loaded before its edges existed (written just now, or while no panel watched)
+      const shown = moduleView?.module.id === moduleId && moduleView?.edges.some((e) => e.tier === "inferred");
+      if (r.target === moduleId && (fresh || !shown)) setAiRev((v) => v + 1);
     },
-    [moduleId],
+    [moduleId, moduleView],
   );
   const aiBox = (id: string) =>
-    status?.ai ? <AiBox id={id} ai={status.ai} agent={status.agent} onAgent={setAgentStatus} onDone={aiDone} /> : null;
+    status?.ai ? (
+      <AiBox key={id} id={id} ai={status.ai} agent={status.agent} onAgent={setAgentStatus} onDone={aiDone} />
+    ) : null;
 
   // Pick up edits: re-index when the tab regains focus and files changed.
   useEffect(() => {
@@ -277,7 +292,7 @@ export function App() {
                   onOpen={() => { setModuleId(selectedModule.id); setSelected(null); }}
                 />
               ) : selected ? (
-                <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={aiRev} />
+                <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={aiRev + symRev} />
               ) : moduleId ? (
                 <div className="detail">
                   <div className="kind">模块</div>
