@@ -6,10 +6,8 @@ config inside the analysed repo are switched off.
 
 Like Claude Code, it runs with the user's own pi setup: their pi binary when
 there is one (see :mod:`trigpoint.runtime`), their config dir (``~/.pi/agent``,
-or ``PI_CODING_AGENT_DIR``), their logins and their default model. Trigpoint
-only picks a model when told to (``TRIGPOINT_MODEL``, a ``provider/id``
-pattern) or when pi has none of its own and the user gave Trigpoint an
-Anthropic key.
+or ``PI_CODING_AGENT_DIR``), their logins and their default model. Trigpoint only passes a model when
+the user names one (``TRIGPOINT_MODEL``, a ``provider/id`` pattern).
 """
 from __future__ import annotations
 
@@ -28,8 +26,6 @@ from trigpoint import agent_tools, config
 from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
 from trigpoint.runtime import Runtime, RuntimeSetupError
 
-# when pi has no default of its own and the user gave Trigpoint an Anthropic key
-FALLBACK_MODEL = "anthropic/claude-opus-5-5"
 PROBE_TIMEOUT = 30.0  # seconds for each of the probe's pi calls
 # Trigpoint's lockdown, shared by sessions and the probe so both resolve the same model.
 # Verified end to end (tests/test_pi_e2e.py) against the bundled pi; a local pi older than that
@@ -111,32 +107,23 @@ class PiProcess:
 class PiSession(Session):
     def __init__(self, backend: PiBackend, make_argv: Callable[[], list[str]], cwd: Path, env: dict):
         self.backend = backend
-        # built afresh for every pi start: which --model it gets depends on the key and on the
-        # user's pi settings, both of which can change while Trigpoint runs
+        # built afresh for every pi start: the user can change TRIGPOINT_MODEL while Trigpoint runs
         self.make_argv, self.cwd, self.env = make_argv, cwd, env
         self.argv: list[str] = []  # what the running process was started with
         self.proc: PiProcess | None = None
-        self.key: str | None = None  # the Anthropic key the running process was started with
         self._dirty = False
         self._stop = False  # abort() was called for the current (or next) prompt
 
     def _ensure(self) -> PiProcess:
-        key = config.api_key()
         argv = self.make_argv()
-        if self.proc is not None and self.proc.alive and (key != self.key or argv != self.argv):
-            # key changed (page or `trigpoint set-key`), or with it the model: restart with the new ones
-            self.proc.close()
+        if self.proc is not None and self.proc.alive and argv != self.argv:
+            self.proc.close()  # the model changed: restart with the new one
             self.proc = None
         if self.proc is None or not self.proc.alive:
             if self.proc is not None:
                 self.proc.close()
-            self.key = key
-            env = dict(self.env)
-            env.pop("ANTHROPIC_API_KEY", None)  # the env was captured earlier: use the key as it is now
-            if key:
-                env["ANTHROPIC_API_KEY"] = key
             self.argv = argv
-            self.proc = PiProcess(argv, self.cwd, env)
+            self.proc = PiProcess(argv, self.cwd, self.env)
             self.proc.send({"type": "get_state"}, timeout=60)  # waits until pi is up
             self._dirty = False
         return self.proc
@@ -211,11 +198,8 @@ class PiSession(Session):
                     u = m.get("usage") or {}
                     inp = int(u.get("input") or 0) + int(u.get("cacheRead") or 0) + int(u.get("cacheWrite") or 0)
                     out = int(u.get("output") or 0)
-                    cost = (u.get("cost") or {}).get("total")
-                    if inp or out or cost:  # an aborted turn ends with an empty message: no request
-                        yield {"type": "usage", "model": m.get("model") or self.backend.model(),
-                               "input_tokens": inp, "output_tokens": out,
-                               "cost_usd": float(cost) if cost else None}
+                    if inp or out:  # an aborted turn ends with an empty message: no request
+                        yield {"type": "usage", "input_tokens": inp, "output_tokens": out}
                     if m.get("stopReason") == "error":
                         last_error = m.get("errorMessage") or "模型调用出错"
             elif t == "auto_retry_start":
@@ -298,17 +282,8 @@ class PiBackend(Backend):
         provider = cfg.get("defaultProvider")
         return f"{provider}/{cfg['defaultModel']}" if isinstance(provider, str) and provider else cfg["defaultModel"]
 
-    def launch_model(self) -> str | None:
-        """The ``--model`` Trigpoint passes, or None to let pi use its own default."""
-        explicit = config.model()
-        if explicit:
-            return explicit
-        if self.pi_default_model() is None and config.api_key():
-            return FALLBACK_MODEL  # pi would pick something itself, but the key the user gave us is Anthropic's
-        return None
-
     def _probe_key(self) -> tuple:
-        return (self.launch_model(), config.api_key(), str(self.agent_dir()), tuple(self._command_or_none()))
+        return (config.model(), str(self.agent_dir()), tuple(self._command_or_none()))
 
     def _probe(self) -> tuple[str | None, bool]:
         """(the model pi will use, whether it has working credentials for it).
@@ -348,7 +323,7 @@ class PiBackend(Backend):
         error = ""
         try:
             cmd, env = self.runtime.command(), self.base_env()
-            launch = self.launch_model()
+            launch = config.model()
             r = subprocess.run([*cmd, "--mode", "rpc", "--no-session", *LOCKDOWN,
                                 *(["--model", launch] if launch else [])],
                                input=b'{"type":"get_state","id":"probe"}\n', capture_output=True,
@@ -393,13 +368,10 @@ class PiBackend(Backend):
             model, _ = self._probe()
             if model:
                 return model
-        return self.launch_model() or self.pi_default_model() or "pi 默认模型"
+        return config.model() or self.pi_default_model() or "pi 默认模型"
 
     def base_env(self) -> dict:
         env = {**os.environ, "PI_SKIP_VERSION_CHECK": "1"}
-        key = config.api_key()
-        if key:
-            env["ANTHROPIC_API_KEY"] = key
         d = self.agent_dir()
         if d:  # the env form, not --agent-dir: that flag only exists since pi 1.7
             env["PI_CODING_AGENT_DIR"] = str(d)
@@ -408,9 +380,7 @@ class PiBackend(Backend):
         return env
 
     def has_credentials(self) -> bool:
-        if not self.ready():
-            return bool(config.api_key())
-        return self._probe()[1]
+        return self.ready() and self._probe()[1]
 
     def forget_auth(self) -> None:
         self._auth_gen += 1
@@ -419,16 +389,12 @@ class PiBackend(Backend):
     def login_hint(self) -> str:
         if self.probe_error:
             return self.probe_error + "。可以用 TRIGPOINT_PI 指定 pi 的路径，或设 TRIGPOINT_PI=bundled 用内置的 pi。"
-        default = self.pi_default_model()
-        if default and config.api_key() and not config.model() and not default.startswith("anthropic/"):
-            return (f"pi 的默认模型是 {default}，但 pi 还没有它的登录；Trigpoint 里存的 Anthropic key 用不到它。"
-                    "在终端运行 pi 输入 /login 登录，或设 TRIGPOINT_MODEL=anthropic/claude-opus-5-5 改用这个 key。")
         return ("pi 还没有能用的模型：在终端运行 pi，输入 /login 登录一个模型服务商"
-                "（或运行 pi auth login <服务商>），也可以在这里填一个 Anthropic API key。")
+                "（或运行 pi auth login <服务商>）。")
 
     def argv(self, *, system_file: Path, tools: list[str], thinking: str, model: str | None) -> list[str]:
         ext = Path(str(resources.files("trigpoint").joinpath("pi_ext/trigpoint_tools.js")))
-        model = model or self.launch_model()
+        model = model or config.model()
         return [
             *self.runtime.command(),
             "--mode", "rpc", "--no-session",

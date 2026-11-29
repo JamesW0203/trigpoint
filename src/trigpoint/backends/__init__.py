@@ -2,7 +2,7 @@
 
 Everything model-facing goes through a backend: the Q&A panel and the AI layer
 (directory names, summaries, inferred edges). A backend owns how to start the
-agent, which model and credentials it uses, and how Trigpoint's tools are
+agent (it brings its own login and default model), and how Trigpoint's tools are
 plugged into it (a pi extension, an MCP server for Claude Code, …). Adding one
 (e.g. OpenCode) means writing a :class:`Backend` and a :class:`Session` here.
 
@@ -17,7 +17,8 @@ Sessions yield normalised events:
   is False when the tool failed, e.g. arguments that don't match its schema; ``answer`` is a submit
   tool's arguments as the plugin accepted them, when the backend reports them)
 * ``{"type": "status", "text": str}``
-* ``{"type": "usage", "model": str, "input_tokens": int, "output_tokens": int, "cost_usd": float | None}``
+* ``{"type": "usage", "input_tokens": int, "output_tokens": int}`` (what each request cost is the
+  agent's business: an API key, a subscription or a coding plan)
 * ``{"type": "error", "message": str}``
 * ``{"type": "done", "aborted": bool}`` (always last)
 """

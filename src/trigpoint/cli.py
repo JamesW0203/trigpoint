@@ -2,7 +2,6 @@
 
     trigpoint [PATH]          index + serve + open browser (the default)
     trigpoint index [PATH]    only (re)build the index and print a summary
-    trigpoint set-key         save your Anthropic API key once (--clear forgets it)
     trigpoint setup-agent     download/install Node.js + pi now instead of on first use
     trigpoint precise [PATH]  turn on SCIP precise analysis and run it now
     trigpoint explain [PATH]  turn on AI explanations for this repo and run them now (--off turns them off)
@@ -11,7 +10,6 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import socket
@@ -26,7 +24,7 @@ from pathlib import Path
 from trigpoint import __version__, config
 
 DEFAULT_PORT = 7420
-SUBCOMMANDS = {"index", "set-key", "doctor", "serve", "setup-agent", "precise", "explain"}
+SUBCOMMANDS = {"index", "doctor", "serve", "setup-agent", "precise", "explain"}
 
 
 # --------------------------------------------------------------------------- #
@@ -181,10 +179,9 @@ def cmd_serve(args) -> int:
         project.start_ai()
         if project.ai.state == "running":
             print("  AI     正在后台补齐 AI 解释（只发送有变化的文件）")
-        elif project.ai.state == "paused":
-            print(_c("33", f"  AI     {project.ai.detail}：在页面里点“继续”再跑"))
         else:
-            print(_c("33", f"  AI     已开启，但{project.ai.detail or '没有运行'}：模型登录好（或在页面里填 key）后会自动继续"))
+            print(_c("33", f"  AI     已开启，但没有运行：{project.ai.detail or '等 agent 准备好'}。"
+                           "登录好后在页面里点“我已经在终端登录好了”就会继续"))
     elif not ai.globally_off():
         print(_c("2", "  AI     未开启：在页面右上角开启 AI 解释，或运行 trigpoint explain"))
 
@@ -208,12 +205,8 @@ def cmd_serve(args) -> int:
     elif rt == "error":
         fix = "（trigpoint setup-agent 重试）" if agent["backend"] == "pi" else ""
         agent_txt = _c("33", f"{name} 不可用：{agent['runtime']['detail']}{fix}")
-    elif not agent["has_key"]:
-        agent_txt = _c("33", f"{name} 已就绪，还没有能用的模型登录：" + (
-            agent["login_hint"] or "在页面“问答”里填一次 key 即可，之后自动保存"))
-    elif agent["key_source"]:
-        src = "环境变量" if agent["key_source"] == "env" else "已保存的 key"
-        agent_txt = f"{name} · {agent['model']} 已就绪（{src} {agent['key_hint']}）"
+    elif not agent["logged_in"]:
+        agent_txt = _c("33", f"{name} 已就绪，还没有能用的模型登录：" + (agent["login_hint"] or f"先登录 {name}"))
     else:
         agent_txt = f"{name} · {agent['model']} 已就绪（用 {name} 自己的登录）"
     print(f"  地图   {_c('36', url)}")
@@ -247,27 +240,6 @@ def cmd_index(args) -> int:
         print(f"  索引文件 {project.store.path}")
         for e in s["parse_errors"]:
             print(f"  ! {e['module']}: {e['parse_error']}")
-    return 0
-
-
-def cmd_set_key(args) -> int:
-    if args.clear:
-        config.save_api_key(None)
-        print("已删除保存的 key。")
-        return 0
-    raw = getpass.getpass("Anthropic API key（输入不回显）: ")
-    if not raw.strip():
-        print("未输入，已取消。")
-        return 1
-    try:
-        key = config.check_api_key(raw)
-    except ValueError as e:
-        print(f"没有保存：{e}")
-        return 1
-    config.save_api_key(key)
-    print(f"已保存到 {config.home() / 'config.json'}（仅本用户可读），以后启动都会自动使用，不用再输入。")
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        print("注意：当前终端设置了 ANTHROPIC_API_KEY，它会优先于保存的 key。")
     return 0
 
 
@@ -326,15 +298,11 @@ def _get(url: str) -> dict:
 
 
 def _confirm_send(ai_mod, root: Path, st: dict, yes: bool) -> bool:
-    """Say what a run covers, costs and sends; in a terminal, ask (``--yes`` skips).
+    """Say what a run covers and sends; in a terminal, ask (``--yes`` skips).
     Off a terminal, running ``trigpoint explain`` is itself the consent."""
     p = st["pending"]
-    est = f"，预计约 ${p['est_usd']:.2f}" if p.get("est_usd") is not None else ""
-    print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录{est}"
-          f"（模型 {st['model']}" + (f"，本次预算 ${ai_mod.budget():g}" if ai_mod.budget() is not None else "") + "）")
-    if ai_mod.budget() is not None and not st.get("priced", True):
-        print("  不知道这个模型的价格：预算按 agent 报告的花费算，报告不了的按已知最贵的模型折算，"
-              "包月套餐（coding plan）会比实际偏高。")
+    print(f"{root}: 需要解释 {p['modules']} 个模块、{p['groups']} 个目录"
+          f"（{st.get('backend') or 'agent'} · {st['model']}，花费和额度算在它自己的账号或套餐上）")
     print(st.get("what_is_sent") or ai_mod.WHAT_IS_SENT.format(backend="agent 后端", model=st.get("model") or "?"))
     if p["modules"] == 0 and p["groups"] == 0 or yes or not sys.stdin.isatty():
         return True
@@ -363,7 +331,7 @@ def cmd_explain(args) -> int:
             _post(f"{url}/api/ai/disable")  # the open map clears itself
         except Exception:
             Project(root).ai.refresh()
-        print(f"{root}: 已关闭 AI 解释（缓存保留，重新开启不会再花钱）。")
+        print(f"{root}: 已关闭 AI 解释（缓存保留，重新开启时没变的文件不用再解释）。")
         return 0
     if ai.globally_off():
         print("trigpoint: 环境变量 TRIGPOINT_AI=0 关闭了 AI 解释。")
@@ -394,9 +362,7 @@ def cmd_explain(args) -> int:
             print(f"trigpoint: agent 运行环境不可用：{rt.detail}")
             return 1
     if not backend.has_credentials():
-        print(f"trigpoint: {backend.label} 没有能用的模型登录。"
-              + (backend.login_hint().replace("在这里填", "运行 trigpoint set-key 填")
-                 or "先登录 Claude Code，或运行 trigpoint set-key"))
+        print(f"trigpoint: {backend.label} 没有能用的模型登录。" + (backend.login_hint() or f"先登录 {backend.label}。"))
         return 1
     project.ensure_index(progress=_progress)
     if precise.enabled() and not project.store.precise_info():
@@ -404,7 +370,7 @@ def cmd_explain(args) -> int:
         print("先跑精确解析（SCIP），省掉能确定的调用点…")
         if project.precise.run(asked=False) is None:  # never runs a CMake configure unasked
             print(f"  精确解析失败，继续：{project.precise.detail}")
-    project.ai.refresh(estimate=True)
+    project.ai.refresh(even_if_off=True)
     if not _confirm_send(ai, root, project.ai.status(), args.yes):
         return 1
     p = project.ai.pending
@@ -438,14 +404,13 @@ def cmd_explain(args) -> int:
     if rec is None or project.ai.state == "error":
         print(f"trigpoint: AI 解释失败：{project.ai.detail}")
         return 1
-    cost = f"${rec['cost_usd']:.3f}" if rec["cost_usd"] is not None else "（未知模型，无法估价）"
     s = project.store.summary()["ai"]
     print(f"完成：{rec['modules']} 个模块、{rec['groups']} 个目录，{rec['calls']} 次调用，"
-          f"输入 {rec['input_tokens']} / 输出 {rec['output_tokens']} tokens，花费约 {cost}，{rec['seconds']}s")
+          f"输入 {rec['input_tokens']} / 输出 {rec['output_tokens']} tokens，{rec['seconds']}s")
     cov = f"{s['coverage'] * 100:.0f}%" if s["coverage"] is not None else "—"
     print(f"  AI 推断：{s['picked']} 个调用点选定了候选，{s['links']} 条隐藏依赖；算上 AI 推断后解析率 {cov}")
-    if project.ai.state == "paused":
-        print(f"  {project.ai.detail}；再运行一次 trigpoint explain 继续。")
+    if rec["failed"]:
+        print(f"  {rec['failed']} 个没解释成功；再运行一次 trigpoint explain 会只补这些。")
     return 0
 
 
@@ -457,9 +422,6 @@ def cmd_doctor(args) -> int:
     from trigpoint.server import WEB_DIST
     built = (WEB_DIST / "index.html").exists()
     print(f"  {ok if built else bad} 前端{'已打包' if built else '未打包（源码安装需 npm run build）'}")
-    src = {"env": "来自环境变量 ANTHROPIC_API_KEY", "saved": f"已保存在 {config.home() / 'config.json'}"}
-    ks = config.key_source()
-    print(f"  {ok} Anthropic key {f'{config.key_hint()}，{src[ks]}' if ks else '未配置（可选：pi / Claude Code 用自己的登录时不需要）'}")
     from trigpoint import backends
     try:
         b = backends.make()
@@ -468,8 +430,7 @@ def cmd_doctor(args) -> int:
         print(f"  {ok if b_ok or b.name == 'pi' else bad} agent 后端 {b.label}（TRIGPOINT_AGENT 可改：{'、'.join(backends.NAMES)}）"
               f"，模型 {b.model()}{'' if b_ok or b.name == 'pi' else '：' + detail}")
         if b_ok and not b.has_credentials():
-            print(f"  {bad} " + (b.login_hint().replace("在这里填", "运行 trigpoint set-key 填")
-                                 or f"{b.label} 还没有登录"))
+            print(f"  {bad} " + (b.login_hint() or f"{b.label} 还没有登录"))
     except backends.BackendUnavailable as e:
         print(f"  {bad} agent 后端：{e}")
     from trigpoint import runtime
@@ -534,7 +495,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="trigpoint",
         description="把当前 Python 仓库变成可交互、可缩放的代码地图。",
-        epilog="子命令：index（只建索引）、set-key（保存 API key）、setup-agent（预装 Node.js + pi）、doctor（检查环境）",
+        epilog="子命令：index（只建索引）、explain（AI 解释）、precise（精确解析）、setup-agent（预装 Node.js + pi）、doctor（检查环境）",
     )
     p.add_argument("--version", action="version", version=f"trigpoint {__version__}")
     return p
@@ -551,8 +512,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"端口（默认 {DEFAULT_PORT}，被占用就顺延）")
         parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
         parser.add_argument("--reindex", action="store_true", help="忽略缓存，重建索引")
-    if cmd == "set-key":
-        parser.add_argument("--clear", action="store_true", help="删除已保存的 key")
     if cmd == "index":
         parser.add_argument("--json", action="store_true", help="输出 JSON 摘要")
     if cmd == "explain":
@@ -562,7 +521,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from trigpoint.backends import BackendUnavailable
     try:
-        return {"serve": cmd_serve, "index": cmd_index, "set-key": cmd_set_key, "doctor": cmd_doctor,
+        return {"serve": cmd_serve, "index": cmd_index, "doctor": cmd_doctor,
                 "setup-agent": cmd_setup_agent, "precise": cmd_precise, "explain": cmd_explain}[cmd](args)
     except KeyboardInterrupt:
         return 130

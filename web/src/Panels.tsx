@@ -217,71 +217,6 @@ function RuntimeGate({ status, onStatus }: { status: AgentStatus; onStatus: (s: 
   );
 }
 
-/** Paste a key once; the server saves it to ~/.trigpoint/config.json for every later run. */
-export function KeyForm({
-  status,
-  onStatus,
-  onDone,
-}: {
-  status: AgentStatus;
-  onStatus: (s: AgentStatus) => void;
-  onDone?: () => void;
-}) {
-  const [key, setKey] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const save = async (value: string | null) => {
-    setBusy(true);
-    setErr(null);
-    try {
-      onStatus(await api.saveKey(value));
-      setKey("");
-      if (value !== null) onDone?.();
-    } catch (e) {
-      setErr(String(e instanceof Error ? e.message : e).replace(/^\d+\s*/, ""));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <form
-      className="key-form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (key.trim() && !busy) save(key);
-      }}
-    >
-      <input
-        type="password"
-        autoComplete="off"
-        spellCheck={false}
-        placeholder="sk-ant-…"
-        value={key}
-        onChange={(e) => setKey(e.target.value)}
-        aria-label="Anthropic API key"
-      />
-      <button className="primary" type="submit" disabled={busy || !key.trim()}>
-        {busy ? "保存中…" : "保存"}
-      </button>
-      {err && <p className="error small">{err}</p>}
-      <p className="muted small">
-        只保存在这台电脑的 ~/.trigpoint/config.json（仅你的账户可读），以后每次启动 trigpoint 自动使用，不用再填。
-        {status.key_source === "saved" && (
-          <>
-            {" "}
-            <button type="button" className="link small" disabled={busy} onClick={() => save(null)}>
-              删除已保存的 key
-            </button>
-          </>
-        )}
-      </p>
-      {status.key_source === "env" && (
-        <p className="muted small">当前终端设置了环境变量 ANTHROPIC_API_KEY，它会优先于这里保存的 key。</p>
-      )}
-    </form>
-  );
-}
-
 const AUTH_ERROR = /401|403|authenticat|api[ _-]?key|x-api-key|unauthori[sz]ed|permission/i;
 
 export function AskPanel({
@@ -297,7 +232,6 @@ export function AskPanel({
 }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [q, setQ] = useState("");
-  const [keyOpen, setKeyOpen] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     // braces matter: newer browsers return a Promise from scrollIntoView,
@@ -323,15 +257,12 @@ export function AskPanel({
     );
   }
   if (status.runtime.state !== "ready") return <RuntimeGate status={status} onStatus={onStatus} />;
-  if (!status.has_key) {
+  if (!status.logged_in) {
     return (
       <div className="detail">
         <h3>{status.backend_label} 还没有能用的模型</h3>
-        <p>{status.login_hint || "agent 已就绪。问答使用你自己的 Anthropic API key，在这里填一次就行："}</p>
-        <KeyForm status={status} onStatus={onStatus} />
-        <p className="muted small">
-          也可以在终端运行 trigpoint set-key。想让 Trigpoint 用另一个模型，可以设置 TRIGPOINT_MODEL（例如 openai/gpt-5）。
-        </p>
+        <p>{status.login_hint || `先在终端登录 ${status.backend_label}。`}</p>
+        <p className="muted small">问答和 AI 解释都用 {status.backend_label} 自己的登录、默认模型和额度。</p>
         <button onClick={() => api.recheckAgent().then((s) => onStatus(s.agent))}>我已经在终端登录好了</button>
       </div>
     );
@@ -387,16 +318,10 @@ export function AskPanel({
                 <div key={j} className="error">
                   {AUTH_ERROR.test(s.text) ? (
                     <>
-                      {status.backend === "claude-code" && !status.key_source
-                        ? "Claude Code 没有登录或登录已失效：在终端运行 claude 登录后再问，或者填一个 API key。"
-                        : "模型服务拒绝了这个 API key（可能填错了或已失效）。"}
-                      {status.key_source === "env" ? (
-                        "它来自环境变量 ANTHROPIC_API_KEY，请在终端里改掉后重启 trigpoint。"
-                      ) : (
-                        <button className="link small" onClick={() => setKeyOpen(true)}>
-                          {status.key_source ? "更换 key" : "填 API key"}
-                        </button>
-                      )}
+                      {status.backend_label} 没有登录或登录已失效：在终端登录后再问。{" "}
+                      <button className="link small" onClick={() => api.recheckAgent().then((r) => onStatus(r.agent))}>
+                        我已经登录好了
+                      </button>
                       <div className="muted small" title={s.text}>
                         {s.text.length > 120 ? `${s.text.slice(0, 120)}…` : s.text}
                       </div>
@@ -413,25 +338,9 @@ export function AskPanel({
         <div ref={endRef} />
       </div>
       <div className="composer">
-        {keyOpen && (
-          <div className="key-change">
-            <div className="composer-bar">
-              <strong className="small">更换 API key</strong>
-              <button className="link small" onClick={() => setKeyOpen(false)}>
-                关闭
-              </button>
-            </div>
-            <KeyForm status={status} onStatus={onStatus} onDone={() => setKeyOpen(false)} />
-          </div>
-        )}
         <div className="composer-bar">
           <span className="muted small">{focus ? `将带上当前选中：${focus}` : `${status.backend_label} · ${status.model}`}</span>
           <span className="bar-actions">
-            {status.key_source === "saved" && !keyOpen && (
-              <button className="link small" title="更换或删除已保存的 key" onClick={() => setKeyOpen(true)}>
-                key {status.key_hint}
-              </button>
-            )}
             {turns.length > 0 && (
               <button className="link small" disabled={running} onClick={reset}>
                 新对话

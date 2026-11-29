@@ -37,10 +37,6 @@ class Ask(BaseModel):
     focus: str | None = None
 
 
-class KeyBody(BaseModel):
-    key: str | None = None  # None forgets the saved key
-
-
 class Project:
     """One analysed repository: its index and the agent over it."""
 
@@ -71,7 +67,7 @@ class Project:
     def start_ai(self) -> None:
         """Explain what the cache doesn't cover yet, in the background, if turned on here."""
         if self.ai.enabled():
-            self.ai.start(auto=True)  # never resumes a run the budget paused
+            self.ai.start(auto=True)  # skips content that keeps failing; the user's "retry" doesn't
 
     def start_precise(self) -> None:
         """Run the SCIP pass in the background if the user turned it on."""
@@ -104,7 +100,10 @@ def create_app(project: Project) -> FastAPI:
         """"I've logged in now": ask the backend again instead of using its cached answer."""
         _require_local_header(request)  # it starts pi processes: not for other pages to trigger
         project.agent.forget_auth()
-        return {"agent": project.agent.status()}
+        status = project.agent.status()
+        if status["logged_in"]:
+            project.start_ai()  # AI explanations may have been waiting for this login
+        return {"agent": status}
 
     @app.get("/api/overview")
     def overview():
@@ -139,9 +138,9 @@ def create_app(project: Project) -> FastAPI:
 
     @app.get("/api/ai/plan")
     def ai_plan():
-        """What a run would cover and cost right now (reads the files, no model calls)."""
+        """What a run would cover right now (reads the files, no model calls)."""
         if project.ai.state != "running":
-            project.ai.refresh(estimate=True)
+            project.ai.refresh(even_if_off=True)
         return project.ai.status()
 
     @app.post("/api/ai/enable")
@@ -158,7 +157,7 @@ def create_app(project: Project) -> FastAPI:
 
     @app.post("/api/ai/run")
     def ai_run(request: Request):
-        """Continue after the budget paused a run, or retry after an error."""
+        """Fill in what is missing: after a stop, an error, or modules that failed."""
         _require_local_header(request)
         project.ensure_index()
         project.ai.start()
@@ -192,19 +191,6 @@ def create_app(project: Project) -> FastAPI:
         _require_local_header(request)
         config.grant_consent(project.root)
         project.agent.backend.prepare_async()  # pi: fetch Node/pi in the background if needed
-        return project.agent.status()
-
-    @app.post("/api/agent/key")
-    def save_key(body: KeyBody, request: Request):
-        _require_local_header(request)
-        if body.key is None:
-            project.agent.set_key(None)
-        else:
-            try:
-                project.agent.set_key(config.check_api_key(body.key))
-            except ValueError as e:
-                raise HTTPException(422, str(e)) from e
-            project.start_ai()  # AI explanations were waiting for a key
         return project.agent.status()
 
     @app.post("/api/agent/new")

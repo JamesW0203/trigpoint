@@ -29,27 +29,24 @@ export interface AiRun {
   calls: number;
   input_tokens: number;
   output_tokens: number;
-  cost_usd: number | null;
 }
 
 export interface AiStatus {
   enabled: boolean;
   available: boolean;
-  has_key: boolean;
-  /** what to do when has_key is false (the backend's own login), may be empty */
+  /** whether the agent backend has a working login (true while it is still being installed) */
+  logged_in: boolean;
+  /** what to do when logged_in is false, may be empty */
   login_hint: string;
-  state: "idle" | "running" | "done" | "paused" | "error" | "no_key";
+  state: "idle" | "running" | "done" | "error" | "no_login";
   detail: string;
   progress: { done: number; total: number };
-  pending: { modules: number; groups: number; est_usd: number | null };
+  pending: { modules: number; groups: number };
   last_run: AiRun | null;
   errors: string[];
   /** the agent backend's display name, e.g. "pi" or "Claude Code" */
   backend: string;
   model: string;
-  priced: boolean;
-  /** the user's optional cap per run (TRIGPOINT_AI_BUDGET); null = none */
-  budget_usd: number | null;
   what_is_sent: string;
 }
 
@@ -86,11 +83,9 @@ export interface AgentStatus {
   backend: string;
   backend_label: string;
   backends: string[];
-  has_key: boolean;
-  /** what to do when has_key is false (the backend's own login), may be empty */
+  logged_in: boolean;
+  /** what to do when logged_in is false (the backend's own login), may be empty */
   login_hint: string;
-  key_source: "env" | "saved" | null;
-  key_hint: string | null;
   consented: boolean;
   model: string;
   runtime: AgentRuntime;
@@ -290,7 +285,6 @@ export const api = {
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),
   consent: () => post<AgentStatus>("/api/agent/consent"),
   enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
-  saveKey: (key: string | null) => post<AgentStatus>("/api/agent/key", { key }),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
   aiPlan: () => get<AiStatus>("/api/ai/plan"),
   aiEnable: () => post<AiStatus>("/api/ai/enable"),

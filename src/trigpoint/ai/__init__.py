@@ -10,11 +10,12 @@ How it stays cheap and fast:
   module's key is a hash of its file content and the prompt version, a
   directory's key is its membership. Unchanged code never costs a second call,
   results survive re-indexing, and switching branches back and forth is free.
-* **Optional budget per run** (none by default: spending is the agent's business, e.g. a
-  coding plan's quota; ``TRIGPOINT_AI_BUDGET``), most-connected
-  modules first, a few requests in parallel. Off by default and per repository;
-  ``TRIGPOINT_AI=0`` turns it off everywhere. Without a key the map works as
-  before.
+* **Most-connected modules first**, a few requests in parallel, and a run can
+  be stopped and picked up again (the cache keeps every finished answer). What
+  the requests cost is the agent's business (its API key, subscription or
+  coding plan); Trigpoint shows how much will be sent and the tokens used.
+  Off by default and per repository; ``TRIGPOINT_AI=0`` turns it off
+  everywhere. Without an agent login the map works as before.
 
 What the map shows is *materialised* from the cache into the index
 (``ai_notes`` and ``edges`` with ``source='ai'``, tier ``inferred``) after every
@@ -35,7 +36,7 @@ from pathlib import Path
 
 from trigpoint import agent_tools, config, graph
 from trigpoint.ai import prompts
-from trigpoint.ai.llm import LLM, AuthError, ContentError, LLMError, RateLimited, Usage, model_override, price
+from trigpoint.ai.llm import LLM, AuthError, ContentError, LLMError, RateLimited, Usage, model_override
 from trigpoint.backends import Backend
 from trigpoint.indexer.store import SCHEMA_VERSION, IndexStore
 
@@ -75,20 +76,6 @@ def set_enabled(root: Path, on: bool) -> None:
     (repos.add if on else repos.discard)(str(root.resolve()))
     cfg["ai_repos"] = sorted(repos)
     config.save_config(cfg)
-
-
-def budget() -> float | None:
-    """The user's spending cap per run in US$, or None (the default): no cap from Trigpoint.
-
-    What a run may cost is up to the user's own agent setup (their pi / Claude Code login,
-    a subscription's quota, a provider's spend limit). Set ``TRIGPOINT_AI_BUDGET`` (or
-    ``ai_budget_usd``) to also have Trigpoint pause a run at that amount."""
-    raw = os.environ.get("TRIGPOINT_AI_BUDGET") or config.load_config().get("ai_budget_usd")
-    try:
-        cap = float(raw) if raw not in (None, "") else None
-    except ValueError:
-        return None
-    return cap if cap is not None and cap > 0 else None
 
 
 def _sha(*parts: str) -> str:
@@ -203,7 +190,7 @@ class Plan:
                       "|", *sorted(self.groups[c]["full"] for c in g["children"]))
             for gid, g in self.groups.items() if g["modules"] or g["children"]
         }
-        # importance: how connected a module is (most useful first if the budget runs out)
+        # importance: how connected a module is (most useful first, in case the run is stopped)
         deg: dict[str, int] = {}
         for e in ov["edges"]:
             for end in (e["source"], e["target"]):
@@ -222,7 +209,7 @@ class Plan:
 # --------------------------------------------------------------------------- #
 
 class AiLayer:
-    """idle → running → done | paused (budget) | error, for one project."""
+    """idle → running → done | error (or no_login), for one project."""
 
     def __init__(self, root: Path, store: IndexStore, state_dir: Path, precise=None, backend: Backend | None = None):
         self.root = root
@@ -233,7 +220,7 @@ class AiLayer:
         self.state = "idle"
         self.detail = ""
         self.progress = {"done": 0, "total": 0}
-        self.pending = {"modules": 0, "groups": 0, "est_usd": None}
+        self.pending = {"modules": 0, "groups": 0}
         self.last_run: dict | None = None
         self.errors: list[str] = []
         self._lock = threading.Lock()      # one materialisation at a time (short)
@@ -249,23 +236,22 @@ class AiLayer:
     def model(self) -> str:
         return model_override() or (self.backend.model() if self.backend else "")
 
-    def _has_credentials(self) -> bool:
+    def _logged_in(self) -> bool:
         b = self.backend
         if b is None:
             return False
-        # pi checks a login only once it is installed; until then a saved key is what counts
-        return b.has_credentials() if b.ready() else bool(config.api_key()) or b.name != "pi"
+        # a login can only be checked once the agent is installed; the run checks again after that
+        return b.has_credentials() if b.ready() else True
 
     def status(self) -> dict:
-        m = self.model()
-        has_key = self._has_credentials()
-        if self.state == "no_key" and has_key:
+        logged_in = self._logged_in()
+        if self.state == "no_login" and logged_in:
             self.state, self.detail = "idle", ""
         return {
             "enabled": enabled(self.root),
             "available": not globally_off() and self.backend is not None,
             "backend": self.backend.label if self.backend else "",
-            "has_key": has_key,
+            "logged_in": logged_in,
             "login_hint": self.backend.login_hint() if self.backend else "",
             "state": self.state,
             "detail": self.detail,
@@ -273,23 +259,24 @@ class AiLayer:
             "pending": self.pending,
             "last_run": self.last_run,
             "errors": self.errors[-5:],
-            "model": m,
-            "priced": price(m) is not None,
-            "budget_usd": budget(),
+            "model": self.model(),
             "what_is_sent": self.what_is_sent(),
         }
+
+    def _login_hint(self) -> str:
+        return (self.backend.login_hint() if self.backend else "") or "agent 还没有登录模型服务商"
 
     def what_is_sent(self) -> str:
         return WHAT_IS_SENT.format(backend=self.backend.label if self.backend else "?", model=self.model())
 
     # -- materialise -------------------------------------------------------------
-    def refresh(self, estimate: bool = False) -> Plan | None:
+    def refresh(self, even_if_off: bool = False) -> Plan | None:
         """Show whatever the cache already knows about the current code. No model calls.
 
-        When AI explanations are off this only clears the map, unless ``estimate``
-        asks for what turning them on would cost."""
+        When AI explanations are off this only clears the map, unless ``even_if_off``
+        asks what turning them on would cover (``pending``)."""
         with self._lock:
-            if not enabled(self.root) and not estimate:
+            if not enabled(self.root) and not even_if_off:
                 self.store.replace_ai([], [])
                 return None
             return self._refresh()
@@ -304,8 +291,7 @@ class AiLayer:
             self.store.replace_ai([], [])
         todo_m = [mid for mid, k in plan.module_keys.items() if k not in mod_hits]
         todo_g = _groups_todo(plan, grp_hits, mod_hits)
-        self.pending = {"modules": len(todo_m), "groups": len(todo_g),
-                        "est_usd": self._estimate(plan, todo_m, todo_g)}
+        self.pending = {"modules": len(todo_m), "groups": len(todo_g)}
         return plan
 
     def _show(self, plan: Plan) -> None:
@@ -368,62 +354,22 @@ class AiLayer:
                               "model": res.get("model", "")})
         store.replace_ai(notes, edges)
 
-    def _estimate(self, plan: Plan, todo_m: list[str], todo_g: list[str]) -> float | None:
-        p = price(self.model())
-        if p is None:
-            return None
-        n_sym = {r["module"]: r["n"] for r in self.store.query(
-            "SELECT module, COUNT(*) n FROM symbols WHERE kind!='module' GROUP BY module")}
-        # each undecided site is sent with its candidates' ids and signatures (~50 tokens each)
-        by_name = {r["name"]: r["n"] for r in self.store.query(
-            "SELECT name, COUNT(*) n FROM symbols WHERE kind IN ('function','method','class') GROUP BY name")}
-        n_sites: dict[str, int] = {}
-        site_tok: dict[str, int] = {}
-        for r in self.store.query("SELECT module, name, tier, targets FROM call_sites "
-                                  "WHERE tier IN ('ambiguous','unresolved')"):
-            k = (len([t for t in (r["targets"] or "").split("\n") if t]) if r["tier"] == "ambiguous"
-                 else by_name.get(r["name"], 0))
-            if k == 0 or (r["tier"] == "unresolved" and k > prompts.MAX_CANDIDATES):
-                continue  # not sent
-            if n_sites.get(r["module"], 0) >= prompts.MAX_SITES:
-                continue
-            n_sites[r["module"]] = n_sites.get(r["module"], 0) + 1
-            site_tok[r["module"]] = site_tok.get(r["module"], 0) + 40 + 50 * k
-        tin = tout = 0
-        for mid in todo_m:
-            chars = min(len(plan.sources.get(mid, "")), prompts.SOURCE_CHARS)
-            s = min(n_sym.get(mid, 0), prompts.MAX_SYMBOL_SUMMARIES)
-            c = min(n_sites.get(mid, 0), prompts.MAX_SITES)
-            tin += 900 + chars // 3 + 40 * n_sym.get(mid, 0) + site_tok.get(mid, 0)
-            tout += 150 + 60 * s + 45 * c
-        tin += 600 * len(todo_g)
-        tout += 60 * len(todo_g)
-        return round(tin / 1e6 * p[0] + tout / 1e6 * p[1], 2)
-
     # -- run ---------------------------------------------------------------------
     def _given_up(self, module_key: str) -> bool:
         """This exact content failed often enough (too long, refused…) that its directory is named without it."""
         return int(self.cache.get_meta("fail:" + module_key) or 0) >= GIVE_UP_AFTER
 
-    def _paused(self) -> bool:
-        """A run stopped at its budget: automatic starts wait for the user to say continue."""
-        return self.cache.get_meta("paused") == "1"
-
     def start(self, auto: bool = False) -> bool:
         """Fill in what the cache lacks, in the background. False if it can't run now.
 
-        ``auto`` (startup, re-index, key saved) does not resume a run the budget paused;
-        only the user's explicit enable/continue does."""
+        ``auto`` (startup, re-index, a new login) skips content that keeps failing; the
+        user's explicit enable or retry asks about it again."""
         if self._stop.is_set() and self._thread is not None and self._thread.is_alive():
             self.wait(10)  # off then straight back on: let the stopped run finish (stop cut its requests)
         if self.state == "running" or not enabled(self.root):
             return False
-        if auto and self._paused():
-            self.state = "paused"
-            self.detail = self.detail or "上次运行达到预算后暂停了，点“继续”再跑"
-            return False
-        if not self._has_credentials():
-            self.state, self.detail = "no_key", "没有模型 API key 或登录"
+        if not self._logged_in():
+            self.state, self.detail = "no_login", self._login_hint()
             return False
         self.state, self.detail = "running", "准备中"
         stop = threading.Event()  # each run has its own: a stopped run that is still finishing stays stopped
@@ -454,7 +400,6 @@ class AiLayer:
             try:
                 self.state = "running"
                 self.errors = []
-                self.cache.set_meta("paused", "0")
                 return self._run(stop, auto)
             except Exception as e:  # surfaced in the UI and the CLI
                 self.state, self.detail = "error", str(e)
@@ -480,12 +425,12 @@ class AiLayer:
         if not b.ready() and not stop.is_set():
             raise LLMError("agent 运行环境不可用：" + (b.runtime_snapshot().get("detail") or ""))
         if not b.has_credentials():
-            raise AuthError("没有模型 API key 或登录")
+            raise AuthError(self._login_hint())
 
     def _run(self, stop: threading.Event, auto: bool = False) -> dict:
         self._wait_for_backend(stop)
         self._wait_for_precise(stop)
-        plan = self.refresh(estimate=True)
+        plan = self.refresh(even_if_off=True)
         mod_hits = self.cache.get_many(list(plan.module_keys.values()))
         todo_m = sorted((mid for mid, k in plan.module_keys.items()
                          if k not in mod_hits and not (auto and self._given_up(k))),
@@ -494,11 +439,9 @@ class AiLayer:
         llm = self._llm = LLM(self.backend, self.root, usage=usage, size=CONCURRENCY)
         if stop.is_set():
             llm.close()
-        cap = budget()
         t0 = time.time()
         self.progress = {"done": 0, "total": len(todo_m) + (1 if plan.group_keys else 0)}
         done_m = failed = streak = 0
-        paused = False
         if todo_m:
             self.detail = f"解释模块 0/{len(todo_m)}"
             try:
@@ -511,10 +454,7 @@ class AiLayer:
                         # give answers about to land a moment to be kept, then leave without them
                         wait(running, timeout=1)
                         break
-                    while queue and len(running) < CONCURRENCY and not paused:
-                        if cap is not None and usage.budget_usd >= cap:
-                            paused = True
-                            break
+                    while queue and len(running) < CONCURRENCY:
                         mid = queue.pop(0)
                         running[_spawn(self._explain_module, llm, plan, mid, stop)] = mid
                     if not running:
@@ -545,16 +485,16 @@ class AiLayer:
                             self.errors.append(f"{mid}: {e}")
                             if isinstance(e, ContentError):
                                 # only failures this content causes count towards giving up on it (not a
-                                # bad key, an outage, or a bug on our side such as a rejected parameter)
+                                # missing login, an outage, or a bug on our side such as a rejected parameter)
                                 fk = "fail:" + plan.module_keys[mid]
                                 self.cache.set_meta(fk, str(int(self.cache.get_meta(fk) or 0) + 1))
                             if isinstance(e, AuthError) or streak >= MAX_CONSECUTIVE_FAILURES:
-                                queue.clear()  # a bad key, no network, no such model: every request would fail
+                                queue.clear()  # no login, no network, no such model: every request would fail
                         self.progress = {**self.progress, "done": done_m + failed}
                         self.detail = f"解释模块 {done_m + failed}/{len(todo_m)}"
                         if done_m and done_m % 20 == 0 and not stop.is_set():
                             self._show(plan)  # let the map fill in while the run continues
-                for f, mid in running.items():  # stopped: keep answers already paid for
+                for f, mid in running.items():  # stopped: keep answers that are already in
                     if f.done() and not f.cancelled() and f.exception() is None:
                         self.cache.put(plan.module_keys[mid], "module", f.result(), llm.model)
                         done_m += 1
@@ -563,10 +503,10 @@ class AiLayer:
                 llm.close()
                 raise
         done_g = failed_g = 0
-        if not paused and not stop.is_set() and plan.group_keys and streak < MAX_CONSECUTIVE_FAILURES:
+        if not stop.is_set() and plan.group_keys and streak < MAX_CONSECUTIVE_FAILURES:
             self.detail = "给目录起名"
             try:
-                done_g, failed_g, paused = self._name_groups(llm, plan, cap, stop)
+                done_g, failed_g = self._name_groups(llm, plan, stop)
             except BaseException:  # Ctrl+C here too: cut the request off and leave
                 stop.set()
                 llm.close()
@@ -575,18 +515,12 @@ class AiLayer:
         self.refresh()
         record = {"at": time.time(), "seconds": round(time.time() - t0, 1), "model": llm.model,
                   "modules": done_m, "groups": done_g, "failed": failed + failed_g, "calls": usage.calls,
-                  "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens,
-                  "cost_usd": usage.cost_usd}
+                  "input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens}
         self.last_run = record
         self._llm = None
         llm.close()
         if stop.is_set():
             self.state, self.detail = "idle", "已停止"
-        elif paused:
-            self.cache.set_meta("paused", "1")
-            self.state = "paused"
-            self.detail = (f"已达到本次预算 ${cap:g}，还有 {self.pending['modules']} 个模块、"
-                           f"{self.pending['groups']} 个目录没解释")
         elif (failed or failed_g) and not (done_m or done_g):
             self.state, self.detail = "error", self.errors[-1] if self.errors else "全部失败"
         else:
@@ -641,13 +575,13 @@ class AiLayer:
         return _check_module(data, mod, symbols, summarize, sites, lines, store, llm.model, cut)
 
     # -- directories ---------------------------------------------------------------
-    def _name_groups(self, llm: LLM, plan: Plan, cap: float, stop: threading.Event) -> tuple[int, int, bool]:
-        """Returns (named, failed, paused by the budget)."""
+    def _name_groups(self, llm: LLM, plan: Plan, stop: threading.Event) -> tuple[int, int]:
+        """Returns (named, failed)."""
         grp_hits = self.cache.get_many(list(plan.group_keys.values()))
         mod_res = self.cache.get_many(list(plan.module_keys.values()))
         todo = _groups_todo(plan, grp_hits, mod_res)
         if not todo:
-            return 0, 0, False
+            return 0, 0
         summary_of = {mid: (mod_res.get(k) or {}).get("summary", "") for mid, k in plan.module_keys.items()}
         names = {gid: (grp_hits.get(k) or {}).get("name", "") for gid, k in plan.group_keys.items()}
         done = failed = 0
@@ -671,9 +605,7 @@ class AiLayer:
                     partial[gid] = gaps
             for i in range(0, len(ids), prompts.GROUP_BATCH):
                 if stop.is_set():
-                    return done, failed, False
-                if cap is not None and llm.usage.budget_usd >= cap:
-                    return done, failed, True
+                    return done, failed
                 batch = []
                 for gid in ids[i:i + prompts.GROUP_BATCH]:
                     g = plan.groups[gid]
@@ -686,11 +618,11 @@ class AiLayer:
                                       agent_tools.SUBMIT_GROUPS, [agent_tools.SUBMIT_GROUPS])
                 except Exception as e:
                     if stop.is_set():
-                        return done, failed, False  # cut off by stop(), not a failure
+                        return done, failed  # cut off by stop(), not a failure
                     self.errors.append(f"目录命名：{e}")
                     failed += len(batch)
                     if isinstance(e, LLMError) and not isinstance(e, ContentError):
-                        return done, failed, False  # bad key, outage…: the other batches would fail too
+                        return done, failed  # no login, outage…: the other batches would fail too
                     continue
                 wanted = {b["id"] for b in batch}
                 for g in data.get("groups") or []:
@@ -702,7 +634,7 @@ class AiLayer:
                                        {"name": name, "summary": prompts.clean_text(g.get("summary"), 300),
                                         "model": llm.model, "partial": partial.get(gid, [])}, llm.model)
                         done += 1
-        return done, failed, False
+        return done, failed
 
 
 def _spawn(fn, *args) -> Future:

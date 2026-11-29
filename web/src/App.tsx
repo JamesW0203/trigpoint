@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { api, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
 import { isTestModule, MapView } from "./MapView";
-import { AskPanel, KeyForm, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
+import { AskPanel, ModuleSummary, SymbolPanel, TIER_LABEL } from "./Panels";
 import { AiChip } from "./Ai";
 
 type Tab = "detail" | "ask";
@@ -225,11 +225,7 @@ export function App() {
         )}
         {status?.precise && <PreciseChip p={status.precise} onEnable={enablePrecise} />}
         {status?.ai && (
-          <AiChip
-            ai={status.ai}
-            onStatus={setAiStatus}
-            keyForm={(done) => <KeyForm status={status.agent} onStatus={setAgentStatus} onDone={done} />}
-          />
+<AiChip ai={status.ai} onStatus={setAiStatus} />
         )}
       </header>
 

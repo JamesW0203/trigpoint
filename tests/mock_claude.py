@@ -55,7 +55,7 @@ class FakeSession(Session):
         if self.aborted or self.closed:
             yield {"type": "done", "aborted": True}
             return
-        yield {"type": "usage", "model": self.model, "cost_usd": None, **USAGE}
+        yield {"type": "usage", **USAGE}
         if "__status__" in data:
             yield {"type": "error", "message": STATUS_TEXT.get(data["__status__"], f"{data['__status__']} error")}
             yield {"type": "done", "aborted": False}
@@ -79,6 +79,7 @@ class FakeSession(Session):
 class FakeBackend(Backend):
     name = "fake"
     label = "Fake"
+    logged_in = True
 
     def __init__(self):
         self.sessions: list[FakeSession] = []
@@ -91,8 +92,7 @@ class FakeBackend(Backend):
         return {"state": "ready", "detail": ""}
 
     def has_credentials(self):
-        from trigpoint import config
-        return bool(config.api_key())
+        return self.logged_in
 
     def model(self):
         return "claude-opus-5-5"

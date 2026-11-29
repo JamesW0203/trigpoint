@@ -40,8 +40,7 @@ rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clie
 tools = [t["name"] for t in rpc(2, "tools/list")["result"]["tools"]]
 if os.environ.get("FAKE_CLAUDE_LOG"):
     with open(os.environ["FAKE_CLAUDE_LOG"], "a", encoding="utf-8") as f:
-        f.write(json.dumps({"argv": argv, "tools": tools, "cwd": os.getcwd(),
-                            "has_key": "ANTHROPIC_API_KEY" in os.environ}) + "\n")
+        f.write(json.dumps({"argv": argv, "tools": tools, "cwd": os.getcwd()}) + "\n")
 submit = next((t for t in tools if t.startswith("tp_submit_")), None)
 model = opt("--model")
 emit({"type": "system", "subtype": "init", "tools": [f"mcp__trigpoint__{t}" for t in tools], "model": model})
@@ -78,4 +77,4 @@ for line in sys.stdin:
         emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
                                                 "delta": {"type": "text_delta", "text": d}}})
     emit({"type": "result", "subtype": "success", "is_error": False, "result": "答案是 `shop.api.checkout`",
-          "usage": usage, "total_cost_usd": 0 if "unpriced" in msg else 0.0021})
+          "usage": usage, "total_cost_usd": 0.0021})

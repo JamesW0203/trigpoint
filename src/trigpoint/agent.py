@@ -26,7 +26,7 @@ MAX_SOURCE_LINES = 400
 RUN_TIMEOUT = 15 * 60
 
 WHAT_IS_SENT = (
-    "问答由 {backend} 驱动，使用你自己的模型账号或 API key，会把以下内容发给模型服务商："
+    "问答由 {backend} 驱动，使用它自己的登录和模型，会把以下内容发给模型服务商："
     "你的问题；agent 通过只读工具读取的内容（符号名、调用关系、它主动打开的函数/类源码、"
     "仓库内文件片段和搜索结果，每次最多 400 行）。不会整体上传仓库，agent 不能执行命令或改文件，"
     "每次工具调用都会在界面上列出。"
@@ -189,10 +189,8 @@ class Agent:
             "backends": backends.NAMES,
             "consented": config.has_consent(self.root),
             "runtime": self.backend.runtime_snapshot(),
-            "has_key": self.has_credentials(),
+            "logged_in": self.has_credentials(),
             "login_hint": self.backend.login_hint(),
-            "key_source": config.key_source(),
-            "key_hint": config.key_hint(),
             "model": self.backend.model(),
             "what_is_sent": WHAT_IS_SENT.format(backend=self.backend.label),
             "runtime_note": runtime_note(self.backend),
@@ -202,11 +200,6 @@ class Agent:
         forget = getattr(self.backend, "forget_auth", None)
         if forget:
             forget()
-
-    def set_key(self, key: str | None) -> None:
-        """Save (or forget) the key; the next question starts the agent with it."""
-        config.save_api_key(key)
-        self.forget_auth()
 
     # -- session -----------------------------------------------------------------
     def _ensure_session(self) -> Session:
@@ -236,8 +229,7 @@ class Agent:
             snap = self.backend.runtime_snapshot()
             raise AgentUnavailable(f"agent 运行环境还没准备好：{snap.get('detail') or snap.get('state')}")
         if not self.has_credentials():
-            raise AgentUnavailable(self.backend.login_hint()
-                                   or f"{self.backend.label} 还没有能用的模型：先登录，或运行 trigpoint set-key")
+            raise AgentUnavailable(self.backend.login_hint() or f"{self.backend.label} 还没有能用的模型：先登录")
         if not self._run_lock.acquire(blocking=False):
             raise AgentUnavailable("上一个问题还在回答中")
         try:
@@ -249,7 +241,7 @@ class Agent:
             message = question if not focus else f"(The user is looking at `{focus}` on the map.)\n\n{question}"
             for ev in session.prompt(message, timeout=RUN_TIMEOUT):
                 if ev["type"] in ("usage", "tool_end"):
-                    continue  # the Q&A panel shows calls as they start, and no cost (yet)
+                    continue  # the Q&A panel shows calls as they start
                 if ev["type"] == "tool":
                     ev = {"type": "tool", "name": ev["name"], "input": ev["input"]}
                 yield ev

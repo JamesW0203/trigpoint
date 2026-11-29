@@ -15,7 +15,7 @@ def test_status_and_overview(sample_root):
     c = client_for(sample_root)
     s = c.get("/api/status").json()
     assert s["name"] == "sample"
-    assert s["agent"]["has_key"] is False
+    assert s["agent"]["logged_in"] is False
     assert s["agent"]["backend"] == "pi" and s["agent"]["runtime"]["state"] in ("idle", "ready")
     ov = c.get("/api/overview").json()
     ids = {n["id"] for n in ov["nodes"]}

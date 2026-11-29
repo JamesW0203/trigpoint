@@ -28,27 +28,13 @@ DEFAULT_THINKING = "low"  # short, factual summaries; raise with TRIGPOINT_AI_TH
 REQUEST_TIMEOUT = 10 * 60
 MAX_REJECTED = 3  # invalid answers per question before giving up on it
 
-# USD per million tokens (input, output), list prices, for estimates and for backends that
-# don't report a cost. Keys are model ids without the provider prefix.
-PRICES = {
-    "claude-opus-5-5": (4.0, 20.0),
-    "claude-opus-5": (5.0, 25.0),
-    "claude-sonnet-5-5": (2.0, 10.0),
-    "claude-sonnet-5": (2.0, 10.0),
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-fable-5-2": (8.0, 40.0),
-}
-# Used for budget accounting when a model's price is unknown and the backend reports none: the
-# most expensive one above, so the budget still stops a run (it overstates rather than ignores).
-UNKNOWN_PRICE = (8.0, 40.0)
-
 
 class LLMError(RuntimeError):
     pass
 
 
 class AuthError(LLMError):
-    """The key or login is wrong or lacks access: every request would fail the same way."""
+    """The agent is not logged in, or its login lacks access: every request would fail the same way."""
 
 
 class ContentError(LLMError):
@@ -68,19 +54,6 @@ def model_override() -> str | None:
 
 def thinking() -> str:
     return os.environ.get("TRIGPOINT_AI_THINKING") or os.environ.get("TRIGPOINT_AI_EFFORT") or DEFAULT_THINKING
-
-
-def _bare(model_id: str) -> str:
-    return model_id.split("/", 1)[-1].split(":", 1)[0]  # "anthropic/claude-opus-5-5:high" -> "claude-opus-5-5"
-
-
-def price(model_id: str) -> tuple[float, float] | None:
-    m = _bare(model_id or "")
-    if m in PRICES:
-        return PRICES[m]
-    # dated or suffixed ids (`claude-opus-5-5-20261101`) price like their family
-    best = max((k for k in PRICES if m.startswith(k + "-")), key=len, default=None)
-    return PRICES[best] if best else None
 
 
 def _status(*codes: str) -> str:
@@ -110,39 +83,18 @@ def classify(message: str) -> LLMError:
 
 @dataclass
 class Usage:
+    """Tokens the backend reported. What they cost is the backend's business (an API key, a
+    subscription or a coding plan), so Trigpoint only counts them."""
     input_tokens: int = 0
     output_tokens: int = 0
     calls: int = 0
-    reported_usd: float = 0.0   # what backends said requests cost
-    estimated_usd: float = 0.0  # requests without a reported cost, at list (or the highest known) price
-    unpriced: bool = False      # some request had neither a reported cost nor a known price
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def add(self, model_id: str, inp: int, out: int, cost: float | None = None) -> None:
+    def add(self, inp: int, out: int) -> None:
         with self._lock:
             self.input_tokens += inp
             self.output_tokens += out
             self.calls += 1
-            if cost is not None:
-                self.reported_usd += cost
-            else:
-                p = price(model_id)
-                if p is None:
-                    self.unpriced = True
-                p = p or UNKNOWN_PRICE
-                self.estimated_usd += inp / 1e6 * p[0] + out / 1e6 * p[1]
-
-    @property
-    def cost_usd(self) -> float | None:
-        """What the run cost, or None if part of it is unknown."""
-        with self._lock:
-            return None if self.unpriced else round(self.reported_usd + self.estimated_usd, 4)
-
-    @property
-    def budget_usd(self) -> float:
-        """What the budget counts: reported costs, else list prices, unknown models at the highest known price."""
-        with self._lock:
-            return round(self.reported_usd + self.estimated_usd, 4)
 
 
 class LLM:
@@ -241,8 +193,7 @@ class LLM:
                         got = args
                         session.abort()  # the answer is in (pi already stops by itself): no other turn
                 elif t == "usage":
-                    self.usage.add(ev.get("model") or self.model, int(ev.get("input_tokens") or 0),
-                                   int(ev.get("output_tokens") or 0), ev.get("cost_usd"))
+                    self.usage.add(int(ev.get("input_tokens") or 0), int(ev.get("output_tokens") or 0))
                 elif t == "error":
                     err = ev.get("message") or "模型调用出错"
             if self._closed:
