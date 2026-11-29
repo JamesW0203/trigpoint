@@ -396,13 +396,16 @@ class PiBackend(Backend):
         if self.runtime.local:
             return ("pi 还没有能用的模型：在终端运行 pi，输入 /login 登录一个模型服务商"
                     "（或运行 pi auth login <服务商>）。")
-        # Trigpoint's own copy is not on PATH, but it reads the same ~/.pi/agent logins
-        login = " ".join(shlex.quote(c) for c in self._command_or_none()) or "pi"
+        # Trigpoint's own copy is not on PATH, but any pi reads the same config dir's logins
+        cmd = self._command_or_none() or ["pi"]
+        login = subprocess.list2cmdline(cmd) if os.name == "nt" else " ".join(shlex.quote(c) for c in cmd)
+        d = self.agent_dir()
+        env = f"PI_CODING_AGENT_DIR={shlex.quote(str(d))} " if d and os.name != "nt" else ""
         return ("pi 还没有能用的模型。Trigpoint 用的是内置的 pi，终端里没有 pi 命令，可以任选一种："
-                "用 Homebrew 装一个 pi（brew install pi-coding-agent），运行 pi 输入 /login 登录；"
-                f"或者直接运行 {login} auth login <服务商>；"
+                f"用 Homebrew 装一个 pi（brew install pi-coding-agent），运行 {env}pi 输入 /login 登录；"
+                f"或者直接运行 {env}{login} auth login <服务商>；"
                 "或者在启动 trigpoint 的终端里设好服务商的 key 环境变量（例如 ANTHROPIC_API_KEY）再启动。"
-                "两个 pi 用同一份登录（~/.pi/agent）。")
+                f"登录保存在 {self._config_dir()}，两个 pi 都读这里。")
 
     def argv(self, *, system_file: Path, tools: list[str], thinking: str, model: str | None) -> list[str]:
         ext = Path(str(resources.files("trigpoint").joinpath("pi_ext/trigpoint_tools.js")))

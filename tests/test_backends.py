@@ -198,6 +198,7 @@ def test_a_recheck_during_a_background_probe_gets_a_fresh_answer(local_pi, monke
     assert b.has_credentials() and b.model() == "zai/glm-5.4"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX quoting")
 def test_the_login_hint_for_the_bundled_pi_can_be_followed(monkeypatch):
     # there is no `pi` on PATH then: say how to log it in anyway
     monkeypatch.setenv("FAKE_PI_MODEL", "unknown/unknown")
@@ -205,6 +206,9 @@ def test_the_login_hint_for_the_bundled_pi_can_be_followed(monkeypatch):
     assert not b.has_credentials()
     hint = b.login_hint()
     assert "brew install pi-coding-agent" in hint and f"{HERE / 'fake_pi.py'} auth login" in hint
+    monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", "/tmp/tp-pi")  # Trigpoint's own pi config dir
+    b.forget_auth()
+    assert "PI_CODING_AGENT_DIR=/tmp/tp-pi pi " in b.login_hint() and "/tmp/tp-pi，" in b.login_hint()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
