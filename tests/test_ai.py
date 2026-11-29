@@ -581,3 +581,16 @@ def test_a_damaged_cache_does_not_stop_the_map(sample_root, claude):
     assert (path.parent / "ai.db.broken").exists()
     explain(q)
     assert q.ai.state == "done"
+
+
+def test_logging_in_and_rechecking_starts_a_waiting_run(sample_root, claude, monkeypatch):
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", False)
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    assert c.post("/api/ai/enable", headers=H).json()["state"] == "no_login"
+    c.post("/api/agent/recheck", headers=H)  # still not logged in: nothing starts
+    assert p.ai.state == "no_login" and not claude.LOG
+    monkeypatch.setattr(mock_claude.FakeBackend, "logged_in", True)  # the user logs in to the agent
+    assert c.post("/api/agent/recheck", headers=H).json()["agent"]["logged_in"]
+    p.ai.wait(30)
+    assert p.ai.state == "done" and claude.LOG
