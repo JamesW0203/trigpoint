@@ -267,6 +267,17 @@ def test_unknown_model_still_has_a_budget(sample_root, claude, monkeypatch):
     assert p.ai.state == "paused" and rec["modules"] == 1 and rec["cost_usd"] is None
 
 
+def test_without_a_budget_an_unknown_model_runs_to_the_end(sample_root, claude, monkeypatch):
+    # e.g. a coding plan: no price, and the quota is the agent's business, not Trigpoint's
+    monkeypatch.setenv("TRIGPOINT_AI_MODEL", "some-new-model")
+    monkeypatch.delenv("TRIGPOINT_AI_BUDGET", raising=False)
+    p = project_for(sample_root)
+    explain(p)
+    st = p.ai.status()
+    assert st["budget_usd"] is None and p.ai.state == "done"
+    assert p.ai.pending["modules"] == 0
+
+
 def test_stop_is_not_a_failure(sample_root, claude, monkeypatch):
     import threading
     gate = threading.Event()
@@ -601,9 +612,12 @@ def test_a_damaged_cache_does_not_stop_the_map(sample_root, claude):
     assert q.ai.state == "done"
 
 
-def test_default_budget_is_thirty_dollars(monkeypatch):
+def test_no_budget_unless_the_user_sets_one(monkeypatch):
     from trigpoint import ai
     monkeypatch.delenv("TRIGPOINT_AI_BUDGET", raising=False)
-    assert ai.budget() == 30.0
+    assert ai.budget() is None  # spending is the user's agent's business
     monkeypatch.setenv("TRIGPOINT_AI_BUDGET", "5")
     assert ai.budget() == 5.0
+    for off in ("0", "-1", "lots"):
+        monkeypatch.setenv("TRIGPOINT_AI_BUDGET", off)
+        assert ai.budget() is None

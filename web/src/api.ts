@@ -48,7 +48,8 @@ export interface AiStatus {
   backend: string;
   model: string;
   priced: boolean;
-  budget_usd: number;
+  /** the user's optional cap per run (TRIGPOINT_AI_BUDGET); null = none */
+  budget_usd: number | null;
   what_is_sent: string;
 }
 

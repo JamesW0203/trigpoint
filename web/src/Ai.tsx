@@ -140,9 +140,17 @@ export function AiChip({
             </dd>
             <dt>预算</dt>
             <dd>
-              每次最多 {money(ai.budget_usd)}，超出就暂停<span className="muted">（TRIGPOINT_AI_BUDGET 可改）</span>
-              {!ai.priced && (
-                <div className="muted small">不知道 {ai.model} 的价格，估不了费用：运行时按 agent 报告的花费计预算，报告不了的按已知最贵的模型（每百万 token $8 / $40）折算。</div>
+              {ai.budget_usd == null ? (
+                <>
+                  不设上限<span className="muted">：花费和额度由你的 {ai.backend || "agent"} 自己管；想让 Trigpoint 到某个金额就暂停，设 TRIGPOINT_AI_BUDGET</span>
+                </>
+              ) : (
+                <>
+                  每次最多 {money(ai.budget_usd)}，超出就暂停<span className="muted">（TRIGPOINT_AI_BUDGET）</span>
+                  {!ai.priced && (
+                    <div className="muted small">不知道 {ai.model} 的价格：预算按 agent 报告的花费算，报告不了的按已知最贵的模型（每百万 token $8 / $40）折算，包月套餐会比实际偏高。</div>
+                  )}
+                </>
               )}
             </dd>
             {run && (

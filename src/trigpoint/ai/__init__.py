@@ -10,7 +10,8 @@ How it stays cheap and fast:
   module's key is a hash of its file content and the prompt version, a
   directory's key is its membership. Unchanged code never costs a second call,
   results survive re-indexing, and switching branches back and forth is free.
-* **Budget per run** (default $30, ``TRIGPOINT_AI_BUDGET``), most-connected
+* **Optional budget per run** (none by default: spending is the agent's business, e.g. a
+  coding plan's quota; ``TRIGPOINT_AI_BUDGET``), most-connected
   modules first, a few requests in parallel. Off by default and per repository;
   ``TRIGPOINT_AI=0`` turns it off everywhere. Without a key the map works as
   before.
@@ -43,7 +44,6 @@ WHAT_IS_SENT = (
     "以及目录结构和模块摘要，通过 agent 后端（{backend}，模型 {model}）发给它的模型服务商。每个文件只在内容变化后才会重新发送。"
 )
 
-DEFAULT_BUDGET = 30.0
 MAX_CONSECUTIVE_FAILURES = 5  # network down, model missing…: stop instead of failing every module
 GIVE_UP_AFTER = 2  # failed runs on the same content before its directory is named without it
 RATE_LIMIT_WAIT = 15  # seconds, times the attempt, before a rate-limited module is asked again
@@ -77,12 +77,18 @@ def set_enabled(root: Path, on: bool) -> None:
     config.save_config(cfg)
 
 
-def budget() -> float:
+def budget() -> float | None:
+    """The user's spending cap per run in US$, or None (the default): no cap from Trigpoint.
+
+    What a run may cost is up to the user's own agent setup (their pi / Claude Code login,
+    a subscription's quota, a provider's spend limit). Set ``TRIGPOINT_AI_BUDGET`` (or
+    ``ai_budget_usd``) to also have Trigpoint pause a run at that amount."""
     raw = os.environ.get("TRIGPOINT_AI_BUDGET") or config.load_config().get("ai_budget_usd")
     try:
-        return float(raw) if raw is not None else DEFAULT_BUDGET
+        cap = float(raw) if raw not in (None, "") else None
     except ValueError:
-        return DEFAULT_BUDGET
+        return None
+    return cap if cap is not None and cap > 0 else None
 
 
 def _sha(*parts: str) -> str:
@@ -506,7 +512,7 @@ class AiLayer:
                         wait(running, timeout=1)
                         break
                     while queue and len(running) < CONCURRENCY and not paused:
-                        if usage.budget_usd >= cap:
+                        if cap is not None and usage.budget_usd >= cap:
                             paused = True
                             break
                         mid = queue.pop(0)
@@ -666,7 +672,7 @@ class AiLayer:
             for i in range(0, len(ids), prompts.GROUP_BATCH):
                 if stop.is_set():
                     return done, failed, False
-                if llm.usage.budget_usd >= cap:
+                if cap is not None and llm.usage.budget_usd >= cap:
                     return done, failed, True
                 batch = []
                 for gid in ids[i:i + prompts.GROUP_BATCH]:
