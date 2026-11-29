@@ -73,6 +73,9 @@ def test_a_module_is_explained_when_asked_and_only_that_module(sample_root, clau
     assert r["notes"]["shop.api.checkout"]["summary"] == "shop.api.checkout 做的事"
     assert r["edges"] >= 1
     assert len(claude.LOG) == 1 and "Module `shop.api`" in asked()[0]
+    done = c.post("/api/ai/explain", json={"id": "shop.api"}, headers=H).json()  # what the detail panel reads
+    assert done["state"] == "done" and done["notes"]["shop.api"]["summary"] == "shop.api 的摘要" and done["edges"] >= 1
+    assert c.post("/api/ai/explain", json={"id": "pkg:nope"}, headers=H).status_code == 404
     req = claude.LOG[0]
     assert req["model"] == "claude-opus-5-5" and req["tools"] == ["tp_submit_module"]
 
@@ -269,9 +272,12 @@ def test_a_damaged_cache_does_not_stop_the_map(sample_root, claude):
     explain(q, "shop.api")
 
 
-def test_results_of_the_old_whole_repository_run_are_kept(sample_root, claude):
-    p = project_for(sample_root)
+def test_results_of_the_old_whole_repository_run_are_kept(sample_root, claude, tmp_path):
+    root = tmp_path / "sample"
+    shutil.copytree(sample_root, root)
+    p = project_for(root)
     explain(p, "shop.api")
+    explain(p, "shop.models")
     path = config.project_dir(p.root) / "ai.db"
     p.ai.cache.conn.close()
     # what the old cache looked like: no target column, a meta table of failure counts
@@ -283,11 +289,38 @@ def test_results_of_the_old_whole_repository_run_are_kept(sample_root, claude):
     conn.commit()
     conn.close()
     p.store.replace_ai([], [])
-    q = project_for(sample_root)
-    q.ai.migrate()  # also started in the background on open; doing it twice is harmless
+    f = root / "shop" / "models.py"
+    original = f.read_text()
+    f.write_text(original + "\n# edited on another branch\n")
+
+    q = project_for(root)  # the first start after upgrading: shown straight away
     assert q.store.ai_notes()["shop.api"]["summary"] == "shop.api 的摘要"
-    assert q.ai.explain("shop.api")["state"] == "done" and len(claude.LOG) == 1
+    assert "shop.models" not in q.store.ai_notes()  # its file changed since
     assert q.ai.cache.untargeted() == set()
+    assert q.ai.cache.get("old-group") is None  # directory names were keyed differently
+    f.write_text(original)  # back on the branch it was explained on
+    q.ensure_index()
+    r = q.ai.explain("shop.models")  # still cached: no new request
+    assert r["state"] == "done" and r["notes"]["shop.models"]["summary"] == "shop.models 的摘要"
+    assert len(claude.LOG) == 2
+
+
+def test_no_migration_before_there_is_an_index(sample_root, claude):
+    p = project_for(sample_root)
+    explain(p, "shop.api")
+    path = config.project_dir(p.root) / "ai.db"
+    p.ai.cache.conn.close()
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE cache SET target=NULL")
+    conn.commit()
+    conn.close()
+    p.store.conn.execute("DELETE FROM meta WHERE key='indexed_at'")
+    p.store.conn.commit()
+    q = Project(sample_root)
+    q.ai.refresh()
+    assert len(q.ai.cache.untargeted()) == 1  # kept until there is an index to match against
+    q.ensure_index()
+    assert q.ai.cache.untargeted() == set() and "shop.api" in q.store.ai_notes()
 
 
 def test_answers_are_checked_against_the_index(sample_root, claude):

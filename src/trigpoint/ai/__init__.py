@@ -100,10 +100,11 @@ class Cache:
         conn.commit()
         return conn
 
-    def get(self, key: str) -> dict | None:
+    def get(self, key: str) -> tuple[dict, str | None] | None:
+        """(value, the target it is filed under) for a key."""
         with self._lock:
-            row = self.conn.execute("SELECT value FROM cache WHERE key=?", (key,)).fetchone()
-        return json.loads(row[0]) if row else None
+            row = self.conn.execute("SELECT value, target FROM cache WHERE key=?", (key,)).fetchone()
+        return (json.loads(row[0]), row[1]) if row else None
 
     def put(self, key: str, kind: str, target: str, value: dict, model: str) -> None:
         with self._lock, self.conn:
@@ -120,14 +121,22 @@ class Cache:
         return out
 
     def untargeted(self) -> set[str]:
+        """Keys of rows the old whole-repository run wrote, not yet looked at (target NULL)."""
         with self._lock:
             return {r[0] for r in self.conn.execute("SELECT key FROM cache WHERE target IS NULL")}
 
     def file_under(self, found: dict[str, str]) -> None:
-        """Give old rows their target ({key: target}) and drop the ones nothing matched."""
+        """File rows ({key: target}) under the module or directory they explain."""
         with self._lock, self.conn:
             self.conn.executemany("UPDATE cache SET target=? WHERE key=?", [(t, k) for k, t in found.items()])
-            self.conn.execute("DELETE FROM cache WHERE target IS NULL")
+
+    def settle_untargeted(self) -> None:
+        """After a migration: old directory names go (their key is computed differently now); old module
+        answers no current file matches stay, filed under '' until their content comes back (a branch
+        switched back, an edit undone) and they are asked for."""
+        with self._lock, self.conn:
+            self.conn.execute("DELETE FROM cache WHERE target IS NULL AND kind='group'")
+            self.conn.execute("UPDATE cache SET target='' WHERE target IS NULL")
 
 
 # --------------------------------------------------------------------------- #
@@ -150,8 +159,6 @@ class AiLayer:
         self._llm: LLM | None = None
         self._idle: threading.Timer | None = None  # stops the agent processes once nothing is asked for a while
         self._closed = False
-        if self.cache.untargeted():
-            threading.Thread(target=self.migrate, daemon=True, name="trigpoint-ai-migrate").start()
 
     # -- status ------------------------------------------------------------------
     def available(self) -> bool:
@@ -252,10 +259,19 @@ class AiLayer:
     def _cached(self, target: str, kind: str) -> dict | None:
         if kind == "group":
             groups = self._groups()
-            return self.cache.get(self._group_key(groups, target)) if target in groups else None
-        mod = self.store.symbol(target)
-        key = self._module_key(mod) if mod else None
-        return self.cache.get(key[0]) if key else None
+            key = self._group_key(groups, target) if target in groups else None
+        else:
+            mod = self.store.symbol(target)
+            got = self._module_key(mod) if mod else None
+            key = got[0] if got else None
+        hit = self.cache.get(key) if key else None
+        if hit is None:
+            return None
+        value, filed = hit
+        if filed != target:  # e.g. an old answer for content that is back: file it here and show it
+            self.cache.file_under({key: target})
+            self.refresh()
+        return value
 
     def _shown(self, target: str, kind: str) -> dict:
         """What the map now shows for it: notes by id, and how many inferred edges it added."""
@@ -270,6 +286,8 @@ class AiLayer:
 
     def _client(self) -> LLM:
         with self._jobs_lock:
+            if self._closed:  # shut down while this request was waiting (e.g. on a re-index)
+                raise LLMError("已停止")
             if self._llm is None:
                 self._llm = LLM(self.backend, self.root, size=CONCURRENCY)
             return self._llm
@@ -414,20 +432,19 @@ class AiLayer:
         raise ContentError("模型没有给这个目录起名")
 
     # -- materialise -------------------------------------------------------------
-    def migrate(self) -> None:
-        """File results of the old whole-repository run under their modules, once. Reads every
-        file one time, in the background; directory names from it are dropped (asked differently now)."""
-        with self._show_lock:
-            old = self.cache.untargeted()
-            found: dict[str, str] = {}
-            if old:
-                for m in self.store.query("SELECT id, file FROM symbols WHERE kind='module'"):
-                    got = self._module_key(m)
-                    if got and got[0] in old:
-                        found[got[0]] = m["id"]
-                self.cache.file_under(found)
-        if found:
-            self.refresh()
+    def _migrate(self) -> None:
+        """File the old whole-repository run's answers under their modules, once (with _show_lock held).
+        Reads every file one time; answers no current file matches are kept for later."""
+        old = self.cache.untargeted()
+        if not old or self.store.get_meta("indexed_at") is None:
+            return  # nothing to do, or no index yet to match against: next refresh
+        found: dict[str, str] = {}
+        for m in self.store.query("SELECT id, file FROM symbols WHERE kind='module'"):
+            got = self._module_key(m)
+            if got and got[0] in old:
+                found[got[0]] = m["id"]
+        self.cache.file_under(found)
+        self.cache.settle_untargeted()
 
     def refresh(self) -> None:
         """Show what the cache knows about the current code. No model calls; reads only the
@@ -436,6 +453,7 @@ class AiLayer:
             if globally_off():  # off means off: nothing AI-made on the map (the cache is kept)
                 self.store.replace_ai([], [])
                 return
+            self._migrate()
             mod_hits: dict[str, dict] = {}
             for target, versions in self.cache.by_target("module").items():
                 mod = self.store.symbol(target)
