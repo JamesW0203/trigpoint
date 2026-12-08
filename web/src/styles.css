@@ -110,7 +110,7 @@ aside {
 .tab-body { flex: 1; overflow: auto; min-height: 0; display: flex; flex-direction: column; }
 
 .legend {
-  position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 5; display: flex; gap: 12px; align-items: center;
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 5; display: flex; gap: 12px; align-items: center; white-space: nowrap;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; color: var(--muted);
 }
 .lg { display: inline-flex; align-items: center; gap: 6px; }
@@ -299,13 +299,22 @@ aside {
   flex: none; display: flex; align-items: center; gap: 8px; min-height: 0; padding: 0 10px;
   height: min(34px, 30%); background: var(--c); color: #fff; font-weight: 650; white-space: nowrap; overflow: hidden;
 }
-.item-head > span:first-child, .block-head > span { overflow: hidden; text-overflow: ellipsis; }
+.item-name { flex: 1 1 auto; min-width: 0; }
 .item-head .lang { margin-left: auto; }
 .block-head small { margin-left: auto; font-weight: 450; opacity: .85; }
-.item-body, .block-body { flex: 1; min-height: 0; overflow: hidden; padding: 6px 10px; font-size: 12px; line-height: 1.45; }
+.item-body, .block-body { flex: 1; min-height: 0; padding: 6px 10px; font-size: 12px; line-height: 1.45; }
+/* card content that does not fit scrolls, with a scrollbar you can see and drag, like a page */
+.scroll { overflow: auto; overscroll-behavior: contain; }
+.scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+.scroll::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 55%, transparent); border-radius: 4px; border: 2px solid transparent; background-clip: padding-box; }
+.scroll::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
+.scroll::-webkit-scrollbar-track, .scroll::-webkit-scrollbar-corner { background: transparent; }
+@supports not selector(::-webkit-scrollbar) { .scroll { scrollbar-width: thin; } }
+.scroll.item-name { overflow-x: auto; overflow-y: hidden; }
+.scroll.item-name::-webkit-scrollbar { height: 3px; } /* a name is one line: a thin bar under it */
 .item-ai-name { font-style: normal; padding: 0 5px; border-radius: 4px; border: 1px dotted #fff; }
 .item-head small { font-weight: 450; opacity: .85; }
-.item-meta { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-meta { color: var(--muted); white-space: nowrap; }
 .item-ai { color: var(--edge-inferred); margin-top: 4px; }
 .item-doc { color: var(--muted); margin-top: 4px; }
 .block-mini {
@@ -313,11 +322,13 @@ aside {
   font: 13px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; overflow: hidden; color: var(--ed-fg);
 }
 .block .screen { pointer-events: none; }
+.block .screen .scroll { pointer-events: auto; }
 .block-body { background: none; }
-.block-members { background: var(--node-bg); border-radius: 4px; padding: 2px 4px; width: max-content; max-width: 100%; }
+.block-members { background: var(--node-bg); border-radius: 4px; padding: 2px 4px; width: max-content; }
 .block-sig { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item-list { list-style: none; margin: 6px 0 0; padding: 0; }
-.item-list li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-list { width: max-content; min-width: 100%; }
+.item-list li { white-space: nowrap; }
 .item-file .item-list li { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
 
 /* the code level: VS Code-like cards at the map's scale (18px lines, as the layout assumes) */
@@ -331,11 +342,10 @@ aside {
 }
 .code-tab b { font: 600 12px ui-monospace, monospace; }
 .code-tab small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
-.code-body { flex: 1; min-height: 0; display: flex; overflow: hidden; padding-top: 6px; }
+.code-body { flex: 1; min-height: 0; display: flex; align-items: flex-start; padding-top: 6px; }
 .code-body pre { margin: 0; font: 13px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; tab-size: 4; }
 .code-gut { flex: none; padding: 0 10px 0 8px; text-align: right; color: var(--ed-gutter); user-select: none; }
-.code-text { flex: 1; min-width: 0; color: var(--ed-fg); padding-right: 12px; }
-.code-more { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 12px; font-size: 12px; color: var(--muted); background: var(--ed-tab); border-top: 1px solid var(--ed-line); }
+.code-text { flex: 1 0 auto; color: var(--ed-fg); padding-right: 12px; }
 .tk-kw { color: var(--tk-kw); } .tk-ctl { color: var(--tk-ctl); } .tk-str { color: var(--tk-str); } .tk-num { color: var(--tk-num); }
 .tk-com { color: var(--tk-com); font-style: italic; } .tk-fn { color: var(--tk-fn); } .tk-type { color: var(--tk-type); }
 .tk-var { color: var(--tk-var); } .tk-meta { color: var(--tk-meta); }
@@ -372,4 +382,11 @@ aside {
 .ladder .lv button i { font-style: normal; width: 10px; }
 .ladder .lv button small { font-size: 11px; opacity: .8; }
 .ladder .lv button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ladder .lock {
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; margin-top: 8px; padding-top: 6px;
+  border-top: 1px solid var(--line); font-size: 12.5px; cursor: pointer; user-select: none;
+}
+.ladder .lock small { margin-left: auto; font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.ladder.locked { border-color: var(--accent); }
+.ladder.locked .knob { background: var(--panel); }
 .ladder .cap { grid-column: 1 / -1; font-size: 11px; color: var(--muted); margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
