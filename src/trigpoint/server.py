@@ -29,12 +29,19 @@ NOT_BUILT = """<!doctype html><meta charset=utf-8><title>Trigpoint</title>
 <body style="font:15px system-ui;padding:40px;max-width:640px">
 <h2>Trigpoint 服务已启动，但前端没有打包</h2>
 <p>你装的是没有前端产物的源码版本。在仓库里运行 <code>cd web && npm install && npm run build</code>
-后重启即可。API 已可用：<a href="/api/status">/api/status</a></p></body>"""
+后重启即可。API 已可用：<a href="/api/status">/api/status</a></p>
+<h2>Trigpoint is running, but its web page was not built</h2>
+<p>This is a source install without the built page. In the repository run <code>cd web && npm install && npm run build</code>,
+then restart. The API works: <a href="/api/status">/api/status</a></p></body>"""
 
 
 class Ask(BaseModel):
     question: str
     focus: list[str] = []  # what is selected on the map: one block, or a box selection
+
+
+class Lang(BaseModel):
+    lang: str
 
 
 class Explain(BaseModel):
@@ -97,7 +104,7 @@ def create_app(project: Project) -> FastAPI:
     def status():
         return {"version": __version__, "root": str(project.root), "name": project.root.name,
                 "summary": project.store.summary(), "agent": project.agent.status(),
-                "precise": project.precise.status(), "ai": project.ai.status()}
+                "precise": project.precise.status(), "ai": project.ai.status(), "lang": config.language()}
 
     @app.post("/api/agent/recheck")
     def agent_recheck(request: Request):
@@ -148,6 +155,15 @@ def create_app(project: Project) -> FastAPI:
             return project.ai.explain(body.id, again=body.again)
         except KeyError:
             raise HTTPException(404, f"unknown id {body.id}") from None
+
+    @app.post("/api/lang")
+    def set_lang(request: Request, body: Lang):
+        """The page's 中/EN switch: one language for the page, the messages, the command line and AI summaries."""
+        _require_local_header(request)
+        if body.lang not in config.LANGS:
+            raise HTTPException(400, f"lang must be one of {', '.join(config.LANGS)}")
+        config.set_language(body.lang)
+        return {"lang": config.language()}
 
     @app.post("/api/precise/enable")
     def precise_enable(request: Request):

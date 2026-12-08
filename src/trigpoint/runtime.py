@@ -28,6 +28,7 @@ from importlib import resources
 from pathlib import Path
 
 from trigpoint import config
+from trigpoint.i18n import tr
 
 NODE_VERSION = "24.22.3"  # LTS "Krypton"
 MIN_NODE = (22, 19, 0)  # required by pi
@@ -78,14 +79,16 @@ def _platform_tag() -> tuple[str, str]:
     machine = platform.machine().lower()
     arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
     if arch is None:
-        raise RuntimeSetupError(f"没有适用于 {machine} 的 Node 便携版，请自行安装 Node >= 22.19 后重试")
+        raise RuntimeSetupError(tr(f"没有适用于 {machine} 的 Node 便携版，请自行安装 Node >= 22.19 后重试",
+                                    f"No portable Node build for {machine}: install Node >= 22.19 yourself and retry"))
     if system == "Linux":
         return f"linux-{arch}", "tar.xz"
     if system == "Darwin":
         return f"darwin-{arch}", "tar.xz"
     if system == "Windows":
         return f"win-{arch}", "zip"
-    raise RuntimeSetupError(f"不支持的系统 {system}，请自行安装 Node >= 22.19 后重试")
+    raise RuntimeSetupError(tr(f"不支持的系统 {system}，请自行安装 Node >= 22.19 后重试",
+                                f"Unsupported system {system}: install Node >= 22.19 yourself and retry"))
 
 
 def portable_node_dir() -> Path:
@@ -128,7 +131,7 @@ def npm_command(node: Path) -> list[str]:
     npm = shutil.which("npm")
     if npm:
         return [npm]
-    raise RuntimeSetupError("找到了 Node 但没有 npm，请安装完整的 Node.js")
+    raise RuntimeSetupError(tr("找到了 Node 但没有 npm，请安装完整的 Node.js", "Found Node but no npm: install the full Node.js"))
 
 
 def _download(url: str, dest: Path, progress=None, label: str | None = None) -> None:
@@ -143,7 +146,7 @@ def _download(url: str, dest: Path, progress=None, label: str | None = None) -> 
             pct = done * 100 // total if total else -1
             if progress and total and pct != last:
                 last = pct
-                progress(f"下载 {label}（{pct}%）")
+                progress(tr(f"下载 {label}（{pct}%）", f"Downloading {label} ({pct}%)"))
 
 
 def download_node(progress=None) -> Path:
@@ -157,15 +160,15 @@ def download_node(progress=None) -> Path:
         tmpdir = Path(tmp)
         archive = tmpdir / f"{name}.{ext}"
         if progress:
-            progress(f"下载 Node.js {NODE_VERSION}")
+            progress(tr(f"下载 Node.js {NODE_VERSION}", f"Downloading Node.js {NODE_VERSION}"))
         _download(f"{base}/{name}.{ext}", archive, progress)
         sums = urllib.request.urlopen(f"{base}/SHASUMS256.txt", timeout=60).read().decode()
         expected = next((ln.split()[0] for ln in sums.splitlines() if ln.endswith(f"  {name}.{ext}")), None)
         actual = hashlib.sha256(archive.read_bytes()).hexdigest()
         if expected is None or actual != expected:
-            raise RuntimeSetupError("Node.js 下载校验失败（SHA256 不匹配），已放弃")
+            raise RuntimeSetupError(tr("Node.js 下载校验失败（SHA256 不匹配），已放弃", "The Node.js download failed its check (SHA256 mismatch); gave up"))
         if progress:
-            progress("解压 Node.js")
+            progress(tr("解压 Node.js", "Unpacking Node.js"))
         out = tmpdir / "x"
         if ext == "zip":
             with zipfile.ZipFile(archive) as z:
@@ -226,19 +229,21 @@ def local_pi() -> tuple[Path | None, str]:
         return None, ""
     found = _which(str(Path(want).expanduser()) if want else "pi")
     if not found:
-        return None, f"找不到 TRIGPOINT_PI 指定的 pi：{want}" if want else ""
+        return None, tr(f"找不到 TRIGPOINT_PI 指定的 pi：{want}", f"Cannot find the pi TRIGPOINT_PI names: {want}") if want else ""
     try:
         out = subprocess.run([found, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
                              env={**os.environ, "PI_SKIP_VERSION_CHECK": "1", "PI_OFFLINE": "1"})
     except (OSError, subprocess.TimeoutExpired):
-        return None, f"本机的 {found} 运行不了"
+        return None, tr(f"本机的 {found} 运行不了", f"{found} on this computer does not run")
     lines = (out.stdout or "").strip().splitlines()
     v = _parse_version(lines[-1]) if out.returncode == 0 and lines else None
     if v is None:
-        return None, f"本机的 {found} 看起来不是 pi"
+        return None, tr(f"本机的 {found} 看起来不是 pi", f"{found} on this computer does not look like pi")
     if v < MIN_PI:
-        return None, (f"本机 pi {_version_text(v)} 太旧（需要 {_version_text(MIN_PI)} 以上），"
-                      "运行 pi update 或 brew upgrade pi-coding-agent 更新")
+        return None, tr(f"本机 pi {_version_text(v)} 太旧（需要 {_version_text(MIN_PI)} 以上），"
+                        "运行 pi update 或 brew upgrade pi-coding-agent 更新",
+                        f"pi {_version_text(v)} on this computer is too old (needs {_version_text(MIN_PI)} or later): "
+                        "run pi update or brew upgrade pi-coding-agent")
     return Path(found), _version_text(v)
 
 def pi_dir() -> Path:
@@ -264,7 +269,7 @@ def install_pi(node: Path, progress=None) -> Path:
     for f in ("package.json", "package-lock.json"):
         (d / f).write_text(src.joinpath(f).read_text())
     if progress:
-        progress(f"安装 pi {pi_version()}（首次约 1–2 分钟）")
+        progress(tr(f"安装 pi {pi_version()}（首次约 1–2 分钟）", f"Installing pi {pi_version()} (about 1–2 minutes the first time)"))
     env = {**os.environ, "PATH": f"{Path(node).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
     proc = subprocess.run(
         [*npm_command(node), "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
@@ -272,7 +277,7 @@ def install_pi(node: Path, progress=None) -> Path:
     )
     if proc.returncode != 0 or not pi_cli().exists():
         tail = (proc.stderr or proc.stdout).strip().splitlines()[-5:]
-        raise RuntimeSetupError("安装 pi 失败：" + " / ".join(tail))
+        raise RuntimeSetupError(tr("安装 pi 失败：", "Installing pi failed: ") + " / ".join(tail))
     (d / ".ready").write_text(pi_version())
     return pi_cli()
 
@@ -320,7 +325,7 @@ class Runtime:
         if path is None:
             self.note = info
             if _explicit_pi():  # the user named a pi: don't quietly download another one instead
-                self.state, self.detail = "error", info or "TRIGPOINT_PI 指定的 pi 用不了"
+                self.state, self.detail = "error", info or tr("TRIGPOINT_PI 指定的 pi 用不了", "The pi TRIGPOINT_PI names does not work")
             return False
         self.local, self.local_version, self.note = path, info, ""
         self.local_cmd = local_command(path)  # once: on Windows it looks for Node
@@ -333,7 +338,7 @@ class Runtime:
             return self.local_cmd
         if self.node and self.cli:
             return [str(self.node), str(self.cli)]
-        raise RuntimeSetupError("pi 还没准备好")
+        raise RuntimeSetupError(tr("pi 还没准备好", "pi is not ready yet"))
 
     def snapshot(self) -> dict:
         return {"state": self.state, "detail": self.detail,
@@ -350,11 +355,11 @@ class Runtime:
         with self._lock:
             if self.state == "ready":
                 return
-            self.state, self.detail = "preparing", "检查 pi"
+            self.state, self.detail = "preparing", tr("检查 pi", "Checking pi")
             if self._use_local() or self.state == "error":  # installed since we last looked, or named
                 return
             try:
-                self.detail = "检查 Node.js"
+                self.detail = tr("检查 Node.js", "Checking Node.js")
                 node = find_node() or download_node(self._progress)
                 cli = install_pi(node, self._progress)
                 self.node, self.cli = node, cli
@@ -365,5 +370,5 @@ class Runtime:
     def prepare_async(self) -> None:
         if self.state in ("ready", "preparing"):
             return
-        self.state, self.detail = "preparing", "准备中"
+        self.state, self.detail = "preparing", tr("准备中", "Preparing")
         threading.Thread(target=self.prepare, daemon=True, name="trigpoint-runtime").start()

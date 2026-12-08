@@ -23,6 +23,7 @@ from pathlib import Path
 import trigpoint
 from trigpoint import agent_tools, config
 from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
+from trigpoint.i18n import tr
 
 MCP_NAME = "trigpoint"
 PREFIX = f"mcp__{MCP_NAME}__"
@@ -115,7 +116,7 @@ class ClaudeSession(Session):
             if self._aborted:
                 self.abort()  # stopped while it was being sent: end the process that just got it
         except (OSError, BackendUnavailable) as e:
-            yield {"type": "error", "message": f"Claude Code 启动失败：{e}"}
+            yield {"type": "error", "message": tr(f"Claude Code 启动失败：{e}", f"Claude Code failed to start: {e}")}
             yield {"type": "done", "aborted": False}
             return
         self._dirty = True
@@ -132,7 +133,7 @@ class ClaudeSession(Session):
             except queue.Empty:
                 if time.time() > deadline:
                     self.abort()
-                    yield {"type": "error", "message": "回答超时，已中止"}
+                    yield {"type": "error", "message": tr("回答超时，已中止", "The answer timed out and was stopped")}
                     yield {"type": "done", "aborted": True}
                     return
                 continue
@@ -143,7 +144,7 @@ class ClaudeSession(Session):
                     yield self._usage_event(model, rest)
                 if not self._aborted:
                     tail = " / ".join(self.stderr_tail[-3:])
-                    yield {"type": "error", "message": "Claude Code 意外退出" + (f"：{tail}" if tail else "")}
+                    yield {"type": "error", "message": tr("Claude Code 意外退出", "Claude Code quit unexpectedly") + (f": {tail}" if tail else "")}
                 yield {"type": "done", "aborted": self._aborted}
                 return
             if t == "stream_event":
@@ -181,7 +182,8 @@ class ClaudeSession(Session):
                         yield {"type": "tool_end", "id": tid, "name": names.get(tid, ""),
                                "ok": not block.get("is_error"), "answer": None}
             elif t == "system" and ev.get("subtype") == "api_retry":
-                yield {"type": "status", "text": f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）"}
+                yield {"type": "status", "text": tr(f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）",
+                                                    f"The model call failed, retrying ({ev.get('attempt')}/{ev.get('max_retries')})")}
             elif t == "result":
                 if reported:  # usage went out per message: add what is left
                     rest = {k: v for k, v in usage.items() if k not in reported}
@@ -192,7 +194,7 @@ class ClaudeSession(Session):
                 if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                     errs = ev.get("errors") or []
                     yield {"type": "error", "message": str(ev.get("result") or "; ".join(map(str, errs))
-                                                            or ev.get("subtype") or "模型调用出错")}
+                                                            or ev.get("subtype") or tr("模型调用出错", "The model call failed"))}
                 yield {"type": "done", "aborted": False}
                 return
 
@@ -249,9 +251,10 @@ class ClaudeCodeBackend(Backend):
     def runtime_snapshot(self) -> dict:
         path = claude_path()
         return {"state": "ready" if path else "error", "node": None, "pi": None, "claude": path,
-                "detail": "" if path else "没找到 claude 命令：先安装 Claude Code（brew install --cask claude-code，"
-                                           "或 npm i -g @anthropic-ai/claude-code），"
-                                           "或用 TRIGPOINT_CLAUDE 指定路径"}
+                "detail": "" if path else tr("没找到 claude 命令：先安装 Claude Code（brew install --cask claude-code，"
+                                              "或 npm i -g @anthropic-ai/claude-code），或用 TRIGPOINT_CLAUDE 指定路径",
+                                              "No claude command: install Claude Code (brew install --cask claude-code, "
+                                              "or npm i -g @anthropic-ai/claude-code), or set its path in TRIGPOINT_CLAUDE")}
 
     def has_credentials(self) -> bool:
         # Claude Code signs in by itself (its login or a key); a missing login shows up as an error on use.
@@ -262,7 +265,7 @@ class ClaudeCodeBackend(Backend):
         return os.environ.get("TRIGPOINT_CLAUDE_MODEL") or config.load_config().get("claude_model") or None
 
     def model(self) -> str:
-        return self.chosen_model() or "Claude Code 默认模型"
+        return self.chosen_model() or tr("Claude Code 默认模型", "Claude Code default model")
 
     def argv(self, *, system_file: Path, mcp_config: Path, thinking: str, model: str | None) -> list[str]:
         return [

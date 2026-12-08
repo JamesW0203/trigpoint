@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { api, type AiNoteRow, type AiResult, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
 import { isTestModule, MapView } from "./MapView";
-import { AskPanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, TIER_LABEL } from "./Panels";
+import { AskPanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
 import { AiBox } from "./Ai";
+import { setLang, t, useLang, type Lang } from "./i18n";
 
 type Tab = "detail" | "ask";
 
@@ -16,6 +17,7 @@ const LANG_NAME: Record<string, string> = {
 };
 
 export function App() {
+  const lang = useLang();
   const [status, setStatus] = useState<Status | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   // a request to fly the map to a block (from search, a link in an answer, or a panel)
@@ -44,7 +46,10 @@ export function App() {
   }, []);
 
   const load = useCallback(() => {
-    api.status().then(setStatus, (e) => setError(String(e)));
+    api.status().then((st) => {
+      setLang(st.lang); // the server's setting (the command line may have changed it)
+      setStatus(st);
+    }, (e) => setError(String(e)));
     const sent = Date.now();
     api.overview().then(
       (ov) => {
@@ -157,7 +162,7 @@ export function App() {
   const ask = useCallback((ids: string[]) => {
     setSelection(ids);
     setTab("ask");
-    setDraft(ids.length > 1 ? "这几个是什么关系？各自负责什么？" : "这是做什么的？");
+    setDraft(ids.length > 1 ? t("这几个是什么关系？各自负责什么？", "How are these related? What does each do?") : t("这是做什么的？", "What does this do?"));
   }, []);
 
   const selectedModule = useMemo(
@@ -198,7 +203,7 @@ export function App() {
         </div>
         <div className="spacer" />
         <div className="search">
-          <input placeholder="搜索类、函数、模块…" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input placeholder={t("搜索类、函数、模块…", "Search classes, functions, modules…")} value={query} onChange={(e) => setQuery(e.target.value)} />
           {hits.length > 0 && (
             <ul className="hits">
               {hits.map((h) => (
@@ -221,22 +226,34 @@ export function App() {
           <div
             className="stats"
             title={[
-              "调用边解析率 = 已解析调用点 /（已解析 + 多候选 + 未解析）。外部库和内置函数的调用不计入。",
+              t(
+                "调用边解析率 = 已解析调用点 /（已解析 + 多候选 + 未解析）。外部库和内置函数的调用不计入。",
+                "Calls resolved = resolved call sites / (resolved + candidates + unresolved). Calls into libraries and built-ins are not counted.",
+              ),
               ...(hideTests && overview
-                ? [`这里不含测试代码（和地图一致）；含测试是 ${s.coverage == null ? "—" : `${(s.coverage * 100).toFixed(0)}%`}，下面按语言的数字也含测试。`]
+                ? [
+                    t(
+                      `这里不含测试代码（和地图一致）；含测试是 ${pct(s.coverage)}，下面按语言的数字也含测试。`,
+                      `Tests are left out here (as on the map); with tests it is ${pct(s.coverage)}, and the numbers per language below include tests.`,
+                    ),
+                  ]
                 : []),
-              ...(s.languages ?? []).map(
-                (l) => `${LANG_NAME[l.lang] ?? l.lang}：${l.modules} 个文件，解析率 ${l.coverage == null ? "—" : `${(l.coverage * 100).toFixed(0)}%`}`,
+              ...(s.languages ?? []).map((l) =>
+                t(
+                  `${LANG_NAME[l.lang] ?? l.lang}：${l.modules} 个文件，解析率 ${pct(l.coverage)}`,
+                  `${LANG_NAME[l.lang] ?? l.lang}: ${l.modules} files, ${pct(l.coverage)} resolved`,
+                ),
               ),
             ].join("\n")}
           >
             {(s.languages ?? []).length > 1
               ? (s.languages ?? []).map((l) => `${LANG_NAME[l.lang] ?? l.lang} ${l.modules}`).join(" · ")
-              : `${s.counts.module ?? 0} 模块`}{" "}
-            · 解析率 {cov == null ? "—" : `${(cov * 100).toFixed(0)}%`}
+              : t(`${s.counts.module ?? 0} 模块`, `${s.counts.module ?? 0} modules`)}{" "}
+            · {t("解析率", "resolved")} {pct(cov)}
           </div>
         )}
         {status?.precise && <PreciseChip p={status.precise} onEnable={enablePrecise} />}
+        <LangSwitch lang={lang} />
       </header>
 
       <main>
@@ -257,23 +274,23 @@ export function App() {
             />
           </ReactFlowProvider>
           <div className="legend">
-            {(["resolved", "ambiguous", "inferred"] as const).map((t) => (
-              <span key={t} className={`lg lg-${t}`}>
+            {(["resolved", "ambiguous", "inferred"] as const).map((tier) => (
+              <span key={tier} className={`lg lg-${tier}`}>
                 <i />
-                {TIER_LABEL[t]}
+                {tierLabel(tier)}
               </span>
             ))}
             <label className="toggle">
               <input type="checkbox" checked={showAmbiguous} onChange={(e) => setShowAmbiguous(e.target.checked)} />
-              显示多候选边
+              {t("显示多候选边", "Candidate edges")}
             </label>
             <label className="toggle">
               <input type="checkbox" checked={showInferred} onChange={(e) => setShowInferred(e.target.checked)} />
-              显示 AI 推断边
+              {t("显示 AI 推断边", "AI-inferred edges")}
             </label>
             <label className="toggle">
               <input type="checkbox" checked={hideTests} onChange={(e) => setHideTests(e.target.checked)} />
-              隐藏测试
+              {t("隐藏测试", "Hide tests")}
             </label>
           </div>
         </div>
@@ -281,10 +298,10 @@ export function App() {
         <aside>
           <div className="tabs">
             <button className={tab === "detail" ? "on" : ""} onClick={() => setTab("detail")}>
-              详情
+              {t("详情", "Details")}
             </button>
             <button className={tab === "ask" ? "on" : ""} onClick={() => setTab("ask")}>
-              问答
+              {t("问答", "Ask")}
             </button>
           </div>
           <div className="tab-body">
@@ -300,12 +317,22 @@ export function App() {
               ) : (
                 <div className="detail muted">
                   <p>
-                    这是一张固定的地图：双指缩放（或 ⌘/Ctrl + 滚轮），过左上角比例尺的刻度时整张图一起换层级，
-                    从目录到文件、到类和函数、再到代码；块的位置和形状不变，只换里面的细节。块的大小按代码行数。
+                    {t(
+                      "这是一张固定的地图：双指缩放（或 ⌘/Ctrl + 滚轮），过左上角比例尺的刻度时整张图一起换层级，从目录到文件、到类和函数、再到代码；块的位置和形状不变，只换里面的细节。块的大小按代码行数。勾上“固定层级”，缩放就只改比例、不换层级。",
+                      "This is one fixed map: pinch (or ⌘/Ctrl + wheel) to zoom, and when the zoom passes a mark on the scale at the top left the whole map changes level, from folders to files, to classes and functions, to code. Blocks keep their place and shape; only the detail inside changes. A block's size follows its lines of code. Tick “Lock level” to zoom without changing level.",
+                    )}
                   </p>
-                  <p>点击块查看详情，双击进入下一级。AI 摘要只在你选中时才生成，地图本身不等它。</p>
                   <p>
-                    实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。
+                    {t(
+                      "点击块查看详情，双击进入下一级。块里放不下的内容可以在块里滚动。AI 摘要只在你选中时才生成，地图本身不等它。",
+                      "Click a block for details, double-click to go a level deeper. What does not fit in a block scrolls inside it. AI summaries are written only for what you select; the map never waits for them.",
+                    )}
+                  </p>
+                  <p>
+                    {t(
+                      "实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。",
+                      "Solid lines are edges static analysis proved; dashed lines are candidates matched by name and may be wrong; dotted purple lines are inferred by AI, and opening a node shows the lines of code they rest on.",
+                    )}
                   </p>
                 </div>
               ))}
@@ -326,23 +353,47 @@ export function App() {
   );
 }
 
-const INDEXER_NOTE =
-  "精确解析用 scip-typescript（TypeScript 编译器）、scip-python（pyright）和 scip-clang（Clang）" +
-  "在本机后台分析 TS/JS、Python 和 C/C++，把只能按名字猜的多候选边升级成已解析。代码不会离开你的电脑。";
+const pct = (x: number | null | undefined) => (x == null ? "—" : `${(x * 100).toFixed(0)}%`);
+
+/** 中 / EN: one setting for the page, the server's messages, the command line and AI summaries. */
+function LangSwitch({ lang }: { lang: Lang }) {
+  const other: Lang = lang === "en" ? "zh" : "en";
+  return (
+    <button
+      className="lang-switch"
+      title={t("Switch to English (page, messages, command line and AI summaries)", "切换到中文（页面、提示、命令行和 AI 摘要）")}
+      onClick={() => {
+        setLang(other);
+        api.setLang(other).catch(() => undefined); // the page still switches; the server keeps its language
+      }}
+    >
+      <span className={lang === "zh" ? "on" : ""}>中</span>
+      <span className={lang === "en" ? "on" : ""}>EN</span>
+    </button>
+  );
+}
+
+const indexerNote = () =>
+  t(
+    "精确解析用 scip-typescript（TypeScript 编译器）、scip-python（pyright）和 scip-clang（Clang）" +
+      "在本机后台分析 TS/JS、Python 和 C/C++，把只能按名字猜的多候选边升级成已解析。代码不会离开你的电脑。",
+    "Precise analysis runs scip-typescript (the TypeScript compiler), scip-python (pyright) and scip-clang (Clang) " +
+      "in the background on this computer over TS/JS, Python and C/C++, turning candidate edges matched by name into resolved ones. Your code never leaves your computer.",
+  );
 
 function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }) {
   if (p.state === "installing" || p.state === "running") {
     return (
-      <span className="precise busy" title={INDEXER_NOTE}>
+      <span className="precise busy" title={indexerNote()}>
         <i className="spinner" />
-        {p.detail || "精确解析中"}
+        {p.detail || t("精确解析中", "Precise analysis…")}
       </span>
     );
   }
   if (p.state === "error") {
     return (
-      <button className="precise err" title={`${p.detail}\n\n点击重试`} onClick={onEnable}>
-        精确解析失败
+      <button className="precise err" title={`${p.detail}\n\n${t("点击重试", "Click to retry")}`} onClick={onEnable}>
+        {t("精确解析失败", "Precise analysis failed")}
       </button>
     );
   }
@@ -350,29 +401,29 @@ function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }
     const r = p.result;
     const errs = Object.entries(r.errors ?? {});
     const lines = [
-      `已用 ${r.indexers.join("、") || "SCIP"} 精确解析（${r.seconds}s）`,
-      `${r.upgraded} 个调用点升级为已解析，${r.to_external} 个确认是外部调用`,
+      t(`已用 ${r.indexers.join("、") || "SCIP"} 精确解析（${r.seconds}s）`, `Analysed with ${r.indexers.join(", ") || "SCIP"} (${r.seconds}s)`),
+      t(`${r.upgraded} 个调用点升级为已解析，${r.to_external} 个确认是外部调用`, `${r.upgraded} call sites now resolved, ${r.to_external} confirmed external`),
       ...(r.clang
         ? [
-            `scip-clang 分析了 ${r.clang.units} 个编译单元` +
-              (r.clang.compdb === "cmake" ? "（compile_commands.json 由 CMake 配置生成）" : "") +
-              (r.clang.failed_units ? `，${r.clang.failed_units} 个失败` : ""),
+            t(`scip-clang 分析了 ${r.clang.units} 个编译单元`, `scip-clang analysed ${r.clang.units} compilation units`) +
+              (r.clang.compdb === "cmake" ? t("（compile_commands.json 由 CMake 配置生成）", " (compile_commands.json made by CMake configure)") : "") +
+              (r.clang.failed_units ? t(`，${r.clang.failed_units} 个失败`, `, ${r.clang.failed_units} failed`) : ""),
           ]
         : []),
-      ...errs.map(([k, v]) => `${k} 出错：${v}`),
+      ...errs.map(([k, v]) => t(`${k} 出错：${v}`, `${k} failed: ${v}`)),
       "",
-      INDEXER_NOTE,
+      indexerNote(),
     ];
     if (errs.length) {
       return (
-        <button className="precise ok warn" title={`${lines.join("\n")}\n\n点击重试`} onClick={onEnable}>
-          已精确解析（部分）
+        <button className="precise ok warn" title={`${lines.join("\n")}\n\n${t("点击重试", "Click to retry")}`} onClick={onEnable}>
+          {t("已精确解析（部分）", "Precise (partly)")}
         </button>
       );
     }
     return (
       <span className="precise ok" title={lines.join("\n")}>
-        已精确解析
+        {t("已精确解析", "Precise")}
       </span>
     );
   }
@@ -382,15 +433,22 @@ function PreciseChip({ p, onEnable }: { p: PreciseStatus; onEnable: () => void }
       className="precise off"
       onClick={onEnable}
       title={
-        INDEXER_NOTE +
-        `\n\n首次开启会按仓库用到的语言下载索引器：TS/JS 和 Python 约 80 MB${p.installed ? "（已安装）" : ""}，` +
-        "电脑上没有 Node.js 22.23 以上时还会下载便携版 Node（和问答共用）；C/C++ 的 scip-clang 约 150 MB，" +
-        "需要 compile_commands.json：仓库里没有时，CMake 项目会自动运行一次 CMake 配置来生成。这会执行项目的 CMake 脚本" +
-        "（包括 try_compile 之类的检查，但不构建目标），" +
-        "不想要可以设环境变量 TRIGPOINT_CMAKE=0。之后每次启动自动运行。"
+        indexerNote() +
+        "\n\n" +
+        t(
+          `首次开启会按仓库用到的语言下载索引器：TS/JS 和 Python 约 80 MB${p.installed ? "（已安装）" : ""}，` +
+            "电脑上没有 Node.js 22.23 以上时还会下载便携版 Node（和问答共用）；C/C++ 的 scip-clang 约 150 MB，" +
+            "需要 compile_commands.json：仓库里没有时，CMake 项目会自动运行一次 CMake 配置来生成。这会执行项目的 CMake 脚本" +
+            "（包括 try_compile 之类的检查，但不构建目标），" +
+            "不想要可以设环境变量 TRIGPOINT_CMAKE=0。之后每次启动自动运行。",
+          `The first time, it downloads the indexers for the repository's languages: about 80 MB for TS/JS and Python${p.installed ? " (installed)" : ""}, ` +
+            "plus a portable Node when this computer has no Node.js 22.23 or later (shared with Q&A); scip-clang for C/C++ is about 150 MB " +
+            "and needs compile_commands.json: without one, a CMake project runs CMake configure once to make it. That runs the project's CMake scripts " +
+            "(checks such as try_compile, but builds nothing); set TRIGPOINT_CMAKE=0 to prevent it. After that it runs at every start.",
+        )
       }
     >
-      开启精确解析
+      {t("开启精确解析", "Precise analysis")}
     </button>
   );
 }

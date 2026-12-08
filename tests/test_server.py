@@ -52,6 +52,18 @@ def test_module_symbol_search(sample_root):
     assert c.get("/api/source/nope.py").status_code == 404
 
 
+def test_language_switch(sample_root):
+    c = client_for(sample_root)
+    assert c.get("/api/status").json()["lang"] == "zh"
+    assert c.post("/api/lang", json={"lang": "en"}).status_code == 403  # the page's header is required
+    h = {"X-Trigpoint": "1"}
+    assert c.post("/api/lang", json={"lang": "fr"}, headers=h).status_code == 400
+    assert c.post("/api/lang", json={"lang": "en"}, headers=h).json() == {"lang": "en"}
+    assert c.get("/api/status").json()["lang"] == "en"
+    from trigpoint.ai import prompts
+    assert prompts.output_language() == "English"  # AI summaries follow (and are cached per language)
+
+
 def test_posts_need_header_and_agent_needs_key(sample_root):
     c = client_for(sample_root)
     assert c.post("/api/agent/consent").status_code == 403

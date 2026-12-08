@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+from trigpoint import config
 
 PROMPT_VERSION = "1"        # module requests; bump when their prompt or checks change
 GROUP_PROMPT_VERSION = "2"  # directory names: from the layout and symbol names, no source
@@ -29,7 +30,8 @@ LINK_KINDS = ["callback", "dispatch", "event", "registry", "http", "other"]
 
 
 def output_language() -> str:
-    return os.environ.get("TRIGPOINT_AI_LANG") or "简体中文"
+    """The language AI summaries are written in: TRIGPOINT_AI_LANG, else Trigpoint's own language."""
+    return os.environ.get("TRIGPOINT_AI_LANG") or ("English" if config.language() == "en" else "简体中文")
 
 
 SYSTEM = """You explain one repository for Trigpoint, a code map. Static analysis has already \

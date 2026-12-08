@@ -122,6 +122,7 @@ export interface Status {
   agent: AgentStatus;
   precise: PreciseStatus;
   ai?: AiStatus;
+  lang: "zh" | "en";
 }
 
 export interface Group {
@@ -279,6 +280,7 @@ export const api = {
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),
   consent: () => post<AgentStatus>("/api/agent/consent"),
   enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
+  setLang: (lang: "zh" | "en") => post<{ lang: "zh" | "en" }>("/api/lang", { lang }),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
   /** explain what this id belongs to (cached: at once; else starts it, call again to follow) */
   aiExplain: (id: string, again = false) => post<AiResult>("/api/ai/explain", { id, again }),

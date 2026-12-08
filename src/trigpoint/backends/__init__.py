@@ -34,6 +34,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from trigpoint import config
+from trigpoint.i18n import tr
 
 
 class BackendUnavailable(RuntimeError):
@@ -125,7 +126,7 @@ def make(name: str | None = None) -> Backend:
         from trigpoint.backends.claude_code import ClaudeCodeBackend
         return ClaudeCodeBackend()
     if name != "pi":
-        raise BackendUnavailable(f"不认识的 agent 后端 {name!r}：可选 pi、claude-code")
+        raise BackendUnavailable(tr(f"不认识的 agent 后端 {name!r}：可选 pi、claude-code", f"Unknown agent backend {name!r}: choose pi or claude-code"))
     from trigpoint.backends.pi import PiBackend
     return PiBackend()
 

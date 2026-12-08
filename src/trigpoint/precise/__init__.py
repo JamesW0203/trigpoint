@@ -41,6 +41,7 @@ from importlib import resources
 from pathlib import Path
 
 from trigpoint import config, runtime
+from trigpoint.i18n import tr
 from trigpoint.indexer.discover import iter_source_files, walk
 from trigpoint.indexer.js_ts import _load_jsonc
 from trigpoint.indexer.model import CallSite
@@ -101,7 +102,7 @@ def install(progress=None) -> Path:
     for f in ("package.json", "package-lock.json"):
         (d / f).write_text(src.joinpath(f).read_text())
     if progress:
-        progress("安装 scip-typescript 和 scip-python（首次约 1 分钟，约 80 MB）")
+        progress(tr("安装 scip-typescript 和 scip-python（首次约 1 分钟，约 80 MB）", "Installing scip-typescript and scip-python (about a minute and 80 MB the first time)"))
     env = {**os.environ, "PATH": f"{Path(node).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
     proc = subprocess.run(
         [*runtime.npm_command(node), "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
@@ -109,7 +110,7 @@ def install(progress=None) -> Path:
     )
     if proc.returncode != 0 or not (ts_cli().exists() and py_cli().exists()):
         tail = (proc.stderr or proc.stdout).strip().splitlines()[-5:]
-        raise PreciseError("安装 SCIP 索引器失败：" + " / ".join(tail))
+        raise PreciseError(tr("安装 SCIP 索引器失败：", "Installing the SCIP indexers failed: ") + " / ".join(tail))
     (d / ".ready").write_text(json.dumps(_pkg()["dependencies"]))
     return node
 
@@ -125,10 +126,10 @@ def _run(cmd: list[str], cwd: Path, node: Path) -> None:
         proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
                               timeout=TIMEOUT, check=False)
     except subprocess.TimeoutExpired as e:
-        raise PreciseError(f"{Path(cmd[1]).parent.name} 超过 {TIMEOUT} 秒未完成") from e
+        raise PreciseError(tr(f"{Path(cmd[1]).parent.name} 超过 {TIMEOUT} 秒未完成", f"{Path(cmd[1]).parent.name} did not finish within {TIMEOUT} seconds")) from e
     if proc.returncode != 0:
         tail = [ln for ln in (proc.stderr or proc.stdout).strip().splitlines() if ln.strip()][-4:]
-        raise PreciseError(" / ".join(tail)[:500] or f"退出码 {proc.returncode}")
+        raise PreciseError(" / ".join(tail)[:500] or tr(f"退出码 {proc.returncode}", f"exit code {proc.returncode}"))
 
 
 def _tsconfigs(root: Path) -> list[Path]:
@@ -158,7 +159,7 @@ def run_typescript(root: Path, node: Path, work: Path, progress=None) -> list[Pa
     if projects:
         out = work / "ts.scip"
         if progress:
-            progress(f"scip-typescript：{len(projects)} 个 tsconfig")
+            progress(tr(f"scip-typescript：{len(projects)} 个 tsconfig", f"scip-typescript: {len(projects)} tsconfig files"))
         _run([str(node), str(ts_cli()), "index", *map(str, projects), "--cwd", str(root),
               "--output", str(out), "--no-progress-bar"], root, node)
         outputs.append(out)
@@ -176,7 +177,7 @@ def run_typescript(root: Path, node: Path, work: Path, progress=None) -> list[Pa
         }))
         out = work / "ts-rest.scip"
         if progress:
-            progress(f"scip-typescript：{len(rest)} 个不属于任何 tsconfig 的文件")
+            progress(tr(f"scip-typescript：{len(rest)} 个不属于任何 tsconfig 的文件", f"scip-typescript: {len(rest)} files outside any tsconfig"))
         _run([str(node), str(ts_cli()), "index", str(d), "--cwd", str(root),
               "--output", str(out), "--no-progress-bar"], root, node)
         outputs.append(out)
@@ -188,7 +189,7 @@ def run_python(root: Path, node: Path, work: Path, progress=None) -> list[Path]:
     env_file = work / "py-environment.json"
     env_file.write_text("[]")  # don't shell out to pip; dependencies are external either way
     if progress:
-        progress("scip-python：分析 Python 文件")
+        progress(tr("scip-python：分析 Python 文件", "scip-python: analysing Python files"))
     _run([str(node), str(py_cli()), "index", ".", "--project-name", root.name or "repo",
           "--project-version", "0", "--environment", str(env_file), "--output", str(out), "--quiet"],
          root, node)
@@ -356,7 +357,7 @@ class Precise:
         if not force and self.store.precise_info():
             self.state = "done"
             return
-        self.state, self.detail = "running", "准备中"
+        self.state, self.detail = "running", tr("准备中", "Preparing")
         # force = the user clicked enable/retry: that click also allows a CMake configure
         self._thread = threading.Thread(target=self.run, args=(force,), daemon=True, name="trigpoint-precise")
         self._thread.start()
@@ -431,7 +432,7 @@ def run_precise(root: Path, store, state_dir: Path, progress=None, allow_cmake: 
         if errors and not ran:  # nothing worked: report it, store nothing, retry next time
             raise PreciseError("；".join(f"{k}：{v}" for k, v in errors.items()))
         if progress:
-            progress("把 SCIP 结果对到调用点上")
+            progress(tr("把 SCIP 结果对到调用点上", "Matching SCIP results to call sites"))
         sites, stats = apply_scip(root, store, [o for o in outputs if o.exists()])
         result = {"at": time.time(), "seconds": round(time.time() - t0, 1), "indexers": ran,
                   "errors": errors, **stats, **extra}

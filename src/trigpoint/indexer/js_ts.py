@@ -26,6 +26,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from trigpoint.i18n import tr
 from trigpoint.indexer.discover import walk
 from trigpoint.indexer.model import (
     CallSite,
@@ -1040,7 +1041,7 @@ def _syntax_error(root, size: int) -> str:
             stack.extend(n.children)
     if first is None or err_bytes < max(1, size) * 0.1:
         return ""
-    return f"第 {first} 行附近有语法错误（其余部分已容错解析）"
+    return tr(f"第 {first} 行附近有语法错误（其余部分已容错解析）", f"Syntax errors near line {first}; the rest was parsed around them")
 
 
 def index_js_ts(root: Path, paths: list[tuple[Path, str]], progress=None) -> IndexResult:

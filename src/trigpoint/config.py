@@ -64,3 +64,21 @@ def grant_consent(root: Path) -> None:
     consents.add(str(root.resolve()))
     cfg["agent_consent"] = sorted(consents)
     save_config(cfg)
+
+
+LANGS = ("zh", "en")
+
+
+def language() -> str:
+    """The language Trigpoint speaks — page, messages, command line, AI summaries: ``zh`` or ``en``.
+    ``TRIGPOINT_LANG`` wins; otherwise the user's choice (the page's 中/EN switch, or ``--lang``); Chinese by default."""
+    lang = os.environ.get("TRIGPOINT_LANG") or load_config().get("lang")
+    return lang if lang in LANGS else "zh"
+
+
+def set_language(lang: str) -> None:
+    if lang not in LANGS:
+        raise ValueError(lang)
+    cfg = load_config()
+    cfg["lang"] = lang
+    save_config(cfg)
