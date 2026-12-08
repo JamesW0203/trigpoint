@@ -53,6 +53,8 @@ export const LEVELS = [
   { name: "代码", sub: "每个函数的真实代码" },
 ];
 export const MAX_LEVEL = LEVELS.length;
+/** the closest zoom of the map */
+export const MAX_ZOOM = 2.5;
 /** a level starts when its typical block is this many pixels across */
 const ITEM_PX = [0, 0, 120, 110, 0];
 /** the code level starts where 13px code is readable */
@@ -287,14 +289,18 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
   for (const id of roots) walk(id, 0, 0);
 
   // switch points: the zoom at which the typical block of the next level is big enough to read
+  // by kind, not rank: a repo whose files all sit at the top still has a file and a function level
   const med = (rank: number) => {
+    const kind: Kind = rank === 2 ? "file" : "block";
     const a: number[] = [];
-    for (const n of nodes.values()) if (n.rank === rank) a.push(Math.sqrt(n.w * n.h));
+    for (const n of nodes.values()) if (n.kind === kind) a.push(Math.sqrt(n.w * n.h));
     a.sort((p, q) => p - q);
     return a.length ? a[a.length >> 1] : 1;
   };
   const K = [0, 0, ITEM_PX[2] / med(2), ITEM_PX[3] / med(3), CODE_K];
   for (let l = 3; l <= MAX_LEVEL; l++) K[l] = Math.max(K[l], K[l - 1] * 1.9);
+  // every level must be reachable: the code level at the latest a little before the closest zoom
+  for (let l = MAX_LEVEL; l >= 2; l--) K[l] = Math.min(K[l], (l === MAX_LEVEL ? MAX_ZOOM * 0.8 : K[l + 1] / 1.5));
 
   const blockOf = (sid: string): string | null => {
     if (nodes.has(sid)) return sid;

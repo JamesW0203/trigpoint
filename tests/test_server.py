@@ -37,7 +37,8 @@ def test_module_symbol_search(sample_root):
     assert all(a != b for a, b in blocks)
     src = c.get("/api/source/shop/payments/gateway.py").json()
     assert "def charge" in src["text"]
-    assert c.get("/api/source/../etc/passwd").status_code == 404
+    # the handler sees "../etc/passwd" (encoded so the client keeps the dots): not an indexed file
+    assert c.get("/api/source/%2e%2e/etc/passwd").status_code == 404
     sym = c.get("/api/symbol/shop.payments.gateway.charge").json()
     assert "def charge" in sym["code"]
     assert any(x["id"] == "shop.api.checkout" for x in sym["callers"])

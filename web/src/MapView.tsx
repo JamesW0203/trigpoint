@@ -18,7 +18,7 @@ import {
   useStoreApi,
 } from "@xyflow/react";
 import { api, type AiNoteRow, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
-import { buildGeo, CARD_HEAD, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, shownAs, styleOf, type Geo, type GeoNode } from "./geo";
+import { buildGeo, CARD_HEAD, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, type Geo, type GeoNode } from "./geo";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
 /** Judge by file path, not id: a Python id drops directories that are not packages
@@ -119,7 +119,13 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
       <Shadows rects={data.shadows} color={color} />
       <Screen>
         <div className="item-head">
-          <span className={isFile ? "mono" : ""}>{ai?.title || g.label}</span>
+          {ai?.title ? (
+            <span title="AI 起的名字">
+              <i className="item-ai-name">{ai.title}</i> <small>{g.label}</small>
+            </span>
+          ) : (
+            <span className={isFile ? "mono" : ""}>{g.label}</span>
+          )}
           {isFile && m && <span className={`lang lang-${m.lang}`}>{LANG_SHORT[m.lang] ?? m.lang}</span>}
         </div>
         <div className="item-body">
@@ -127,7 +133,6 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
             {isFile && m
               ? `${fmt(m.loc)} 行 · ${m.classes ? `${m.classes} 类 · ` : ""}${m.functions} 函数`
               : `${g.children.length} 项 · ${fmt(g.loc)} 行`}
-            {ai?.title && <span className="muted"> · {g.label}</span>}
           </div>
           {(ai?.summary || m?.ai_summary) && <div className="item-ai">AI：{ai?.summary || m?.ai_summary}</div>}
           {!ai?.summary && m?.doc && <div className="item-doc">{m.doc}</div>}
@@ -144,18 +149,34 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
 
 /* ---- the code level ------------------------------------------------------- */
 
-const sources = new Map<string, Promise<string>>();
-function useFileText(file: string | undefined) {
+/** File texts for the code level, for the index the map was drawn from: a new index (files
+ * changed, re-indexed) starts a new cache. A failed load is not kept, so the next render retries. */
+let sources = { indexedAt: 0, files: new Map<string, Promise<string>>() };
+function sourceOf(file: string, indexedAt: number) {
+  if (sources.indexedAt !== indexedAt) sources = { indexedAt, files: new Map() };
+  const cache = sources.files;
+  let p = cache.get(file);
+  if (!p) {
+    p = api.source(file).then((r) => r.text);
+    p.catch(() => cache.delete(file));
+    cache.set(file, p);
+  }
+  return p;
+}
+function useFileText(file: string | undefined, indexedAt: number) {
   const [text, setText] = useState<string | null>(null);
   useEffect(() => {
     if (!file) return;
     let live = true;
-    if (!sources.has(file)) sources.set(file, api.source(file).then((r) => r.text, () => ""));
-    sources.get(file)!.then((t) => live && setText(t));
+    setText(null);
+    sourceOf(file, indexedAt).then(
+      (t) => live && setText(t),
+      () => live && setText(null),
+    );
     return () => {
       live = false;
     };
-  }, [file]);
+  }, [file, indexedAt]);
   return text;
 }
 
@@ -191,7 +212,7 @@ function highlight(text: string, lang: string) {
 
 /** The lines of a block's code, once its file has loaded; null while loading. */
 function useBlockLines(data: MapData) {
-  const text = useFileText(data.fileOf as string | undefined);
+  const text = useFileText(data.fileOf as string | undefined, data.indexedAt as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
   return { start, end, lines: text === null ? null : text.split("\n").slice(start - 1, end) };
@@ -346,7 +367,6 @@ interface Menu {
 }
 
 const FADE_MS = 360;
-const MAX_ZOOM = 2.5;
 
 export function MapView(props: Props) {
   const { overview, hideTests } = props;
@@ -432,7 +452,12 @@ function TheMap({
     }
     const lang = new Map(overview.nodes.map((m) => [m.id, m.lang]));
     const file = new Map(overview.nodes.map((m) => [m.id, m.file]));
-    return { color, members, lang, file };
+    // AI notes the index already holds (names of directories, summaries of files and blocks)
+    const ai = new Map<string, AiNoteRow>();
+    for (const g of overview.groups) {
+      if (g.ai_name || g.ai_summary) ai.set(g.id, { id: g.id, kind: "group", title: g.ai_name ?? "", summary: g.ai_summary ?? "", model: "" });
+    }
+    return { color, members, lang, file, ai };
   }, [geo, overview]);
 
   // ---- the nodes of this level (only when the level or the map changes) -------------------
@@ -443,6 +468,7 @@ function TheMap({
       const g = geo.nodes.get(id)!;
       const item = isItem(g, ir);
       const color = extra.color.get(id)!;
+      const ai = extra.ai.get(id);
       const base = {
         id,
         position: { x: g.x, y: g.y },
@@ -452,12 +478,13 @@ function TheMap({
         style: { width: g.w, height: g.h },
       };
       if (!item) {
-        out.push({ ...base, type: "frame", data: { g, color }, zIndex: -1 });
+        out.push({ ...base, type: "frame", data: { g, color, ai }, zIndex: -1 });
         g.children.forEach(visit);
         return;
       }
-      const data: MapData = { g, color };
+      const data: MapData = { g, color, ai };
       if (g.kind === "block") {
+        data.indexedAt = overview.summary.indexed_at;
         data.members = extra.members.get(id);
         const mod = g.sym?.module ?? g.parent!;
         data.lang = extra.lang.get(mod);
@@ -489,7 +516,7 @@ function TheMap({
     };
     geo.roots.forEach(visit);
     return out;
-  }, [geo, level, extra]);
+  }, [geo, level, extra, overview]);
 
   const byId = useMemo(() => new Map(laid.map((n) => [n.id, n])), [laid]);
   const items = useMemo(() => laid.filter((n) => !isFrame(n)), [laid]);

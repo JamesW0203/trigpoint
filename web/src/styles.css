@@ -303,6 +303,8 @@ aside {
 .item-head .lang { margin-left: auto; }
 .block-head small { margin-left: auto; font-weight: 450; opacity: .85; }
 .item-body, .block-body { flex: 1; min-height: 0; overflow: hidden; padding: 6px 10px; font-size: 12px; line-height: 1.45; }
+.item-ai-name { font-style: normal; padding: 0 5px; border-radius: 4px; border: 1px dotted #fff; }
+.item-head small { font-weight: 450; opacity: .85; }
 .item-meta { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item-ai { color: var(--edge-inferred); margin-top: 4px; }
 .item-doc { color: var(--muted); margin-top: 4px; }
