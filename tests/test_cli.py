@@ -23,6 +23,12 @@ def test_lang_switches_and_is_remembered(tmp_path, capsys):
     assert "modules" in capsys.readouterr().out
     assert cli.main(["--lang=zh", "index", str(tmp_path)]) == 0
     assert "个模块" in capsys.readouterr().out
+    import pytest
+    for bad in (["--lang=fr"], ["--lang"], ["--la", "en"]):  # argparse says what is wrong; nothing is saved
+        with pytest.raises(SystemExit):
+            cli.main(["index", str(tmp_path), *bad])
+    from trigpoint import config
+    assert config.language() == "zh"
 
 
 def test_lang_env_wins_over_the_setting(tmp_path, capsys, monkeypatch):

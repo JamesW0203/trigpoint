@@ -208,7 +208,7 @@ class AiLayer:
             raise KeyError(ident)
         return (sym["id"] if sym["kind"] == "module" else sym["module"]), "module"
 
-    def _module_key(self, mod: dict) -> tuple[str, str] | None:
+    def _module_key(self, mod: dict, lang: str | None = None) -> tuple[str, str] | None:
         """(cache key, source) for the module's file as it is now."""
         try:
             text = (self.root / mod["file"]).read_text(encoding="utf-8", errors="replace")
@@ -216,7 +216,7 @@ class AiLayer:
             return None
         # keyed by path + content + index schema: a schema bump (new naming rules) re-asks, since
         # the cached symbol ids, picks and links would no longer match; plain re-indexing doesn't
-        return _sha("module", prompts.PROMPT_VERSION, str(SCHEMA_VERSION), prompts.output_language(),
+        return _sha("module", prompts.PROMPT_VERSION, str(SCHEMA_VERSION), prompts.output_language(lang),
                     mod["file"], text), text
 
     def _groups(self) -> dict[str, dict]:
@@ -232,10 +232,10 @@ class AiLayer:
         return groups
 
     @staticmethod
-    def _group_key(groups: dict[str, dict], gid: str) -> str:
+    def _group_key(groups: dict[str, dict], gid: str, lang: str | None = None) -> str:
         # by membership only, so a name doesn't change every time code inside is edited
         g = groups[gid]
-        return _sha("group", prompts.GROUP_PROMPT_VERSION, prompts.output_language(), g["full"],
+        return _sha("group", prompts.GROUP_PROMPT_VERSION, prompts.output_language(lang), g["full"],
                     *sorted(m["file"] for m in g["modules"]), "|",
                     *sorted(groups[c]["full"] for c in g["children"]))
 
@@ -491,22 +491,34 @@ class AiLayer:
                 self.store.replace_ai([], [])
                 return
             self._migrate()
-            # the current key of everything ever explained, then only those rows: old versions stay unread
-            keys: dict[str, tuple[str, str]] = {}  # key -> (kind, target)
+            # the current key of everything ever explained, then only those rows: old versions stay
+            # unread. In Trigpoint's language first; what was only explained in the other one shows
+            # in that one (its picks and links are the same in any language) until it is opened again
+            langs = [config.language(), *(x for x in config.LANGS if x != config.language())]
+            keys: dict[str, tuple[str, str, int]] = {}  # key -> (kind, target, rank of its language)
             for target in self.cache.targets("module"):
                 mod = self.store.symbol(target)
-                got = self._module_key(mod) if mod and mod["kind"] == "module" else None
-                if got:
-                    keys[got[0]] = ("module", target)
+                if not mod or mod["kind"] != "module":
+                    continue
+                for rank, lang in enumerate(langs):
+                    got = self._module_key(mod, lang)
+                    if got:
+                        keys.setdefault(got[0], ("module", target, rank))
             group_targets = self.cache.targets("group")
             if group_targets:
                 groups = self._groups()
                 for gid in group_targets:
                     if gid in groups:
-                        keys[self._group_key(groups, gid)] = ("group", gid)
+                        for rank, lang in enumerate(langs):
+                            keys.setdefault(self._group_key(groups, gid, lang), ("group", gid, rank))
             hits = self.cache.get_many(list(keys))
-            mod_hits = {keys[k][1]: v for k, v in hits.items() if keys[k][0] == "module"}
-            grp_hits = {keys[k][1]: v for k, v in hits.items() if keys[k][0] == "group"}
+            best: dict[tuple[str, str], tuple[int, dict]] = {}
+            for k, v in hits.items():
+                kind, target, rank = keys[k]
+                if (kind, target) not in best or rank < best[(kind, target)][0]:
+                    best[(kind, target)] = (rank, v)
+            mod_hits = {t: v for (kind, t), (_, v) in best.items() if kind == "module"}
+            grp_hits = {t: v for (kind, t), (_, v) in best.items() if kind == "group"}
             self._materialise(mod_hits, grp_hits)
 
     def _materialise(self, mod_hits: dict[str, dict], grp_hits: dict[str, dict]) -> None:

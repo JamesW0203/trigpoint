@@ -5,18 +5,19 @@ import { useSyncExternalStore } from "react";
 
 export type Lang = "zh" | "en";
 const KEY = "trigpoint.lang";
-let current: Lang = localStorage.getItem(KEY) === "en" ? "en" : "zh";
+const stored = () => (typeof localStorage === "undefined" ? null : localStorage.getItem(KEY));
+let current: Lang = stored() === "en" ? "en" : "zh";
 const subs = new Set<() => void>();
 
 const mark = () => {
-  document.documentElement.lang = current === "en" ? "en" : "zh-CN";
+  if (typeof document !== "undefined") document.documentElement.lang = current === "en" ? "en" : "zh-CN";
 };
 mark();
 
 export function setLang(lang: Lang) {
   if (lang === current) return;
   current = lang;
-  localStorage.setItem(KEY, lang);
+  if (typeof localStorage !== "undefined") localStorage.setItem(KEY, lang);
   mark();
   subs.forEach((f) => f());
 }

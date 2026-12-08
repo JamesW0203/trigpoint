@@ -257,7 +257,7 @@ export function App() {
           </div>
         )}
         {status?.precise && <PreciseChip p={status.precise} onEnable={enablePrecise} />}
-        <LangSwitch lang={lang} />
+        <LangSwitch lang={lang} onSwitched={load} />
       </header>
 
       <main>
@@ -360,7 +360,7 @@ export function App() {
 const pct = (x: number | null | undefined) => (x == null ? "—" : `${(x * 100).toFixed(0)}%`);
 
 /** 中 / EN: one setting for the page, the server's messages, the command line and AI summaries. */
-function LangSwitch({ lang }: { lang: Lang }) {
+function LangSwitch({ lang, onSwitched }: { lang: Lang; onSwitched: () => void }) {
   const other: Lang = lang === "en" ? "zh" : "en";
   return (
     <button
@@ -369,7 +369,11 @@ function LangSwitch({ lang }: { lang: Lang }) {
       onClick={() => {
         setLang(other);
         // show the language that took effect (TRIGPOINT_LANG on the server wins over the switch)
-        api.setLang(other).then((r) => setLang(r.lang), () => undefined);
+        // and reload: the server's messages and AI notes follow it
+        api.setLang(other).then((r) => {
+          setLang(r.lang);
+          onSwitched();
+        }, () => undefined);
       }}
     >
       <span className={lang === "zh" ? "on" : ""}>中</span>

@@ -163,6 +163,8 @@ def create_app(project: Project) -> FastAPI:
         if body.lang not in config.LANGS:
             raise HTTPException(400, f"lang must be one of {', '.join(config.LANGS)}")
         config.set_language(body.lang)
+        project.agent.forget_auth()  # its sign-in hint was written in the old language
+        project.ai.refresh()  # AI notes in the new language where there are any, else as they were
         return {"lang": config.language()}
 
     @app.post("/api/precise/enable")
