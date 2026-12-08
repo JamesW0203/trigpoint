@@ -299,7 +299,7 @@ aside {
   flex: none; display: flex; align-items: center; gap: 8px; min-height: 0; padding: 0 10px;
   height: min(34px, 30%); background: var(--c); color: #fff; font-weight: 650; white-space: nowrap; overflow: hidden;
 }
-.item-name { flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.item-name { flex: 1 1 auto; min-width: 0; }
 .item-head .lang { margin-left: auto; }
 .block-head small { margin-left: auto; font-weight: 450; opacity: .85; }
 .item-body, .block-body { flex: 1; min-height: 0; padding: 6px 10px; font-size: 12px; line-height: 1.45; }
@@ -310,6 +310,7 @@ aside {
 .scroll::-webkit-scrollbar-thumb:hover { background-color: var(--muted); }
 .scroll::-webkit-scrollbar-track, .scroll::-webkit-scrollbar-corner { background: transparent; }
 @supports not selector(::-webkit-scrollbar) { .scroll { scrollbar-width: thin; } }
+.scroll.item-name { overflow-x: auto; overflow-y: hidden; }
 .scroll.item-name::-webkit-scrollbar { height: 3px; } /* a name is one line: a thin bar under it */
 .item-ai-name { font-style: normal; padding: 0 5px; border-radius: 4px; border: 1px dotted #fff; }
 .item-head small { font-weight: 450; opacity: .85; }

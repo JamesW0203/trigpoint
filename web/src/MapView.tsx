@@ -230,8 +230,12 @@ function useBlockLines(data: MapData) {
   const text = useFileText(legible ? (data.fileOf as string | undefined) : undefined, data.indexedAt as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
-  const lines = useMemo(() => (typeof text === "string" ? text.split("\n").slice(start - 1, end) : text), [text, start, end]);
-  return { start, end, lines };
+  // a card loaded before zooming out draws no code either
+  const lines = useMemo(
+    () => (!legible ? null : typeof text === "string" ? text.split("\n").slice(start - 1, end) : text),
+    [legible, text, start, end],
+  );
+  return { start, end, lines, legible };
 }
 
 /** The function level: each class or function is a class-diagram box; under its name, its code
@@ -273,7 +277,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   const { g, dim, moved } = data;
   const k = kindOf(g);
   const file = data.fileOf as string | undefined;
-  const { start, end, lines } = useBlockLines(data);
+  const { start, end, lines, legible } = useBlockLines(data);
   const shown = lines || null;
   const html = useMemo(() => (shown ? highlight(shown.join("\n"), (data.lang as string) ?? "") : ""), [shown, data.lang]);
   return (
@@ -285,7 +289,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
       </div>
       <Scroll className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
-        {shown ? <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} /> : <pre className="code-text muted">{lines === false ? "无法读取这个文件（可能已删除或移动，重新索引后再看）" : "加载代码…"}</pre>}
+        {shown ? <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} /> : <pre className="code-text muted">{!legible ? "" : lines === false ? "无法读取这个文件（可能已删除或移动，重新索引后再看）" : "加载代码…"}</pre>}
       </Scroll>
       <Handles />
     </div>
