@@ -24,6 +24,10 @@ from trigpoint import __version__, config
 
 DEFAULT_PORT = 7420
 SUBCOMMANDS = {"index", "set-key", "doctor", "serve", "setup-agent"}
+NO_PACKAGE_WARNING = (
+    "没有找到 Python package：根目录和子目录里都没有 __init__.py。"
+    "每个 .py 文件都会被当成独立的顶层模块，目录之间的 import 可能解析不出来。"
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -128,7 +132,10 @@ def cmd_serve(args) -> int:
     project = Project(root)
     rebuilt = project.ensure_index(force=args.reindex, progress=_progress)
     took = f"（{time.time() - t0:.1f}s）" if rebuilt else "（缓存，未变化）"
-    print(f"  索引   {_summary_line(project.store.summary())} {took}")
+    summary = project.store.summary()
+    print(f"  索引   {_summary_line(summary)} {took}")
+    if not summary["has_packages"]:
+        print(_c("33", f"  ! {NO_PACKAGE_WARNING}"))
 
     port = _free_port(args.port)
     url = f"http://127.0.0.1:{port}"
@@ -181,6 +188,8 @@ def cmd_index(args) -> int:
     else:
         print(f"{root}: {_summary_line(s)}（{time.time() - t0:.1f}s）")
         print(f"  索引文件 {project.store.path}")
+        if not s["has_packages"]:
+            print(f"  ! {NO_PACKAGE_WARNING}")
         for e in s["parse_errors"]:
             print(f"  ! {e['module']}: {e['parse_error']}")
     return 0

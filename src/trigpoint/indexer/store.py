@@ -9,7 +9,9 @@ from pathlib import Path
 
 from trigpoint.indexer.python_ast import IndexResult
 
-SCHEMA_VERSION = 1
+# Bump when the schema or the indexer's output changes (e.g. how modules are
+# named), so indexes cached by an older version are rebuilt.
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -103,6 +105,10 @@ class IndexStore:
         tiers = {k: v or 0 for k, v in tiers.items()}
         internal = tiers["resolved"] + tiers["ambiguous"] + tiers["unresolved"]
         errors = self.query("SELECT module, parse_error FROM module_stats WHERE parse_error != ''")
+        package_count = self.query(
+            "SELECT COUNT(*) n FROM symbols WHERE kind='module' "
+            "AND (file='__init__.py' OR file LIKE '%/__init__.py')"
+        )[0]["n"]
         return {
             "root": self.get_meta("root"),
             "indexed_at": float(self.get_meta("indexed_at") or 0),
@@ -110,6 +116,8 @@ class IndexStore:
             "call_sites": tiers,
             "coverage": round(tiers["resolved"] / internal, 3) if internal else None,
             "parse_errors": errors,
+            # False when neither the root nor any subdirectory is a package
+            "has_packages": package_count > 0,
         }
 
     def to_json(self) -> str:  # handy for debugging: `trigpoint index --json`

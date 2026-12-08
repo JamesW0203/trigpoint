@@ -1,4 +1,5 @@
 from trigpoint.indexer import index_repository
+from trigpoint.indexer.python_ast import Resolver
 
 
 def edges_of(result, kind):
@@ -46,3 +47,39 @@ def test_imports_and_inheritance(sample_root):
     assert ("shop.payments.gateway", "shop.payments.fees") in imports
     assert ("shop.api", "shop.payments.gateway") in imports
     assert ("shop.models.Order", "shop.models.Base", "resolved") in edges_of(r, "inherits")
+
+
+def test_root_that_is_itself_a_package(sample_root):
+    # Started inside the package: names keep the package prefix, so absolute
+    # imports (`from shop.payments.gateway import charge`) still resolve.
+    r = index_repository(sample_root / "shop")
+    assert {"shop", "shop.api", "shop.payments.gateway"} <= set(r.symbols)
+    assert ("shop.api.checkout", "shop.payments.gateway.charge", "resolved") in edges_of(r, "calls")
+    # ...including when the root is a subpackage
+    nested = index_repository(sample_root / "shop" / "payments")
+    assert "shop.payments.gateway" in nested.symbols
+    assert ("shop.payments.gateway.charge", "shop.payments.fees.compute", "resolved") in edges_of(nested, "calls")
+
+
+def test_star_imports_of_missing_modules_stay_cheap(tmp_path, monkeypatch):
+    # Each star import of a module missing from the repo used to send the
+    # resolver back into the package with a longer name, exploring
+    # stars ** depth paths before reaching the real re-export.
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    missing = "".join(f"from .missing{i} import *\n" for i in range(8))
+    (pkg / "__init__.py").write_text(missing + "from .real import *\n")
+    (pkg / "real.py").write_text("def helper():\n    pass\n")
+    (pkg / "use.py").write_text("from pkg import helper\n\n\ndef run():\n    helper()\n")
+    calls = 0
+    resolve = Resolver._resolve_dotted
+
+    def counting_resolve(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Resolver, "_resolve_dotted", counting_resolve)
+    r = index_repository(tmp_path)
+    assert ("pkg.use.run", "pkg.real.helper", "resolved") in edges_of(r, "calls")
+    assert calls < 500

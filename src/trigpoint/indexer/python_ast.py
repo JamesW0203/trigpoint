@@ -94,15 +94,18 @@ def iter_python_files(root: Path):
                 yield Path(dirpath) / name
 
 
-def module_name_for(path: Path, root: Path) -> str:
-    """Dotted module name: walk up while the parent directory is a package."""
-    parts = [path.stem] if path.name != "__init__.py" else []
-    d = path.parent
-    while d != root and (d / "__init__.py").exists():
-        parts.insert(0, d.name)
-        d = d.parent
-    if not parts:  # a root-level __init__.py
-        parts = [root.name]
+def module_name_for(path: Path) -> str:
+    """Dotted module name: walk up while the directory is a package.
+
+    The walk does not stop at the analysed root: when the root is itself a
+    package (trigpoint started inside ``pkg/``), its modules are still named
+    ``pkg.x``, so absolute imports like ``from pkg.x import y`` resolve.
+    """
+    parts = [] if path.name == "__init__.py" else [path.stem]
+    directory = path.parent
+    while (directory / "__init__.py").exists() and directory.parent != directory:
+        parts.insert(0, directory.name)
+        directory = directory.parent
     return ".".join(parts)
 
 
@@ -243,27 +246,35 @@ class Resolver:
         self.top_packages = {m.split(".")[0] for m in modules}
 
     # -- dotted targets ------------------------------------------------------
-    def resolve_dotted(self, dotted: str, depth: int = 0) -> str | None:
+    def resolve_dotted(self, dotted: str) -> str | None:
         """Map an import target like ``pkg.mod.func`` to a repo symbol id."""
-        if depth > 6 or not dotted:
+        return self._resolve_dotted(dotted, visited=set())
+
+    def _resolve_dotted(self, dotted: str, visited: set[tuple[str, str]]) -> str | None:
+        if not dotted:
             return None
         if dotted in self.symbols:
             return dotted
-        # follow re-exports: pkg.name where pkg/__init__ binds name
-        head, _, tail = dotted.rpartition(".")
-        while head:
-            if head in self.modules:
-                rest = dotted[len(head) + 1:]
-                first, _, more = rest.partition(".")
-                target = self.modules[head].bindings.get(first)
-                if target:
-                    return self.resolve_dotted(f"{target}.{more}" if more else target, depth + 1)
-                for star in self.modules[head].star_imports:
-                    r = self.resolve_dotted(f"{star}.{rest}", depth + 1)
-                    if r:
-                        return r
-                return None
-            head, _, _ = head.rpartition(".")
+        module = self.module_of_dotted(dotted)
+        if module is None:
+            return None
+        rest = dotted[len(module) + 1:]
+        name, _, more = rest.partition(".")
+        # A successful lookup ends the whole search, so meeting a (module, name)
+        # pair again means it failed or loops: import cycles, or star imports of
+        # modules missing from the repo, which would otherwise come back here
+        # with an ever longer name (pkg.missing.missing.missing...).
+        if (module, name) in visited:
+            return None
+        visited.add((module, name))
+        # follow re-exports: `name` bound in `module` by an import or a star import
+        target = self.modules[module].bindings.get(name)
+        if target:
+            return self._resolve_dotted(f"{target}.{more}" if more else target, visited)
+        for star in self.modules[module].star_imports:
+            found = self._resolve_dotted(f"{star}.{rest}", visited)
+            if found:
+                return found
         return None
 
     def is_repo_target(self, dotted: str) -> bool:
@@ -505,7 +516,7 @@ def index_repository(root: Path, progress=None) -> IndexResult:
             source = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        name = module_name_for(path, root)
+        name = module_name_for(path)
         if name in modules:  # two roots define the same module name; keep the first
             continue
         tree, err = None, ""
