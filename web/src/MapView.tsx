@@ -495,10 +495,12 @@ function TheMap({
       // the next level's blocks, faintly, where they will appear; and their names as a list
       const [ax, ay] = geo.abs.get(id)!;
       const next: GeoNode[] = [];
+      // a file drawn as a block at the directory level: its next level is its own classes and functions
+      const target = g.kind === "file" ? 3 : ir + 1;
       const collect = (x: string) => {
         for (const c of geo.nodes.get(x)!.children) {
           const n = geo.nodes.get(c)!;
-          if (isItem(n, ir + 1)) next.push(n);
+          if (isItem(n, target)) next.push(n);
           else collect(c);
         }
       };
@@ -541,7 +543,9 @@ function TheMap({
         add(shownAs(geo, e.source, level), shownAs(geo, e.target, level), tier, n);
       }
     } else {
-      for (const e of overview.symbol_edges) if (keepTier(e.tier)) add(e.source, e.target, e.tier, e.count);
+      for (const e of overview.symbol_edges) {
+        for (const [t, n] of Object.entries(e.tiers) as [Tier, number][]) if (keepTier(t)) add(e.source, e.target, t, n);
+      }
     }
     return [...agg.entries()].map(([id, e]): Edge => {
       const tier = TIER_ORDER.find((t) => e.tiers[t]) ?? "resolved";
@@ -600,7 +604,8 @@ function TheMap({
 
   // ---- the nodes as drawn ------------------------------------------------------------------
   const styled = useMemo(() => {
-    const sel = new Set(selection);
+    // a selected method is drawn on its class's block
+    const sel = new Set(selection.map((id) => (byId.has(id) ? id : geo.blockOf(id))));
     return laid.map((n) => {
       const note = aiNotes[n.id];
       const dim = focus !== null && !isFrame(n) && !focus.near.has(n.id);
@@ -608,7 +613,7 @@ function TheMap({
       // a block moves only once it is selected: dragging an unselected block draws a selection box
       return { ...n, selected: sel.has(n.id), draggable: sel.has(n.id), data };
     });
-  }, [laid, selection, aiNotes, focus, offsets]);
+  }, [laid, selection, aiNotes, focus, offsets, byId, geo]);
 
   const nodes = useMemo(
     () =>

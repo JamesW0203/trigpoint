@@ -7,7 +7,6 @@ from pathlib import Path, PurePosixPath
 
 from trigpoint.indexer.store import IndexStore
 
-TIER_RANK = {"resolved": 0, "inferred": 1, "ambiguous": 2}
 
 
 def _dir_of(file: str) -> str | None:
@@ -168,10 +167,8 @@ def _blocks(store: IndexStore, notes: dict) -> tuple[list[dict], list[dict]]:
         if a and b and a != b:
             item = agg.setdefault((a, b), {})
             item[e["tier"]] = item.get(e["tier"], 0) + e["n"]
-    edges = []
-    for (a, b), item in agg.items():
-        tier = min(item, key=lambda t: TIER_RANK.get(t, 9))
-        edges.append({"id": f"{a}->{b}", "source": a, "target": b, "tier": tier, "count": sum(item.values())})
+    # every tier's count, like the file level's `calls`: the map picks what to draw from the toggles
+    edges = [{"id": f"{a}->{b}", "source": a, "target": b, "tiers": item} for (a, b), item in agg.items()]
     return symbols, edges
 
 

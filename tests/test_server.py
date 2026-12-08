@@ -32,8 +32,11 @@ def test_module_symbol_search(sample_root):
     assert syms["shop.models.Order"]["parent"] is None and syms["shop.models.Order.total"]["parent"] == "shop.models.Order"
     assert syms["shop.payments.gateway.charge"]["end_line"] >= syms["shop.payments.gateway.charge"]["line"]
     # calls between blocks: a method's calls are drawn on its class
-    blocks = {(e["source"], e["target"]): e["tier"] for e in ov["symbol_edges"]}
-    assert blocks[("shop.api.checkout", "shop.payments.gateway.charge")] == "resolved"
+    blocks = {(e["source"], e["target"]): e["tiers"] for e in ov["symbol_edges"]}
+    assert blocks[("shop.api.checkout", "shop.payments.gateway.charge")].get("resolved")
+    assert ("shop.api.checkout", "shop.models.Order") in blocks  # Order(...) and order.save() land on the class
+    assert ("shop.models.Order", "shop.models.Base") in blocks  # from inside Order.validate: super().validate()
+    assert ("shop.payments.gateway.charge", "shop.payments.gateway.record") in blocks  # two blocks of one file
     assert all(a != b for a, b in blocks)
     src = c.get("/api/source/shop/payments/gateway.py").json()
     assert "def charge" in src["text"]

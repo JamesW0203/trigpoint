@@ -191,8 +191,8 @@ export interface BlockEdge {
   id: string;
   source: string;
   target: string;
-  tier: Tier;
-  count: number;
+  /** call sites per tier (an AI pick among candidates counts as inferred, its candidates as ambiguous) */
+  tiers: Partial<Record<Tier, number>>;
 }
 
 export interface Neighbor {
