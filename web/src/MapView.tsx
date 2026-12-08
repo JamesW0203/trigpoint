@@ -18,6 +18,7 @@ import {
   useStoreApi,
 } from "@xyflow/react";
 import { api, type AiNoteRow, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
+import { highlight } from "./highlight";
 import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
@@ -164,15 +165,16 @@ function sourceOf(file: string, indexedAt: number) {
   }
   return p;
 }
+/** A file's text: null while loading, false when it could not be loaded. */
 function useFileText(file: string | undefined, indexedAt: number) {
-  const [text, setText] = useState<string | null>(null);
+  const [text, setText] = useState<string | null | false>(null);
   useEffect(() => {
     if (!file) return;
     let live = true;
     setText(null);
     sourceOf(file, indexedAt).then(
       (t) => live && setText(t),
-      () => live && setText(null),
+      () => live && setText(false),
     );
     return () => {
       live = false;
@@ -181,42 +183,12 @@ function useFileText(file: string | undefined, indexedAt: number) {
   return text;
 }
 
-// a small tokenizer with VS Code's token colours (no library needed)
-const CTL = new Set("if else elif for while do return try catch except finally throw raise switch case break continue await yield import from export default as with pass in of goto".split(" "));
-const KW = new Set("const let var function class new typeof instanceof interface type enum extends implements public private protected static readonly async def lambda this self super None True False null undefined true false void delete is not and or get set declare namespace abstract keyof struct int char unsigned long short double float bool auto template typename virtual override".split(" "));
-const RE_PY = /(#[^\n]*)|("""[\s\S]*?"""|'''[\s\S]*?'''|[rbfu]?"(?:\\.|[^"\\\n])*"|[rbfu]?'(?:\\.|[^'\\\n])*')|(\b\d[\d_.]*\b)|([A-Za-z_]\w*)|(@\w+)/g;
-const RE_C = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|(\b\d[\d_.]*\b)|([A-Za-z_$][\w$]*)|(@\w+|#\s*\w+)/g;
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-function highlight(text: string, lang: string) {
-  const re = lang === "python" ? RE_PY : RE_C;
-  re.lastIndex = 0;
-  let out = "";
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    out += esc(text.slice(last, m.index));
-    last = re.lastIndex;
-    const t = esc(m[0]);
-    if (m[1]) out += `<span class="tk-com">${t}</span>`;
-    else if (m[2]) out += `<span class="tk-str">${t}</span>`;
-    else if (m[3]) out += `<span class="tk-num">${t}</span>`;
-    else if (m[5]) out += `<span class="tk-meta">${t}</span>`;
-    else {
-      const w = m[4];
-      const call = /^\s*\(/.test(text.slice(last, last + 40));
-      const cls = CTL.has(w) ? "tk-ctl" : KW.has(w) ? "tk-kw" : call ? "tk-fn" : /^[A-Z]/.test(w) ? "tk-type" : "tk-var";
-      out += `<span class="${cls}">${t}</span>`;
-    }
-  }
-  return out + esc(text.slice(last));
-}
-
-/** The lines of a block's code, once its file has loaded; null while loading. */
+/** The lines of a block's code, once its file has loaded: null while loading, false on failure. */
 function useBlockLines(data: MapData) {
   const text = useFileText(data.fileOf as string | undefined, data.indexedAt as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
-  return { start, end, lines: text === null ? null : text.split("\n").slice(start - 1, end) };
+  return { start, end, lines: typeof text === "string" ? text.split("\n").slice(start - 1, end) : text };
 }
 
 /** The function level: each class or function is a class-diagram box; under its name, its code
@@ -258,7 +230,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   const file = data.fileOf as string | undefined;
   const { start, end, lines } = useBlockLines(data);
   const room = Math.floor((g.h - CARD_HEAD - 12) / LINE);
-  const shown = useMemo(() => lines?.slice(0, room), [lines, room]);
+  const shown = useMemo(() => (lines ? lines.slice(0, room) : null), [lines, room]);
   const html = useMemo(() => (shown ? highlight(shown.join("\n"), (data.lang as string) ?? "") : ""), [shown, data.lang]);
   return (
     <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}`} style={{ "--c": k.color } as CSSProperties}>
@@ -269,7 +241,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
       </div>
       <div className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
-        {shown ? <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} /> : <pre className="code-text muted">加载代码…</pre>}
+        {shown ? <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} /> : <pre className="code-text muted">{lines === false ? "无法读取这个文件（可能已删除或移动，重新索引后再看）" : "加载代码…"}</pre>}
       </div>
       {lines && lines.length > room && <div className="code-more">… 还有 {lines.length - room} 行，选中后在右侧看全部</div>}
       <Handles />
@@ -536,10 +508,10 @@ function TheMap({
   }, [geo, level, extra, overview]);
 
   const byId = useMemo(() => new Map(laid.map((n) => [n.id, n])), [laid]);
-  // the app knows a file's top-level-code block as the file itself: where the map draws that
-  // block (function and code levels) and not the file, the selected file is that block
+  // the app knows a file's top-level-code block as the file itself: where the file is a frame
+  // around its blocks (function and code levels) and has that block, the selected file is the block
   const selection = useMemo(
-    () => appSelection.map((id) => (!byId.has(id) && byId.has(id + TOP) ? id + TOP : id)),
+    () => appSelection.map((id) => (byId.has(id + TOP) && isFrame(byId.get(id)) ? id + TOP : id)),
     [appSelection, byId],
   );
   selRef.current = selection;
