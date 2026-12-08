@@ -103,11 +103,11 @@ def create_app(project: Project) -> FastAPI:
     shown_lang = [config.language()]
 
     def follow_language() -> None:
-        """After a language change (the page's switch, or `trigpoint --lang` while this runs):
-        the sign-in hint was written in the old language, and the map's AI notes follow it."""
+        """After a language change (the page's switch, or `trigpoint --lang` while this runs), the
+        map's AI notes follow it. (Not the agent's sign-in check: re-running it would hold status
+        requests up while pi starts; a message it gave keeps its language until the next check.)"""
         if config.language() != shown_lang[0]:
             shown_lang[0] = config.language()
-            project.agent.forget_auth()
             project.ai.refresh()
 
     @app.get("/api/status")

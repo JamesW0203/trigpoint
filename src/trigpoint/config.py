@@ -69,16 +69,32 @@ def grant_consent(root: Path) -> None:
 LANGS = ("zh", "en")
 
 
+_saved_lang: tuple[object, str | None] = (None, None)  # (config.json's mtime, its "lang"): read once per change
+
+
 def language() -> str:
     """The language Trigpoint speaks — page, messages, command line, AI summaries: ``zh`` or ``en``.
     ``TRIGPOINT_LANG`` wins; otherwise the user's choice (the page's 中/EN switch, or ``--lang``); Chinese by default."""
-    lang = os.environ.get("TRIGPOINT_LANG") or load_config().get("lang")
+    global _saved_lang
+    lang = os.environ.get("TRIGPOINT_LANG")
+    if lang not in LANGS:
+        path = _config_path()
+        try:
+            stamp: object = (str(path), path.stat().st_mtime_ns)
+        except OSError:
+            stamp = (str(path), None)
+        if _saved_lang[0] != stamp:  # another process (`trigpoint --lang`) may have changed it
+            _saved_lang = (stamp, load_config().get("lang"))
+        lang = _saved_lang[1]
     return lang if lang in LANGS else "zh"
 
 
 def set_language(lang: str) -> None:
+    """Remember the user's choice; while TRIGPOINT_LANG is set it decides, and a choice is not kept."""
     if lang not in LANGS:
         raise ValueError(lang)
+    if os.environ.get("TRIGPOINT_LANG") in LANGS:
+        return
     cfg = load_config()
     cfg["lang"] = lang
     save_config(cfg)

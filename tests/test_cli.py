@@ -83,3 +83,11 @@ def test_a_busy_trigpoint_counts_as_running_but_a_stale_file_does_not(sample_roo
         port = s.getsockname()[1]
     path = _server_json(sample_root, port, os.getpid())
     assert cli._running_instance(sample_root) is None and not path.exists()
+
+
+def test_a_choice_is_not_kept_while_the_env_decides(monkeypatch):
+    from trigpoint import config
+    monkeypatch.setenv("TRIGPOINT_LANG", "en")
+    config.set_language("zh")
+    monkeypatch.delenv("TRIGPOINT_LANG")
+    assert "lang" not in config.load_config() and config.language() == "zh"

@@ -208,12 +208,13 @@ class AiLayer:
             raise KeyError(ident)
         return (sym["id"] if sym["kind"] == "module" else sym["module"]), "module"
 
-    def _module_key(self, mod: dict, lang: str | None = None) -> tuple[str, str] | None:
-        """(cache key, source) for the module's file as it is now."""
-        try:
-            text = (self.root / mod["file"]).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return None
+    def _module_key(self, mod: dict, lang: str | None = None, text: str | None = None) -> tuple[str, str] | None:
+        """(cache key, source) for the module's file as it is now (``text``: already read)."""
+        if text is None:
+            try:
+                text = (self.root / mod["file"]).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
         # keyed by path + content + index schema: a schema bump (new naming rules) re-asks, since
         # the cached symbol ids, picks and links would no longer match; plain re-indexing doesn't
         return _sha("module", prompts.PROMPT_VERSION, str(SCHEMA_VERSION), prompts.output_language(lang),
@@ -477,9 +478,13 @@ class AiLayer:
             return  # nothing to do, or no index yet to match against: next refresh
         found: dict[str, str] = {}
         for m in self.store.query("SELECT id, file FROM symbols WHERE kind='module'"):
+            text = None
             for lang in config.LANGS:  # whatever language Trigpoint speaks now
-                got = self._module_key(m, lang)
-                if got and got[0] in old:
+                got = self._module_key(m, lang, text)
+                if not got:
+                    break
+                text = got[1]
+                if got[0] in old:
                     found[got[0]] = m["id"]
         self.cache.file_under(found)
         self.cache.settle_untargeted()
@@ -501,10 +506,13 @@ class AiLayer:
                 mod = self.store.symbol(target)
                 if not mod or mod["kind"] != "module":
                     continue
+                text = None  # read once, keyed per language
                 for rank, lang in enumerate(langs):
-                    got = self._module_key(mod, lang)
-                    if got:
-                        keys.setdefault(got[0], ("module", target, rank))
+                    got = self._module_key(mod, lang, text)
+                    if not got:
+                        break
+                    text = got[1]
+                    keys.setdefault(got[0], ("module", target, rank))
             group_targets = self.cache.targets("group")
             if group_targets:
                 groups = self._groups()
