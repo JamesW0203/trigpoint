@@ -79,6 +79,42 @@ function Screen({ children, className }: { children: React.ReactNode; className?
   return <div className={`screen ${className ?? ""}`}>{children}</div>;
 }
 
+/** Part of a card that scrolls like a page in a browser when its content does not fit: the wheel
+ * scrolls it while it can still move that way, then pans the map; a pinch (ctrl/⌘ + wheel) still
+ * zooms; a press on its scrollbar drags the scrollbar, not the card. */
+function Scroll({ children, className }: { children: React.ReactNode; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      const y = e.deltaY < 0 ? el.scrollTop > 0 : e.deltaY > 0 && down;
+      const x = e.deltaX < 0 ? el.scrollLeft > 0 : e.deltaX > 0 && right;
+      if (x || y) e.stopPropagation(); // the browser scrolls it; the map never sees the wheel
+    };
+    const press = (e: MouseEvent) => {
+      const r = el.getBoundingClientRect();
+      const k = r.width / el.offsetWidth || 1; // the card may be scaled with the map
+      if ((e.clientX - r.left) / k > el.clientWidth || (e.clientY - r.top) / k > el.clientHeight) e.stopPropagation();
+    };
+    el.addEventListener("wheel", wheel, { passive: true });
+    el.addEventListener("mousedown", press);
+    el.addEventListener("pointerdown", press);
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      el.removeEventListener("mousedown", press);
+      el.removeEventListener("pointerdown", press);
+    };
+  }, []);
+  return (
+    <div ref={ref} className={`scroll ${className ?? ""}`}>
+      {children}
+    </div>
+  );
+}
+
 const Shadows = ({ rects, color }: { rects?: MapData["shadows"]; color: string }) =>
   rects?.length ? (
     <>
@@ -120,16 +156,18 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
       <Shadows rects={data.shadows} color={color} />
       <Screen>
         <div className="item-head">
-          {ai?.title ? (
-            <span title="AI 起的名字">
-              <i className="item-ai-name">{ai.title}</i> <small>{g.label}</small>
-            </span>
-          ) : (
-            <span className={isFile ? "mono" : ""}>{g.label}</span>
-          )}
+          <Scroll className="item-name">
+            {ai?.title ? (
+              <span title="AI 起的名字">
+                <i className="item-ai-name">{ai.title}</i> <small>{g.label}</small>
+              </span>
+            ) : (
+              <span className={isFile ? "mono" : ""} title={m?.file ?? g.full ?? g.label}>{g.label}</span>
+            )}
+          </Scroll>
           {isFile && m && <span className={`lang lang-${m.lang}`}>{LANG_SHORT[m.lang] ?? m.lang}</span>}
         </div>
-        <div className="item-body">
+        <Scroll className="item-body">
           <div className="item-meta">
             {isFile && m
               ? `${fmt(m.loc)} 行 · ${m.classes ? `${m.classes} 类 · ` : ""}${m.functions} 函数`
@@ -141,7 +179,7 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
           <ul className="item-list">
             {(data.list as string[] | undefined)?.map((x, i) => <li key={i}>{x}</li>)}
           </ul>
-        </div>
+        </Scroll>
       </Screen>
       <Handles />
     </div>
@@ -185,7 +223,9 @@ function useFileText(file: string | undefined, indexedAt: number) {
 
 /** The lines of a block's code, once its file has loaded: null while loading, false on failure. */
 function useBlockLines(data: MapData) {
-  const text = useFileText(data.fileOf as string | undefined, data.indexedAt as number);
+  // zoomed so far out that a line of code is under 1.5px: draw no code (a locked level may get here)
+  const legible = useStore((st) => st.transform[2] * LINE >= 1.5);
+  const text = useFileText(legible ? (data.fileOf as string | undefined) : undefined, data.indexedAt as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
   const lines = useMemo(() => (typeof text === "string" ? text.split("\n").slice(start - 1, end) : text), [text, start, end]);
@@ -207,17 +247,19 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
       <Screen>
         <div className="block-head">
           <b>{k.icon}</b>
-          <span className="mono">{g.label}{s && s.kind !== "class" && s.kind !== "object" ? "()" : ""}</span>
+          <Scroll className="item-name">
+            <span className="mono" title={g.label}>{g.label}{s && s.kind !== "class" && s.kind !== "object" ? "()" : ""}</span>
+          </Scroll>
           <small>{g.loc} 行</small>
         </div>
-        <div className="block-body">
+        <Scroll className="block-body">
           {(s?.ai_summary || data.ai?.summary) && <div className="item-ai">AI：{data.ai?.summary || s?.ai_summary}</div>}
           {!!data.members?.length && (
             <ul className="item-list mono block-members">
               {data.members.map((m) => <li key={m.id}>ƒ {m.label}()</li>)}
             </ul>
           )}
-        </div>
+        </Scroll>
       </Screen>
       <Handles />
     </div>
@@ -230,8 +272,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   const k = kindOf(g);
   const file = data.fileOf as string | undefined;
   const { start, end, lines } = useBlockLines(data);
-  const room = Math.floor((g.h - CARD_HEAD - 12) / LINE);
-  const shown = useMemo(() => (lines ? lines.slice(0, room) : null), [lines, room]);
+  const shown = lines || null;
   const html = useMemo(() => (shown ? highlight(shown.join("\n"), (data.lang as string) ?? "") : ""), [shown, data.lang]);
   return (
     <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}`} style={{ "--c": k.color } as CSSProperties}>
@@ -240,11 +281,10 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
         <span className="mono">{g.label}</span>
         <small>{file} · 第 {start}–{end} 行</small>
       </div>
-      <div className="code-body">
+      <Scroll className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
         {shown ? <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} /> : <pre className="code-text muted">{lines === false ? "无法读取这个文件（可能已删除或移动，重新索引后再看）" : "加载代码…"}</pre>}
-      </div>
-      {lines && lines.length > room && <div className="code-more">… 还有 {lines.length - room} 行，选中后在右侧看全部</div>}
+      </Scroll>
       <Handles />
     </div>
   );
@@ -374,9 +414,12 @@ function TheMap({
   // until the map has been fitted (or flown to a block) React Flow's zoom is its default, 1: stay
   // at the first level instead of building the code level for one frame
   const [placed, setPlaced] = useState(false);
-  const level = useStore(
+  const scaleLevel = useStore(
     useCallback((s) => (placed ? (levelRef.current = levelFor(geo.K, s.transform[2], levelRef.current)) : 1), [geo, placed]),
   );
+  // the clutch: a locked level stays while zooming; unlocked, the level follows the scale again
+  const [lock, setLock] = useState<number | null>(null);
+  const level = lock ?? scaleLevel;
   useEffect(() => {
     const set = (z: number) => {
       wrap.current?.style.setProperty("--z", String(z));
@@ -485,7 +528,6 @@ function TheMap({
       data.list = next
         .slice()
         .sort((a, b) => (g.kind === "file" ? 0 : b.loc - a.loc))
-        .slice(0, 40)
         .map((n) => (n.kind === "block" ? `${kindOf(n).icon} ${n.label}` : `${n.label}  ${fmt(n.loc)} 行`));
       out.push({ ...base, type: "item", data });
     };
@@ -740,7 +782,7 @@ function TheMap({
     return () => window.removeEventListener("pointerdown", close, true);
   }, [menu]);
 
-  // ---- keyboard: Esc, ⇧1, ⇧2, ⌘A, ⌘C -------------------------------------------
+  // ---- keyboard: Esc, ⇧1, ⇧2, L, ⌘A, ⌘C ----------------------------------------
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
@@ -754,6 +796,8 @@ function TheMap({
       } else if (e.shiftKey && e.code === "Digit2" && selection.length) {
         e.preventDefault();
         show(selection.map((id) => geo.blockOf(id) ?? id));
+      } else if (!mod && !e.shiftKey && e.key.toLowerCase() === "l") {
+        setLock((l) => (l === null ? level : null));
       } else if (mod && e.key.toLowerCase() === "a") {
         e.preventDefault();
         onSelect(items.map((n) => n.id));
@@ -764,7 +808,7 @@ function TheMap({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selection, items, onSelect, show, zoomToLevel, copyPaths, geo]);
+  }, [selection, items, onSelect, show, zoomToLevel, copyPaths, geo, level]);
 
   const selIds = present(selection);
   const multi = selIds.length > 1;
@@ -833,7 +877,13 @@ function TheMap({
           {anyMoved(selIds) && <button onClick={() => putBack(selIds)}>放回原处</button>}
         </NodeToolbar>
       </ReactFlow>
-      <Ladder K={geo.K} level={level} onPick={zoomToLevel} />
+      <Ladder
+        K={geo.K}
+        level={level}
+        lock={lock}
+        onPick={(l) => (lock === null ? zoomToLevel(l) : setLock(l))}
+        onLock={(on) => setLock(on ? level : null)}
+      />
       {menu && (
         <div
           className="ctx-menu"
@@ -878,13 +928,13 @@ function TheMap({
 
 /** The scale: a log track from the whole map to the nearest zoom; its marks are where the whole
  * map switches level. Click a level to zoom there. */
-function Ladder({ K, level, onPick }: { K: number[]; level: number; onPick: (l: number) => void }) {
+function Ladder({ K, level, lock, onPick, onLock }: { K: number[]; level: number; lock: number | null; onPick: (l: number) => void; onLock: (on: boolean) => void }) {
   const zoom = useStore((s) => s.transform[2]);
   const lo = Math.log(Math.min(K[2] / 4, zoom));
   const hi = Math.log(MAX_ZOOM);
   const pos = (k: number) => Math.max(0, Math.min(1, (Math.log(k) - lo) / (hi - lo)));
   return (
-    <div className="ladder" aria-label="比例尺和层级">
+    <div className={`ladder ${lock !== null ? "locked" : ""}`} aria-label="比例尺和层级">
       <div className="track">
         {K.slice(2).map((k, i) => (
           <div key={i} className="tick" style={{ top: `${pos(k) * 100}%` }} />
@@ -900,7 +950,12 @@ function Ladder({ K, level, onPick }: { K: number[]; level: number; onPick: (l: 
           </button>
         ))}
       </div>
-      <div className="cap">双指缩放，过刻度整张图换层级</div>
+      <label className="lock" title="像离合器：勾上后缩放只改比例，不换层级；取消后回到当前比例对应的层级（快捷键 L）">
+        <input type="checkbox" checked={lock !== null} onChange={(e) => onLock(e.target.checked)} />
+        固定层级
+        <small>L</small>
+      </label>
+      <div className="cap">{lock !== null ? "已固定：缩放只改比例，点上面的层级可以换挡" : "双指缩放，过刻度整张图换层级"}</div>
     </div>
   );
 }
