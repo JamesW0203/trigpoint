@@ -38,6 +38,8 @@ def test_module_symbol_search(sample_root):
     assert ("shop.models.Order", "shop.models.Base") in blocks  # from inside Order.validate: super().validate()
     assert ("shop.payments.gateway.charge", "shop.payments.gateway.record") in blocks  # two blocks of one file
     assert all(a != b for a, b in blocks)
+    # tiers pass through as counts: the map's level edges and its "ambiguous" toggle depend on them
+    assert blocks[("shop.api.checkout", "shop.payments.fees.Refund")].get("ambiguous")
     src = c.get("/api/source/shop/payments/gateway.py").json()
     assert "def charge" in src["text"]
     # the handler sees "../etc/passwd" (encoded so the client keeps the dots): not an indexed file

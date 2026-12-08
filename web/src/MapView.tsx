@@ -19,7 +19,7 @@ import {
 } from "@xyflow/react";
 import { api, type AiNoteRow, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
 import { highlight } from "./highlight";
-import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, styleOf, TOP, type Geo, type GeoNode } from "./geo";
+import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
 /** Judge by file path, not id: a Python id drops directories that are not packages
@@ -188,7 +188,8 @@ function useBlockLines(data: MapData) {
   const text = useFileText(data.fileOf as string | undefined, data.indexedAt as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
-  return { start, end, lines: typeof text === "string" ? text.split("\n").slice(start - 1, end) : text };
+  const lines = useMemo(() => (typeof text === "string" ? text.split("\n").slice(start - 1, end) : text), [text, start, end]);
+  return { start, end, lines };
 }
 
 /** The function level: each class or function is a class-diagram box; under its name, its code
@@ -384,6 +385,8 @@ function TheMap({
     return store.subscribe((s) => set(s.transform[2]));
   }, [store]);
   const [fading, setFading] = useState(false);
+  // the block under the mouse may be unmounted by a zoom without a mouse-leave
+  useEffect(() => setHover(null), [level]);
   const prevLevel = useRef(level);
   useEffect(() => {
     if (prevLevel.current === level) return;
@@ -392,24 +395,6 @@ function TheMap({
     const t = setTimeout(() => setFading(false), FADE_MS);
     return () => clearTimeout(t);
   }, [level]);
-
-  // ---- fit the whole map once, when it first appears ------------------------
-  // (not when a search result was picked while the map loaded: then the map flies there)
-  // fit to the map's own bounds: nodes off screen are never measured (only visible ones render)
-  const fitAll = useCallback(
-    (duration = 0) => {
-      const rs = geo.roots.map((id) => geo.abs.get(id)!);
-      const x = Math.min(...rs.map((r) => r[0])), y = Math.min(...rs.map((r) => r[1]));
-      const w = Math.max(...rs.map((r) => r[0] + r[2])) - x, h = Math.max(...rs.map((r) => r[1] + r[3])) - y;
-      return rf.fitBounds({ x, y, width: w, height: h }, { padding: 0.04, duration });
-    },
-    [geo, rf],
-  );
-  useEffect(() => {
-    if (placed) return;
-    if (!flyTo) fitAll();
-    setPlaced(true);
-  }, [placed, fitAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- dragged blocks, remembered per repo ---------------------------------
   const [moved, setMoved] = useState<{ key: string; o: Offsets }>(() => ({ key: storeKey, o: loadOffsets(storeKey) }));
@@ -515,6 +500,11 @@ function TheMap({
     [appSelection, byId],
   );
   selRef.current = selection;
+  /** Where the map draws this id at this level: itself, its class's block, or the file or folder it sits in. */
+  const drawnAs = useCallback(
+    (id: string) => [id, geo.blockOf(id), shownAs(geo, id, level)].find((x): x is string => !!x && byId.has(x)),
+    [geo, level, byId],
+  );
   const items = useMemo(() => laid.filter((n) => !isFrame(n)), [laid]);
 
   // ---- edges of this level: calls between the blocks drawn here ---------------------------
@@ -534,7 +524,7 @@ function TheMap({
 
   // ---- what the selection covers, and how it links (cheap) ----------------
   const focus = useMemo(() => {
-    const sel = new Set(selection.map((id) => (byId.has(id) ? id : geo.blockOf(id))).filter((x): x is string => !!x && byId.has(x)));
+    const sel = new Set(selection.map(drawnAs).filter((x): x is string => !!x));
     if (sel.size === 0 || (sel.size === 1 && isFrame(byId.get([...sel][0])))) return null;
     const covered = new Set<string>();
     const add = (id: string) => {
@@ -555,7 +545,7 @@ function TheMap({
       }
     }
     return { multi: sel.size > 1, covered, near, inner, outer };
-  }, [selection, byId, geo, allEdges]);
+  }, [selection, byId, geo, allEdges, drawnAs]);
 
   const edges = useMemo(() => {
     // at the function and code levels a map of every call is a hairball: draw the calls of the
@@ -576,8 +566,8 @@ function TheMap({
 
   // ---- the nodes as drawn ------------------------------------------------------------------
   const styled = useMemo(() => {
-    // a selected method is drawn on its class's block
-    const sel = new Set(selection.map((id) => (byId.has(id) ? id : geo.blockOf(id))));
+    // a selected method is drawn on its class's block; a selected block, zoomed out, on its file
+    const sel = new Set(selection.map(drawnAs));
     return laid.map((n) => {
       const note = aiNotes[n.id];
       const dim = focus !== null && !isFrame(n) && !focus.near.has(n.id);
@@ -585,7 +575,7 @@ function TheMap({
       // a block moves only once it is selected: dragging an unselected block draws a selection box
       return { ...n, selected: sel.has(n.id), draggable: sel.has(n.id), data };
     });
-  }, [laid, selection, aiNotes, focus, offsets, byId, geo]);
+  }, [laid, selection, aiNotes, focus, offsets, drawnAs]);
 
   const nodes = useMemo(
     () =>
@@ -613,6 +603,24 @@ function TheMap({
     },
     [geo, offsets],
   );
+  // ---- fit the whole map once, when it first appears ------------------------
+  // (not when a search result was picked while the map loaded: then the map flies there)
+  // fit to the map's own bounds: nodes off screen are never measured (only visible ones render)
+  const fitAll = useCallback(
+    (duration = 0) => {
+      const rs = geo.roots.map((id) => absOf(id)!);
+      const x = Math.min(...rs.map((r) => r[0])), y = Math.min(...rs.map((r) => r[1]));
+      const w = Math.max(...rs.map((r) => r[0] + r[2])) - x, h = Math.max(...rs.map((r) => r[1] + r[3])) - y;
+      return rf.fitBounds({ x, y, width: w, height: h }, { padding: 0.04, duration });
+    },
+    [geo, rf, absOf],
+  );
+  useEffect(() => {
+    if (placed) return;
+    if (!flyTo) fitAll();
+    setPlaced(true);
+  }, [placed, fitAll]); // eslint-disable-line react-hooks/exhaustive-deps
+
   /** Show these blocks, at least at `minLevel` (the zoom where that level starts). */
   const show = useCallback(
     (ids: string[], minLevel = 1) => {

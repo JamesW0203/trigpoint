@@ -92,7 +92,8 @@ export function App() {
       if (r.kind !== "module" || !(r.edges ?? 0)) return;
       // a cached result whose edges the map already has needs nothing; otherwise the edges were
       // written after the map loaded (just now, or while nothing watched): reload, the geometry stays
-      const inModule = new Set(overview?.symbols.filter((x) => x.module === r.target).map((x) => x.id));
+      // (a file without classes or functions has one block, its top-level code)
+      const inModule = new Set([`${r.target}#<top>`, ...(overview?.symbols.filter((x) => x.module === r.target).map((x) => x.id) ?? [])]);
       const shown =
         overview?.edges.some((e) => (e.source === r.target || e.target === r.target) && (e.calls.inferred ?? 0) > 0) ||
         overview?.symbol_edges.some((e) => (inModule.has(e.source) || inModule.has(e.target)) && (e.tiers.inferred ?? 0) > 0);
@@ -289,7 +290,7 @@ export function App() {
           <div className="tab-body">
             {tab === "detail" &&
               (selection.length > 1 ? (
-                <SelectionPanel ids={selection} onPick={setSelected} onAsk={() => ask(selection)} />
+                <SelectionPanel ids={selection} onPick={pick} onAsk={() => ask(selection)} />
               ) : selectedGroup && overview ? (
                 <GroupPanel group={selectedGroup} overview={overview} onPick={pick} ai={aiBox(selectedGroup.id)} />
               ) : selectedModule ? (
