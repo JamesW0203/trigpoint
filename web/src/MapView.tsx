@@ -17,7 +17,8 @@ import {
   useStore,
   useStoreApi,
 } from "@xyflow/react";
-import { api, type AiNoteRow, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
+import { api, type AiNoteRow, type ChangeStatus, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
+import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
 import { canScroll, scrolls } from "./scroll";
 import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
@@ -65,7 +66,12 @@ type MapData = {
   members?: SymbolRow[];
   /** a block that was dragged away from its home */
   moved?: boolean;
+  /** what the comparison did to it, when comparing: drawn as a coloured glow */
+  change?: ChangeStatus;
 } & Record<string, unknown>;
+
+/** The classes that make a changed node glow in its change's colour. */
+const chg = (d: MapData) => (d.change ? ` chg chg-${d.change}` : "");
 type MapNode = Node<MapData>;
 
 const Handles = () => (
@@ -134,7 +140,7 @@ const Frame = memo(function Frame({ data, selected }: NodeProps<MapNode>) {
   const meta = g.kind === "file" ? `${fmt(g.loc)} 行${nf ? ` · ${nf} 个函数/类` : ""}` : `${fmt(g.loc)} 行`;
   return (
     <div
-      className={`frame frame-${g.kind} ${g.parent ? "" : "frame-top"} ${selected ? "sel" : ""}`}
+      className={`frame frame-${g.kind} ${g.parent ? "" : "frame-top"} ${selected ? "sel" : ""}${chg(data)}`}
       style={{ "--c": color, "--head": `${st.head}px`, "--pad": `${st.pad}px` } as CSSProperties}
     >
       <div className="frame-head" title={[g.full ?? g.mod?.file, ai?.summary && `AI：${ai.summary}`].filter(Boolean).join("\n")}>
@@ -154,7 +160,7 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
   const isFile = g.kind === "file";
   const m = g.mod;
   return (
-    <div className={`item item-${g.kind} ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}`} style={{ "--c": color } as CSSProperties}>
+    <div className={`item item-${g.kind} ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${chg(data)}`} style={{ "--c": color } as CSSProperties}>
       <Shadows rects={data.shadows} color={color} />
       <Screen>
         <div className="item-head">
@@ -171,7 +177,9 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
         </div>
         <Scroll className="item-body">
           <div className="item-meta">
-            {isFile && m
+            {isFile && m?.deleted
+              ? `已删除 · 原来 ${fmt(m.loc)} 行`
+              : isFile && m
               ? `${fmt(m.loc)} 行 · ${m.classes ? `${m.classes} 类 · ` : ""}${m.functions} 函数`
               : `${g.children.length} 项 · ${fmt(g.loc)} 行`}
           </div>
@@ -248,7 +256,7 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
   const room = Math.floor((g.h - CARD_HEAD) / LINE);
   const html = useMemo(() => (lines ? highlight(lines.slice(0, room).join("\n"), (data.lang as string) ?? "") : ""), [lines, room, data.lang]);
   return (
-    <div className={`block ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}`} style={{ "--c": k.color } as CSSProperties}>
+    <div className={`block ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
       {lines && <pre className="block-mini" dangerouslySetInnerHTML={{ __html: html }} />}
       <Screen>
         <div className="block-head">
@@ -281,7 +289,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   const shown = lines || null;
   const html = useMemo(() => (shown ? highlight(shown.join("\n"), (data.lang as string) ?? "") : ""), [shown, data.lang]);
   return (
-    <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}`} style={{ "--c": k.color } as CSSProperties}>
+    <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
       <div className="code-tab">
         <b style={{ color: k.color }}>{k.icon}</b>
         <span className="mono">{g.label}</span>
@@ -289,7 +297,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
       </div>
       <Scroll className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
-        {shown ? <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} /> : <pre className="code-text muted">{!legible ? "" : lines === false ? "无法读取这个文件（可能已删除或移动，重新索引后再看）" : "加载代码…"}</pre>}
+        {shown ? <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} /> : <pre className="code-text muted">{!legible ? "" : data.change === "deleted" ? "这个文件被删掉了：在左边文件树里点它，可以看删掉前的内容" : lines === false ? "无法读取这个文件（可能已删除或移动，重新索引后再看）" : "加载代码…"}</pre>}
       </Scroll>
       <Handles />
     </div>
@@ -482,6 +490,9 @@ function TheMap({
     return { color, members, lang, file, ai };
   }, [geo, overview]);
 
+  // ---- what the comparison changed, per folder, file and block (once per map) -----------------
+  const changes = useMemo(() => mapChanges(geo, overview.comparison), [geo, overview]);
+
   // ---- the nodes of this level (only when the level or the map changes) -------------------
   const laid = useMemo(() => {
     const ir = itemRank(level);
@@ -491,6 +502,7 @@ function TheMap({
       const item = isItem(g, ir);
       const color = extra.color.get(id)!;
       const ai = extra.ai.get(id);
+      const change = changes.get(id);
       const base = {
         id,
         position: { x: g.x, y: g.y },
@@ -500,11 +512,11 @@ function TheMap({
         style: { width: g.w, height: g.h },
       };
       if (!item) {
-        out.push({ ...base, type: "frame", data: { g, color, ai }, zIndex: -1 });
+        out.push({ ...base, type: "frame", data: { g, color, ai, change }, zIndex: -1 });
         g.children.forEach(visit);
         return;
       }
-      const data: MapData = { g, color, ai };
+      const data: MapData = { g, color, ai, change };
       if (g.kind === "block") {
         data.indexedAt = overview.summary.indexed_at;
         data.members = extra.members.get(id);
@@ -539,7 +551,7 @@ function TheMap({
     };
     geo.roots.forEach(visit);
     return out;
-  }, [geo, level, extra, overview]);
+  }, [geo, level, extra, overview, changes]);
 
   const byId = useMemo(() => new Map(laid.map((n) => [n.id, n])), [laid]);
   // the app knows a file's top-level-code block as the file itself: where the file is a frame

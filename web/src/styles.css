@@ -390,3 +390,101 @@ aside {
 .ladder.locked { border-color: var(--accent); }
 .ladder.locked .knob { background: var(--panel); }
 .ladder .cap { grid-column: 1 / -1; font-size: 11px; color: var(--muted); margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+
+/* ---- the explorer: files, branch and comparison (left sidebar) -------------------------- */
+:root { --chg-added: #1f9d4a; --chg-modified: #e07b00; --chg-deleted: #d42f2f; }
+@media (prefers-color-scheme: dark) {
+  :root { --chg-added: #3fb950; --chg-modified: #f2a33a; --chg-deleted: #f85149; }
+}
+.explorer {
+  width: 264px; flex: none; display: flex; flex-direction: column; min-height: 0; position: relative;
+  background: var(--panel); border-right: 1px solid var(--line);
+}
+.ex-section { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
+.ex-row { display: flex; align-items: center; gap: 6px; }
+.ex-branch {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 4px 8px; text-align: left;
+  border-radius: 6px; border: 1px solid var(--line); background: var(--bg);
+}
+.ex-branch:hover:not(:disabled) { border-color: var(--accent); }
+.ex-branch-icon { color: var(--accent); }
+.ex-branch-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px ui-monospace, Menlo, monospace; }
+.ex-dirty { color: var(--chg-modified); font-size: 12px; white-space: nowrap; cursor: help; }
+.ex-actions button { flex: 1; padding: 4px 6px; font-size: 12px; border-radius: 6px; border: 1px solid var(--line); background: none; }
+.ex-actions button:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); }
+.ex-compare { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.ex-compare-head { display: flex; align-items: flex-start; gap: 6px; }
+.ex-compare-label {
+  flex: 1; font-size: 12px; font-weight: 600; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.ex-x { background: none; border: 0; padding: 0 2px; color: var(--muted); }
+.ex-x:hover { color: var(--text); }
+.ex-counts { display: flex; flex-wrap: wrap; gap: 8px; font: 12px ui-monospace, Menlo, monospace; }
+.ex-only { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.ex-busy { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.ex-title {
+  display: flex; justify-content: space-between; padding: 8px 12px 4px;
+  font-size: 11px; font-weight: 700; letter-spacing: .5px; color: var(--muted);
+}
+.ex-tree { flex: 1; overflow: auto; padding-bottom: 12px; }
+.ex-item {
+  display: flex; align-items: center; gap: 4px; width: 100%; height: 22px; padding-right: 10px;
+  border: 0; border-left: 2px solid transparent; background: none; text-align: left; white-space: nowrap;
+}
+.ex-item:hover { background: color-mix(in srgb, var(--muted) 12%, transparent); }
+.ex-item.on {
+  background: var(--accent-soft); border-left-color: var(--accent);
+  box-shadow: inset 0 0 14px color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.ex-chev { flex: none; width: 12px; font-size: 10px; color: var(--muted); }
+.ex-name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.ex-letter { flex: none; font: 700 11px ui-monospace, Menlo, monospace; }
+.ex-gone .ex-name { text-decoration: line-through; }
+.chg-text-added { color: var(--chg-added); }
+.chg-text-modified { color: var(--chg-modified); }
+.chg-text-deleted { color: var(--chg-deleted); }
+.change-note { margin: 6px 0; font-size: 12px; }
+.banner-x { float: right; background: none; border: 0; padding: 0 0 0 8px; color: inherit; }
+
+/* a filterable list in a popover, like VS Code's quick pick */
+.quickpick {
+  position: absolute; top: 100%; left: 8px; z-index: 60; width: 440px; max-width: calc(100vw - 24px);
+  display: flex; flex-direction: column; gap: 4px; padding: 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 32px rgb(0 0 0 / .2);
+}
+.quickpick input {
+  width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--accent); outline: none;
+  background: var(--bg); color: var(--text); font: inherit;
+}
+.quickpick ul { list-style: none; margin: 0; padding: 0; max-height: min(60vh, 460px); overflow: auto; }
+.qp-group { padding: 6px 8px 2px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.qp-item { display: flex; flex-direction: column; width: 100%; padding: 4px 8px; border: 0; border-radius: 5px; background: none; text-align: left; }
+.qp-item.on { background: var(--accent-soft); }
+.qp-label { display: flex; align-items: baseline; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.qp-label small { padding: 0 4px; font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; }
+.qp-current { color: var(--accent); }
+.qp-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--muted); }
+.qp-note { padding: 8px; font-size: 12px; }
+
+/* ---- what a comparison changed glows in its colour on the map --------------------------- */
+.chg-added { --g: var(--chg-added); }
+.chg-modified { --g: var(--chg-modified); }
+.chg-deleted { --g: var(--chg-deleted); }
+.item.chg, .block.chg, .code-card.chg {
+  border-color: var(--g);
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--g),
+    0 0 calc(22px * var(--inv)) calc(4px * var(--inv)) color-mix(in srgb, var(--g) 55%, transparent);
+}
+.frame.chg {
+  border-color: var(--g);
+  box-shadow: 0 0 calc(26px * var(--inv)) calc(2px * var(--inv)) color-mix(in srgb, var(--g) 40%, transparent);
+}
+/* a deleted file: a ghost where it was */
+.item.chg-deleted, .block.chg-deleted, .code-card.chg-deleted {
+  border-style: dashed; opacity: .78; background: color-mix(in srgb, var(--chg-deleted) 10%, var(--node-bg));
+}
+/* the selection glows as well */
+.item.sel, .block.sel, .code-card.sel {
+  filter: drop-shadow(0 0 calc(10px * var(--inv)) color-mix(in srgb, var(--accent) 70%, transparent));
+}

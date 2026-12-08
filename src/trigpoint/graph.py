@@ -5,8 +5,10 @@ import json
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
+from trigpoint.indexer.discover import language_of
 from trigpoint.indexer.store import IndexStore
 
+DELETED = "deleted:"  # id prefix of a file a comparison deleted (web/src/changes.ts DELETED)
 
 
 def _dir_of(file: str) -> str | None:
@@ -56,13 +58,20 @@ def directories(store: IndexStore, modules: list[dict] | None = None) -> tuple[d
     return groups, placed
 
 
-def overview(store: IndexStore) -> dict:
+def overview(store: IndexStore, deleted_files: list[tuple[str, int]] | None = None) -> dict:
     """Modules (files) as nodes, directories as nested groups — for every language.
+
+    ``deleted_files`` ((path, lines)) are source files a comparison deleted: they come back as
+    empty modules marked ``deleted``, in the directories they were in, so the map can show them.
 
     Clustering is directory-based for now; Leiden clustering will replace the
     groups without changing this payload's shape.
     """
     modules = store.query("SELECT * FROM symbols WHERE kind='module' ORDER BY id")
+    ghosts = [{"id": DELETED + path, "name": PurePosixPath(path).name, "file": path, "doc": "", "loc": lines,
+               "lang": "c" if lang == "c-header" else lang, "deleted": True}
+              for path, lines in deleted_files or [] if (lang := language_of(PurePosixPath(path)))]
+    modules += ghosts
     stats = {r["module"]: r for r in store.query("SELECT * FROM module_stats")}
     kind_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     for r in store.query("SELECT module, kind, COUNT(*) n FROM symbols WHERE kind!='module' GROUP BY module, kind"):
@@ -92,6 +101,7 @@ def overview(store: IndexStore) -> dict:
             "coverage": _coverage(st),
             "parse_error": st["parse_error"],
             "lang": m.get("lang") or "python",
+            "deleted": bool(m.get("deleted")),
         })
     notes = store.ai_notes()
     picks = store.ai_picks()
