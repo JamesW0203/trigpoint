@@ -389,6 +389,7 @@ def cmd_setup_agent(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="trigpoint",
+        allow_abbrev=False,  # --lang is read before parsing (for --help in the chosen language): no --la
         description=tr("把当前仓库变成可交互、可缩放的代码地图。", "Turn the current repository into an interactive, zoomable code map."),
         epilog=tr("子命令：index（只建索引）、precise（精确解析）、setup-agent（预装 Node.js + pi）、doctor（检查环境）",
                   "Subcommands: index (only build the index), precise (precise analysis), setup-agent (install Node.js + pi now), "

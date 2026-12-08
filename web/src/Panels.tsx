@@ -351,7 +351,7 @@ export function AskPanel({
         <p>{status.what_is_sent}</p>
         <p className="muted">{status.runtime_note}</p>
         <p className="muted">
-          agent：{status.backend_label}
+          agent{t("：", ": ")}{status.backend_label}
           {status.runtime.pi_version ? ` ${status.runtime.pi_version}` : ""}
           {status.runtime.source === "local" ? t("（本机）", " (local)") : ""} · {t("模型", "model")} {status.model}.{" "}
           {t("这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。", "This consent is for this repository only and is kept in ~/.trigpoint/config.json.")}

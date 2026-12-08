@@ -140,7 +140,7 @@ const Frame = memo(function Frame({ data, selected }: NodeProps<MapNode>) {
       className={`frame frame-${g.kind} ${g.parent ? "" : "frame-top"} ${selected ? "sel" : ""}`}
       style={{ "--c": color, "--head": `${st.head}px`, "--pad": `${st.pad}px` } as CSSProperties}
     >
-      <div className="frame-head" title={[g.full ?? g.mod?.file, ai?.summary && `AI：${ai.summary}`].filter(Boolean).join("\n")}>
+      <div className="frame-head" title={[g.full ?? g.mod?.file, ai?.summary && `AI${t("：", ": ")}${ai.summary}`].filter(Boolean).join("\n")}>
         <span className={`frame-name ${g.kind === "file" ? "mono" : ""}`}>
           {ai?.title ? <span className="grp-ai">{ai.title}</span> : g.label}
         </span>
@@ -182,7 +182,7 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
                 )
               : t(`${g.children.length} 项 · ${fmt(g.loc)} 行`, `${g.children.length} items · ${fmt(g.loc)} lines`)}
           </div>
-          {(ai?.summary || m?.ai_summary) && <div className="item-ai">AI：{ai?.summary || m?.ai_summary}</div>}
+          {(ai?.summary || m?.ai_summary) && <div className="item-ai">AI{t("：", ": ")}{ai?.summary || m?.ai_summary}</div>}
           {!ai?.summary && m?.doc && <div className="item-doc">{m.doc}</div>}
           {m?.parse_error && <div className="error">{t("解析失败：", "Parse failed: ")}{m.parse_error}</div>}
           <ul className="item-list">
@@ -267,7 +267,7 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
           <small>{nLines(g.loc)}</small>
         </div>
         <Scroll className="block-body">
-          {(s?.ai_summary || data.ai?.summary) && <div className="item-ai">AI：{data.ai?.summary || s?.ai_summary}</div>}
+          {(s?.ai_summary || data.ai?.summary) && <div className="item-ai">AI{t("：", ": ")}{data.ai?.summary || s?.ai_summary}</div>}
           {!!data.members?.length && (
             <ul className="item-list mono block-members">
               {data.members.map((m) => <li key={m.id}>ƒ {m.label}()</li>)}
@@ -462,8 +462,8 @@ function TheMap({
     if (prevLevel.current === level) return;
     prevLevel.current = level;
     setFading(true);
-    const t = setTimeout(() => setFading(false), FADE_MS);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setFading(false), FADE_MS);
+    return () => clearTimeout(timer);
   }, [level]);
 
   // ---- dragged blocks, remembered per repo ---------------------------------

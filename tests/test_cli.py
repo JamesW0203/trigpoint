@@ -25,6 +25,15 @@ def test_lang_switches_and_is_remembered(tmp_path, capsys):
     assert "个模块" in capsys.readouterr().out
 
 
+def test_lang_env_wins_over_the_setting(tmp_path, capsys, monkeypatch):
+    from trigpoint import config
+    config.set_language("zh")
+    monkeypatch.setenv("TRIGPOINT_LANG", "en")
+    assert config.language() == "en"
+    monkeypatch.setenv("TRIGPOINT_LANG", "fr")  # not a language Trigpoint speaks: the setting
+    assert config.language() == "zh"
+
+
 def test_serve_refuses_dir_without_python(tmp_path, capsys):
     assert cli.main([str(tmp_path), "--no-open"]) == 1
 

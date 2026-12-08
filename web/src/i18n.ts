@@ -26,13 +26,14 @@ export const getLang = () => current;
 /** The text in the current language. */
 export const t = (zh: string, en: string) => (current === "en" ? en : zh);
 
+const subscribe = (cb: () => void) => {
+  subs.add(cb);
+  return () => {
+    subs.delete(cb);
+  };
+};
+
 /** Re-render on a language change: memoised components call it (the rest re-render with App). */
 export function useLang(): Lang {
-  return useSyncExternalStore(
-    (cb) => {
-      subs.add(cb);
-      return () => subs.delete(cb);
-    },
-    () => current,
-  );
+  return useSyncExternalStore(subscribe, getLang);
 }

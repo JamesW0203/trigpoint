@@ -18,6 +18,7 @@ const LANG_NAME: Record<string, string> = {
 
 export function App() {
   const lang = useLang();
+  const langSynced = useRef(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   // a request to fly the map to a block (from search, a link in an answer, or a panel)
@@ -47,7 +48,10 @@ export function App() {
 
   const load = useCallback(() => {
     api.status().then((st) => {
-      setLang(st.lang); // the server's setting (the command line may have changed it)
+      // once, when the page opens: the server's setting (the command line may have changed it);
+      // after that the page's own switch decides, so a reload in flight cannot undo a switch
+      if (!langSynced.current) setLang(st.lang);
+      langSynced.current = true;
       setStatus(st);
     }, (e) => setError(String(e)));
     const sent = Date.now();
@@ -71,8 +75,8 @@ export function App() {
     prevPrecise.current = preciseState;
     if ((was === "running" || was === "installing") && preciseState === "done") load();
     if (preciseState !== "running" && preciseState !== "installing") return;
-    const t = setInterval(() => api.status().then(setStatus, () => undefined), 2000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => api.status().then(setStatus, () => undefined), 2000);
+    return () => clearInterval(timer);
   }, [preciseState, load]);
 
   const enablePrecise = useCallback(() => {
@@ -137,8 +141,8 @@ export function App() {
       setHits([]);
       return;
     }
-    const t = setTimeout(() => api.search(query).then(setHits, () => setHits([])), 150);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => api.search(query).then(setHits, () => setHits([])), 150);
+    return () => clearTimeout(timer);
   }, [query]);
 
   /** Navigate to any id: fly the map there and select it. */
@@ -364,7 +368,8 @@ function LangSwitch({ lang }: { lang: Lang }) {
       title={t("Switch to English (page, messages, command line and AI summaries)", "切换到中文（页面、提示、命令行和 AI 摘要）")}
       onClick={() => {
         setLang(other);
-        api.setLang(other).catch(() => undefined); // the page still switches; the server keeps its language
+        // show the language that took effect (TRIGPOINT_LANG on the server wins over the switch)
+        api.setLang(other).then((r) => setLang(r.lang), () => undefined);
       }}
     >
       <span className={lang === "zh" ? "on" : ""}>中</span>

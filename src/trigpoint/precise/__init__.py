@@ -430,7 +430,7 @@ def run_precise(root: Path, store, state_dir: Path, progress=None, allow_cmake: 
             except Exception as e:  # incl. OSError (noexec home, missing libraries): keep the others
                 errors["scip-clang"] = str(e)
         if errors and not ran:  # nothing worked: report it, store nothing, retry next time
-            raise PreciseError("；".join(f"{k}：{v}" for k, v in errors.items()))
+            raise PreciseError(tr("；", "; ").join(f"{k}{tr('：', ': ')}{v}" for k, v in errors.items()))
         if progress:
             progress(tr("把 SCIP 结果对到调用点上", "Matching SCIP results to call sites"))
         sites, stats = apply_scip(root, store, [o for o in outputs if o.exists()])
