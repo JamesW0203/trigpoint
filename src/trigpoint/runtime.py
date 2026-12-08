@@ -1,18 +1,20 @@
-"""Provision the agent runtime: Node.js and the pi coding agent.
+"""Provision Node.js programs: the TypeScript analyser and the pi coding agent.
 
-pi is a Node program (needs Node >= 22.19). To keep `trigpoint` zero-setup:
+Both run on Node. To keep `trigpoint` zero-setup:
 
 1. Use the system Node if it is new enough (or ``TRIGPOINT_NODE``).
 2. Otherwise download an official portable Node build from nodejs.org into
    ``~/.trigpoint/runtime``, verified against the release's SHA256SUMS.
-3. Install pi there with ``npm ci`` from a lockfile shipped inside this
-   package, so every user gets the exact same pi and dependency versions.
+3. Install the program there with ``npm ci`` from a lockfile shipped inside
+   this package, so every user gets the exact same versions.
 
-Nothing is downloaded until the user turns the agent on.
+TypeScript is installed the first time a repository with TS/JS files is
+mapped; pi only when the user turns the agent on.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import shutil
@@ -29,8 +31,14 @@ from trigpoint import config
 
 NODE_VERSION = "24.22.3"  # LTS "Krypton"
 MIN_NODE = (22, 19, 0)  # required by pi
+MIN_NODE_FOR_TYPESCRIPT = (14, 17, 0)  # required by typescript 5.9
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 NODE_DIST = os.environ.get("TRIGPOINT_NODE_MIRROR", "https://nodejs.org/dist").rstrip("/")
+PI_LOCKFILE_DIR = "pi_runtime"
+TYPESCRIPT_LOCKFILE_DIR = "adapters/typescript/runtime"
+
+# Downloading Node or running npm ci from two threads at once would race on the same directories.
+_install_lock = threading.Lock()
 
 
 class RuntimeSetupError(RuntimeError):
@@ -43,10 +51,17 @@ def runtime_dir() -> Path:
     return p
 
 
+def _locked_version(lockfile_dir: str, package: str) -> str:
+    manifest = json.loads(resources.files("trigpoint").joinpath(f"{lockfile_dir}/package.json").read_text())
+    return manifest["dependencies"][package]
+
+
 def pi_version() -> str:
-    import json
-    pkg = json.loads(resources.files("trigpoint").joinpath("pi_runtime/package.json").read_text())
-    return pkg["dependencies"][PI_PACKAGE]
+    return _locked_version(PI_LOCKFILE_DIR, PI_PACKAGE)
+
+
+def typescript_version() -> str:
+    return _locked_version(TYPESCRIPT_LOCKFILE_DIR, "typescript")
 
 
 # --------------------------------------------------------------------------- #
@@ -94,8 +109,8 @@ def _node_in(d: Path) -> Path:
     return d / "node.exe" if platform.system() == "Windows" else d / "bin" / "node"
 
 
-def find_node() -> Path | None:
-    """A usable Node binary, without downloading anything."""
+def find_node(minimum: tuple[int, int, int] = MIN_NODE) -> Path | None:
+    """A Node binary at least ``minimum``, without downloading anything."""
     candidates = []
     if os.environ.get("TRIGPOINT_NODE"):
         candidates.append(Path(os.environ["TRIGPOINT_NODE"]))
@@ -108,7 +123,7 @@ def find_node() -> Path | None:
         candidates.append(Path(found))
     for c in candidates:
         v = node_version(c)
-        if v and v >= MIN_NODE:
+        if v and v >= minimum:
             return c
     return None
 
@@ -140,6 +155,11 @@ def _download(url: str, dest: Path, progress=None) -> None:
 
 
 def download_node(progress=None) -> Path:
+    with _install_lock:
+        return _download_node(progress)
+
+
+def _download_node(progress=None) -> Path:
     tag, ext = _platform_tag()
     name = f"node-v{NODE_VERSION}-{tag}"
     target = runtime_dir() / name
@@ -171,6 +191,63 @@ def download_node(progress=None) -> Path:
 
 
 # --------------------------------------------------------------------------- #
+# programs installed from a shipped lockfile
+# --------------------------------------------------------------------------- #
+
+def _is_installed(target: Path, entry: Path) -> bool:
+    return (target / ".ready").exists() and entry.exists()
+
+
+def _install_locked(node: Path, lockfile_dir: str, target: Path, entry: Path, label: str, progress=None) -> Path:
+    """``npm ci`` the lockfile shipped in ``lockfile_dir`` into ``target``; ``entry`` must exist afterwards."""
+    with _install_lock:
+        if _is_installed(target, entry):
+            return entry
+        if target.exists():
+            shutil.rmtree(target)  # a previous attempt was interrupted
+        target.mkdir(parents=True)
+        src = resources.files("trigpoint").joinpath(lockfile_dir)
+        for f in ("package.json", "package-lock.json"):
+            (target / f).write_text(src.joinpath(f).read_text())
+        if progress:
+            progress(f"安装 {label}")
+        env = {**os.environ, "PATH": f"{Path(node).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
+        proc = subprocess.run(
+            [*npm_command(node), "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+            cwd=target, env=env, capture_output=True, text=True,
+        )
+        if proc.returncode != 0 or not entry.exists():
+            tail = (proc.stderr or proc.stdout).strip().splitlines()[-5:]
+            raise RuntimeSetupError(f"安装 {label} 失败：" + " / ".join(tail))
+        (target / ".ready").write_text(label)
+        return entry
+
+
+# --------------------------------------------------------------------------- #
+# TypeScript (the analyser for TS/JS repositories)
+# --------------------------------------------------------------------------- #
+
+def typescript_dir() -> Path:
+    return runtime_dir() / f"typescript-{typescript_version()}"
+
+
+def typescript_package() -> Path:
+    return typescript_dir() / "node_modules" / "typescript"
+
+
+def typescript_installed() -> bool:
+    return _is_installed(typescript_dir(), typescript_package() / "package.json")
+
+
+def ensure_typescript(progress=None) -> tuple[Path, Path]:
+    """(Node binary, typescript package directory), installing them on first use."""
+    node = find_node(MIN_NODE_FOR_TYPESCRIPT) or download_node(progress)
+    _install_locked(node, TYPESCRIPT_LOCKFILE_DIR, typescript_dir(), typescript_package() / "package.json",
+                    f"TypeScript {typescript_version()}（首次约 10 秒）", progress)
+    return node, typescript_package()
+
+
+# --------------------------------------------------------------------------- #
 # pi
 # --------------------------------------------------------------------------- #
 
@@ -183,31 +260,11 @@ def pi_cli() -> Path:
 
 
 def pi_installed() -> bool:
-    return (pi_dir() / ".ready").exists() and pi_cli().exists()
+    return _is_installed(pi_dir(), pi_cli())
 
 
 def install_pi(node: Path, progress=None) -> Path:
-    if pi_installed():
-        return pi_cli()
-    d = pi_dir()
-    if d.exists():
-        shutil.rmtree(d)  # a previous attempt was interrupted
-    d.mkdir(parents=True)
-    src = resources.files("trigpoint").joinpath("pi_runtime")
-    for f in ("package.json", "package-lock.json"):
-        (d / f).write_text(src.joinpath(f).read_text())
-    if progress:
-        progress(f"安装 pi {pi_version()}（首次约 1–2 分钟）")
-    env = {**os.environ, "PATH": f"{Path(node).parent}{os.pathsep}{os.environ.get('PATH', '')}"}
-    proc = subprocess.run(
-        [*npm_command(node), "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
-        cwd=d, env=env, capture_output=True, text=True,
-    )
-    if proc.returncode != 0 or not pi_cli().exists():
-        tail = (proc.stderr or proc.stdout).strip().splitlines()[-5:]
-        raise RuntimeSetupError("安装 pi 失败：" + " / ".join(tail))
-    (d / ".ready").write_text(pi_version())
-    return pi_cli()
+    return _install_locked(node, PI_LOCKFILE_DIR, pi_dir(), pi_cli(), f"pi {pi_version()}（首次约 1–2 分钟）", progress)
 
 
 # --------------------------------------------------------------------------- #

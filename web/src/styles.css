@@ -121,9 +121,18 @@ aside {
 .react-flow__node-classgroup .grp { border-style: dashed; background: transparent; }
 
 .mod {
-  width: 184px; height: 66px; padding: 7px 10px; border-radius: 8px; background: var(--node-bg);
+  width: 200px; height: 70px; padding: 7px 10px; border-radius: 8px; background: var(--node-bg);
   border: 1px solid var(--line); box-shadow: 0 1px 2px rgba(0,0,0,.05); transition: opacity .15s;
 }
+.mod.pkg { border-width: 1.5px; }
+.mod-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.lang {
+  display: inline-block; margin-right: 6px; padding: 0 4px; border-radius: 3px;
+  font-size: 10px; font-weight: 700; vertical-align: 1px;
+}
+.lang-python { background: rgba(55, 118, 171, .16); color: #3776ab; }
+.lang-typescript { background: rgba(49, 120, 198, .16); color: #3178c6; }
+.lang-javascript { background: rgba(214, 170, 0, .2); color: #a07b00; }
 .mod.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .mod.dim, .sym.dim { opacity: 0.3; }
 .mod.err { border-color: var(--error); }
@@ -145,8 +154,9 @@ aside {
   font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent);
 }
 .kind-class .badge { background: #f3e8d4; color: #9a6400; }
-.kind-external { border-style: dashed; color: var(--muted); }
-.kind-external .badge { background: transparent; color: var(--muted); }
+.kind-object .badge { background: #e3f1e6; color: #2f7a43; }
+.kind-external, .kind-package { border-style: dashed; color: var(--muted); }
+.kind-external .badge, .kind-package .badge { background: transparent; color: var(--muted); }
 
 /* panels */
 .detail { padding: 14px 16px; }

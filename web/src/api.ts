@@ -1,4 +1,5 @@
 export type Tier = "resolved" | "ambiguous" | "inferred";
+export type Language = "python" | "typescript" | "javascript";
 
 export interface CallSites {
   resolved: number;
@@ -9,11 +10,14 @@ export interface CallSites {
 
 export interface Summary {
   root: string;
-  indexed_at: number;
-  counts: Record<string, number>;
+  scanned_at: number;
+  counts: { packages: number; files: number; class: number; function: number; method: number; object: number };
+  languages: Partial<Record<Language, number>>;
+  analyzed_files: number;
   call_sites: CallSites;
   coverage: number | null;
-  parse_errors: { module: string; parse_error: string }[];
+  parse_errors: { file: string; error: string }[];
+  has_python_packages: boolean;
 }
 
 export interface AgentRuntime {
@@ -41,28 +45,8 @@ export interface Status {
   agent: AgentStatus;
 }
 
-export interface Group {
-  id: string;
-  label: string;
-  full: string;
-  parent: string | null;
-}
-
-export interface ModuleNode {
-  id: string;
-  label: string;
-  group: string | null;
-  file: string;
-  loc: number;
-  doc: string;
-  classes: number;
-  functions: number;
-  call_sites: CallSites;
-  coverage: number | null;
-  parse_error: string;
-}
-
-export interface OverviewEdge {
+/** Edges between packages or files: how many imports, inheritances and calls they sum up. */
+export interface MapEdge {
   id: string;
   source: string;
   target: string;
@@ -72,11 +56,67 @@ export interface OverviewEdge {
   calls: Record<Tier, number>;
 }
 
+export interface PackageNode {
+  id: string;
+  label: string;
+  kind: "npm" | "python" | "root";
+  files: number;
+  analyzed_files: number;
+  loc: number;
+  languages: Partial<Record<Language, number>>;
+  classes: number;
+  functions: number;
+  call_sites: CallSites;
+  coverage: number | null;
+  parse_errors: number;
+}
+
 export interface Overview {
-  groups: Group[];
-  nodes: ModuleNode[];
-  edges: OverviewEdge[];
+  nodes: PackageNode[];
+  edges: MapEdge[];
   summary: Summary;
+}
+
+export interface Group {
+  id: string;
+  label: string;
+  full: string;
+  parent: string | null;
+}
+
+export interface FileNode {
+  id: string;
+  label: string;
+  group: string | null;
+  file: string;
+  language: Language;
+  package: string;
+  loc: number;
+  doc: string;
+  classes: number;
+  functions: number;
+  analyzed: boolean;
+  call_sites: CallSites;
+  coverage: number | null;
+  parse_error: string;
+  analysis_error: string;
+}
+
+/** Another package, standing in for all the edges into or out of it. */
+export interface PackageRef {
+  id: string; // "pkg:<package id>"
+  label: string;
+  kind: "package";
+  package: string;
+  direction: "in" | "out";
+}
+
+export interface PackageView {
+  package: PackageNode;
+  groups: Group[];
+  nodes: FileNode[];
+  external: PackageRef[];
+  edges: MapEdge[];
 }
 
 export interface SymNode {
@@ -94,7 +134,7 @@ export interface ExternalNode {
   id: string;
   label: string;
   kind: "external";
-  module: string;
+  module: string; // the file it lives in
   direction: "in" | "out";
 }
 
@@ -108,7 +148,7 @@ export interface SymEdge {
 }
 
 export interface ModuleView {
-  module: { id: string; file: string; doc: string; loc: number; coverage: number | null; call_sites: CallSites | null };
+  module: FileNode;
   nodes: SymNode[];
   external: ExternalNode[];
   edges: SymEdge[];
@@ -125,14 +165,16 @@ export interface SymbolDetail {
   id: string;
   kind: string;
   name: string;
-  module: string;
   file: string;
+  package: string | null;
+  language: Language;
   line: number;
   end_line: number;
   loc: number;
   doc: string;
   signature: string;
   code: string;
+  calls_analyzed: boolean;
   callers: Neighbor[];
   callees: Neighbor[];
 }
@@ -141,9 +183,9 @@ export interface SearchHit {
   id: string;
   kind: string;
   name: string;
-  module: string;
   file: string;
   line: number;
+  language: Language;
 }
 
 export type AgentEvent =
@@ -152,6 +194,15 @@ export type AgentEvent =
   | { type: "status"; text: string }
   | { type: "done"; aborted?: boolean }
   | { type: "error"; message: string };
+
+/** `src/a.ts::Foo.bar` -> `src/a.ts`; a file id is its own file. */
+export const fileOf = (id: string) => id.split("::")[0];
+
+/** `src/a.ts::Foo.bar` -> `Foo.bar · a.ts`; a file id stays a path. */
+export function shortLabel(id: string): string {
+  const [file, qual] = id.split("::");
+  return qual ? `${qual} · ${file.split("/").pop()}` : file;
+}
 
 async function get<T>(url: string): Promise<T> {
   const r = await fetch(url);
@@ -174,8 +225,10 @@ const enc = encodeURIComponent;
 export const api = {
   status: () => get<Status>("/api/status"),
   overview: () => get<Overview>("/api/overview"),
-  module: (id: string) => get<ModuleView>(`/api/module/${enc(id)}`),
-  symbol: (id: string) => get<SymbolDetail>(`/api/symbol/${enc(id)}`),
+  /** Opening a package computes its call graph on first use (can take a moment). */
+  package: (id: string) => get<PackageView>(`/api/package?id=${enc(id)}`),
+  module: (id: string) => get<ModuleView>(`/api/module?id=${enc(id)}`),
+  symbol: (id: string) => get<SymbolDetail>(`/api/symbol?id=${enc(id)}`),
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}`),
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),
   consent: () => post<AgentStatus>("/api/agent/consent"),

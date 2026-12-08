@@ -1,0 +1,1 @@
+{ "name": "@demo/api", "dependencies": { "@demo/shared": "*", "express": "^4.0.0" } }
