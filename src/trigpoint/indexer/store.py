@@ -180,11 +180,9 @@ class IndexStore:
         internal = tiers["resolved"] + tiers["ambiguous"] + tiers["unresolved"]
         errors = self.query("SELECT module, parse_error FROM module_stats WHERE parse_error != ''")
         # Python files but no __init__.py anywhere: every file is its own top-level module
-        no_packages = self.query(
-            "SELECT COUNT(*) n FROM symbols WHERE kind='module' AND lang='python'"
-        )[0]["n"] > 0 and not self.query(
+        no_packages = bool(self.query("SELECT 1 FROM module_stats WHERE lang='python' LIMIT 1")) and not self.query(
             "SELECT 1 FROM symbols WHERE kind='module' AND lang='python' "
-            "AND (file='__init__.py' OR file LIKE '%/__init__.py') LIMIT 1"
+            "AND (file='__init__.py' OR file GLOB '*/__init__.py') LIMIT 1"
         )
         languages = []
         for r in self.query(

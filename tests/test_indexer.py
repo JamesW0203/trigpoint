@@ -111,3 +111,14 @@ def test_star_imports_of_missing_modules_stay_cheap(tmp_path, monkeypatch):
     r = index_repository(tmp_path)
     assert ("pkg.use.run", "pkg.real.helper", "resolved") in edges_of(r, "calls")
     assert calls < 500
+
+
+def test_star_import_cycles_end(tmp_path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "a.py").write_text("from pkg.b import *\n")
+    (pkg / "b.py").write_text("from pkg.a import *\n")
+    (pkg / "use.py").write_text("from pkg.a import nothing\n\n\ndef run():\n    nothing()\n")
+    r = index_repository(tmp_path)  # must not recurse forever
+    assert not any(e.src == "pkg.use.run" for e in r.edges if e.kind == "calls" and e.tier == "resolved")
