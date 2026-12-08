@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import threading
 from importlib import resources
 from pathlib import Path
 
@@ -12,10 +11,9 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from trigpoint import __version__, config, graph
-from trigpoint.agent import Agent, AgentUnavailable
-from trigpoint.indexer import IndexStore, index_repository
-from trigpoint.indexer.python_ast import file_signature
+from trigpoint import __version__, config
+from trigpoint.agent import AgentUnavailable
+from trigpoint.project import Project
 
 WEB_DIST = Path(str(resources.files("trigpoint"))) / "web" / "dist"
 
@@ -31,26 +29,6 @@ class Ask(BaseModel):
     focus: str | None = None
 
 
-class Project:
-    """One analysed repository: its index and the agent over it."""
-
-    def __init__(self, root: Path):
-        self.root = root.resolve()
-        self.store = IndexStore(config.project_dir(self.root) / "index.db")
-        self.agent = Agent(self.store, self.root)
-        if config.has_consent(self.root):
-            self.agent.runtime.prepare_async()  # no-op once Node + pi are installed
-        self._reindex_lock = threading.Lock()
-
-    def ensure_index(self, force: bool = False, progress=None) -> bool:
-        """Re-index when any .py file changed. Returns True if it re-indexed."""
-        with self._reindex_lock:
-            if not force and self.store.is_fresh(file_signature(self.root)):
-                return False
-            self.store.replace(index_repository(self.root, progress=progress))
-            return True
-
-
 def _require_local_header(request: Request) -> None:
     # A custom header forces a CORS preflight, which this server never grants,
     # so other web pages in the browser can't trigger POSTs (e.g. agent calls).
@@ -58,44 +36,50 @@ def _require_local_header(request: Request) -> None:
         raise HTTPException(403, "missing X-Trigpoint header")
 
 
+def _found(payload, what: str, key: str):
+    if payload is None:
+        raise HTTPException(404, f"unknown {what} {key}")
+    return payload
+
+
 def create_app(project: Project) -> FastAPI:
+    codemap = project.codemap
     app = FastAPI(title="Trigpoint", version=__version__, docs_url=None, redoc_url=None)
-    app.router.on_shutdown.append(project.agent.shutdown)
+    app.router.on_shutdown.append(project.close)
     # Only answer to localhost names (guards against DNS rebinding).
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
     @app.get("/api/status")
     def status():
         return {"version": __version__, "root": str(project.root), "name": project.root.name,
-                "summary": project.store.summary(), "agent": project.agent.status()}
+                "summary": codemap.summary(), "agent": project.agent.status()}
 
     @app.get("/api/overview")
     def overview():
-        return graph.overview(project.store)
+        return codemap.overview()
 
-    @app.get("/api/module/{module}")
-    def module(module: str):
-        view = graph.module_view(project.store, module)
-        if view is None:
-            raise HTTPException(404, f"unknown module {module}")
-        return view
+    # Opening a package (or a file or symbol in it) computes its call graph on first use.
+    @app.get("/api/package")
+    def package(id: str):
+        return _found(codemap.package(id), "package", id)
 
-    @app.get("/api/symbol/{sid}")
-    def symbol(sid: str):
-        d = graph.symbol_detail(project.store, project.root, sid)
-        if d is None:
-            raise HTTPException(404, f"unknown symbol {sid}")
-        return d
+    @app.get("/api/module")
+    def module(id: str):
+        return _found(codemap.module(id), "file", id)
+
+    @app.get("/api/symbol")
+    def symbol(id: str):
+        return _found(codemap.symbol(id), "symbol", id)
 
     @app.get("/api/search")
     def search(q: str = ""):
-        return graph.search(project.store, q)
+        return codemap.search(q)
 
     @app.post("/api/reindex")
     def reindex(request: Request):
         _require_local_header(request)
-        changed = project.ensure_index()
-        return {"reindexed": changed, "summary": project.store.summary()}
+        changed = codemap.refresh()
+        return {"reindexed": changed, "summary": codemap.summary()}
 
     @app.post("/api/agent/consent")
     def consent(request: Request):

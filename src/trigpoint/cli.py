@@ -1,10 +1,11 @@
-"""`trigpoint` command: index the current repo, start the local server and agent, open the map.
+"""`trigpoint` command: map the current repo, start the local server and agent, open the map.
 
-    trigpoint [PATH]          index + serve + open browser (the default)
-    trigpoint index [PATH]    only (re)build the index and print a summary
-    trigpoint set-key         store your Anthropic API key for the agent
-    trigpoint setup-agent     download/install Node.js + pi now instead of on first use
-    trigpoint doctor          check the environment
+    trigpoint [PATH]               map + serve + open browser (the default)
+    trigpoint index [PATH]         only (re)build the map and print a summary
+    trigpoint index --calls [PATH] also compute every call graph now (normally done per package, on demand)
+    trigpoint set-key              store your Anthropic API key for the agent
+    trigpoint setup-agent          download/install Node.js + pi now instead of on first use
+    trigpoint doctor               check the environment
 """
 from __future__ import annotations
 
@@ -24,10 +25,11 @@ from trigpoint import __version__, config
 
 DEFAULT_PORT = 7420
 SUBCOMMANDS = {"index", "set-key", "doctor", "serve", "setup-agent"}
-NO_PACKAGE_WARNING = (
+NO_PYTHON_PACKAGE_WARNING = (
     "没有找到 Python package：根目录和子目录里都没有 __init__.py。"
     "每个 .py 文件都会被当成独立的顶层模块，目录之间的 import 可能解析不出来。"
 )
+LANGUAGE_LABEL = {"python": "Python", "typescript": "TypeScript", "javascript": "JavaScript"}
 
 
 # --------------------------------------------------------------------------- #
@@ -40,22 +42,38 @@ def _c(code: str, text: str) -> str:
     return f"\033[{code}m{text}\033[0m"
 
 
-def _progress(stage: str, i: int, n: int) -> None:
-    if not sys.stdout.isatty():
-        return
-    label = "解析" if stage == "parse" else "解析调用"
-    sys.stdout.write(f"\r  {label} {i}/{n}   ")
-    sys.stdout.flush()
-    if i == n:
-        sys.stdout.write("\r" + " " * 40 + "\r")
+def _progress(message: str) -> None:
+    """One self-overwriting status line on a terminal; silent otherwise."""
+    if sys.stdout.isatty():
+        sys.stdout.write(f"\r\033[K  {message}")
+        sys.stdout.flush()
+
+
+def _clear_progress() -> None:
+    if sys.stdout.isatty():
+        sys.stdout.write("\r\033[K")
+        sys.stdout.flush()
+
+
+def _percent(value: float | None) -> str:
+    return f"{value * 100:.0f}%" if value is not None else "—"
 
 
 def _summary_line(summary: dict) -> str:
     c = summary["counts"]
-    n_sym = sum(v for k, v in c.items() if k != "module")
-    cov = summary["coverage"]
-    cov_txt = f"{cov * 100:.0f}%" if cov is not None else "—"
-    return f"{c.get('module', 0)} 个模块 · {n_sym} 个符号 · 调用边解析率 {cov_txt}"
+    symbols = c["class"] + c["function"] + c["method"] + c["object"]
+    languages = " · ".join(f"{LANGUAGE_LABEL.get(k, k)} {n}" for k, n in sorted(summary["languages"].items()))
+    return f"{c['packages']} 个包 · {c['files']} 个文件（{languages}）· {symbols} 个符号"
+
+
+def _warnings(summary: dict) -> list[str]:
+    out = []
+    if summary["languages"].get("python") and not summary["has_python_packages"]:
+        out.append(NO_PYTHON_PACKAGE_WARNING)
+    errors = summary["parse_errors"]
+    if errors:
+        out.append(f"{len(errors)} 个文件解析失败，例如 {errors[0]['file']}：{errors[0]['error']}")
+    return out
 
 
 # --------------------------------------------------------------------------- #
@@ -105,9 +123,9 @@ def _resolve_root(path: str | None) -> Path:
     return root
 
 
-def _has_python(root: Path) -> bool:
-    from trigpoint.indexer.python_ast import iter_python_files
-    return next(iter_python_files(root), None) is not None
+def _has_source_files(root: Path) -> bool:
+    from trigpoint.codemap.discovery import iter_source_paths
+    return next(iter_source_paths(root), None) is not None
 
 
 def cmd_serve(args) -> int:
@@ -118,24 +136,27 @@ def cmd_serve(args) -> int:
         if not args.no_open:
             webbrowser.open(url)
         return 0
-    if not _has_python(root):
-        print(f"trigpoint: {root} 下没有找到 .py 文件。MVP 目前只支持 Python 仓库。")
+    if not _has_source_files(root):
+        print(f"trigpoint: {root} 下没有找到 Python、TypeScript 或 JavaScript 文件。")
         return 1
 
     # Imported here so `trigpoint --help` stays instant.
     import uvicorn
 
-    from trigpoint.server import Project, create_app
+    from trigpoint.project import Project
+    from trigpoint.server import create_app
 
     print(f"{_c('1', 'Trigpoint')} {__version__} · {root}")
     t0 = time.time()
-    project = Project(root)
-    rebuilt = project.ensure_index(force=args.reindex, progress=_progress)
+    project = Project(root, progress=_progress)
+    rebuilt = project.codemap.refresh(force=args.reindex, progress=_progress)
+    _clear_progress()
     took = f"（{time.time() - t0:.1f}s）" if rebuilt else "（缓存，未变化）"
-    summary = project.store.summary()
-    print(f"  索引   {_summary_line(summary)} {took}")
-    if not summary["has_packages"]:
-        print(_c("33", f"  ! {NO_PACKAGE_WARNING}"))
+    summary = project.codemap.summary()
+    print(f"  地图   {_summary_line(summary)} {took}")
+    print(_c("2", "         调用关系在打开某个包时才计算"))
+    for warning in _warnings(summary):
+        print(_c("33", f"  ! {warning}"))
 
     port = _free_port(args.port)
     url = f"http://127.0.0.1:{port}"
@@ -159,7 +180,7 @@ def cmd_serve(args) -> int:
         agent_txt = _c("33", "pi 已就绪，但没有模型 API key：运行 trigpoint set-key 或设置 ANTHROPIC_API_KEY")
     else:
         agent_txt = f"pi · {agent['model']} 已就绪"
-    print(f"  地图   {_c('36', url)}")
+    print(f"  网址   {_c('36', url)}")
     print(f"  Agent  {agent_txt}")
     print(_c("2", "  按 Ctrl+C 停止"))
 
@@ -176,23 +197,48 @@ def cmd_serve(args) -> int:
 
 
 def cmd_index(args) -> int:
-    from trigpoint.server import Project
+    from trigpoint.project import Project
 
     root = _resolve_root(args.path)
-    project = Project(root)
-    t0 = time.time()
-    project.ensure_index(force=True, progress=_progress)
-    s = project.store.summary()
-    if args.json:
-        print(json.dumps(s, indent=2, ensure_ascii=False))
-    else:
-        print(f"{root}: {_summary_line(s)}（{time.time() - t0:.1f}s）")
-        print(f"  索引文件 {project.store.path}")
-        if not s["has_packages"]:
-            print(f"  ! {NO_PACKAGE_WARNING}")
-        for e in s["parse_errors"]:
-            print(f"  ! {e['module']}: {e['parse_error']}")
-    return 0
+    project = Project(root, progress=_progress)
+    try:
+        t0 = time.time()
+        project.codemap.refresh(force=True, progress=_progress)
+        scan_seconds = time.time() - t0
+        if args.calls:
+            _progress("计算全部调用关系")
+            t1 = time.time()
+            project.codemap.analyze_files(f["path"] for f in project.codemap.files())
+            calls_seconds = time.time() - t1
+        _clear_progress()
+        s = project.codemap.summary()
+        if args.json:
+            print(json.dumps(s, indent=2, ensure_ascii=False))
+            return 0
+        print(f"{root}: {_summary_line(s)}（{scan_seconds:.1f}s）")
+        if args.calls:
+            print(f"  调用边解析率 {_percent(s['coverage'])}（{calls_seconds:.1f}s）  "
+                  + " · ".join(f"{LANGUAGE_LABEL.get(lang, lang)} {_percent(value)}"
+                               for lang, value in _coverage_by_language(project.codemap.files()).items()))
+        print(f"  地图文件 {project.codemap.store.path}")
+        for warning in _warnings(s):
+            print(f"  ! {warning}")
+        for e in s["parse_errors"][1:]:
+            print(f"  ! {e['file']}: {e['error']}")
+        return 0
+    finally:
+        project.close()
+
+
+def _coverage_by_language(files: list[dict]) -> dict[str, float | None]:
+    from trigpoint.codemap.model import coverage
+    sums: dict[str, list[int]] = {}
+    for f in files:
+        acc = sums.setdefault(f["language"], [0, 0, 0])
+        acc[0] += f["resolved"]
+        acc[1] += f["ambiguous"]
+        acc[2] += f["unresolved"]
+    return {lang: coverage(*acc) for lang, acc in sorted(sums.items())}
 
 
 def cmd_set_key(args) -> int:
@@ -221,6 +267,9 @@ def cmd_doctor(args) -> int:
     node = runtime.find_node()
     nv = ".".join(map(str, runtime.node_version(node) or ())) if node else ""
     print(f"  {ok if node else bad} Node.js {f'{nv} ({node})' if node else '未找到合适版本（开启问答时会自动下载便携版）'}")
+    ts_ok = runtime.typescript_installed()
+    print(f"  {ok if ts_ok else bad} TypeScript {runtime.typescript_version()} "
+          f"{'已安装' if ts_ok else '未安装（第一次分析 TS/JS 仓库时自动安装）'}")
     pi_ok = runtime.pi_installed()
     print(f"  {ok if pi_ok else bad} pi {runtime.pi_version()} {'已安装' if pi_ok else '未安装（开启问答时自动安装，或运行 trigpoint setup-agent）'}")
     print(f"  {ok} 数据目录 {config.home()}")
@@ -257,8 +306,8 @@ def cmd_setup_agent(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="trigpoint",
-        description="把当前 Python 仓库变成可交互、可缩放的代码地图。",
-        epilog="子命令：index（只建索引）、set-key（保存 API key）、setup-agent（预装 Node.js + pi）、doctor（检查环境）",
+        description="把当前仓库（Python / TypeScript / JavaScript）变成可交互、可缩放的代码地图。",
+        epilog="子命令：index（只建地图）、set-key（保存 API key）、setup-agent（预装 Node.js + pi）、doctor（检查环境）",
     )
     p.add_argument("--version", action="version", version=f"trigpoint {__version__}")
     return p
@@ -277,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--reindex", action="store_true", help="忽略缓存，重建索引")
     if cmd == "index":
         parser.add_argument("--json", action="store_true", help="输出 JSON 摘要")
+        parser.add_argument("--calls", action="store_true", help="同时计算全部调用关系（平时是打开某个包时才算）")
     args = parser.parse_args(argv)
 
     try:

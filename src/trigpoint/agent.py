@@ -23,9 +23,10 @@ from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
 
-from trigpoint import config, graph
-from trigpoint.indexer.python_ast import iter_python_files
-from trigpoint.indexer.store import IndexStore
+from trigpoint import config
+from trigpoint.codemap.discovery import iter_source_paths
+from trigpoint.codemap.model import file_of
+from trigpoint.codemap.use_cases import CodeMap
 from trigpoint.runtime import Runtime
 
 MAX_SOURCE_LINES = 400
@@ -43,17 +44,20 @@ RUNTIME_NOTE = (
     "（校验 SHA256），并按锁定版本安装 pi，全部放在 ~/.trigpoint/runtime，约 200 MB，只需一次。"
 )
 
-SYSTEM = """You are Trigpoint's code-reading agent. You help a developer understand one Python \
-repository through a code map. You can only read; you cannot run commands or change files.
+SYSTEM = """You are Trigpoint's code-reading agent. You help a developer understand one \
+repository (Python, TypeScript and JavaScript) through a code map. You can only read; you \
+cannot run commands or change files.
 - Use the tp_* tools before answering, and ground every claim in what they return.
-- Edges have tiers. "resolved" edges are proven by static analysis; "ambiguous" edges are \
-name-matched candidates and may be wrong. Say which tier a relationship comes from. If you \
-conclude something the static edges do not show, label it clearly as your inference.
-- Refer to code by its qualified name in backticks (e.g. `pkg.module.Class.method`) so the UI \
-can link it.
+- Edges have tiers. "resolved" edges are proven by static analysis (imports, scopes, types); \
+"ambiguous" edges are name-matched candidates and may be wrong. Say which tier a relationship \
+comes from. If you conclude something the static edges do not show, label it clearly as your \
+inference.
+- Code ids are a file path, or a file path plus `::` and a qualified name: \
+`src/orders/service.ts::OrderService.create`, `shop/models.py::Order.total`. Refer to code by \
+its id in backticks so the UI can link it.
 - Be concise. Answer in the language the user writes in.
 
-Repository overview:
+Repository overview (packages, then files):
 {overview}"""
 
 TOOL_NAMES = ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies"]
@@ -68,9 +72,9 @@ class AgentUnavailable(RuntimeError):
 # --------------------------------------------------------------------------- #
 
 class Tools:
-    def __init__(self, store: IndexStore, root: Path):
-        self.store = store
-        self.root = root
+    def __init__(self, codemap: CodeMap):
+        self.codemap = codemap
+        self.root = codemap.root
 
     def call(self, name: str, args: dict) -> str:
         fn = getattr(self, name.removeprefix("tp_"), None)
@@ -82,12 +86,12 @@ class Tools:
             return json.dumps({"error": f"bad arguments: {e}"})
 
     def search_symbols(self, query: str, limit: int = 20) -> str:
-        return json.dumps(graph.search(self.store, query, limit=min(int(limit), 50)), ensure_ascii=False)
+        return json.dumps(self.codemap.search(query, limit=min(int(limit), 50)), ensure_ascii=False)
 
     def get_symbol(self, qualname: str) -> str:
-        d = graph.symbol_detail(self.store, self.root, qualname)
+        d = self.codemap.symbol(qualname)  # computes the call graph of its package if needed
         if d is None:
-            return json.dumps({"error": f"no symbol named {qualname}; try tp_search_symbols"})
+            return json.dumps({"error": f"no symbol with id {qualname}; try tp_search_symbols"})
         lines = d["code"].splitlines()
         if len(lines) > MAX_SOURCE_LINES:
             d["code"] = "\n".join(lines[:MAX_SOURCE_LINES])
@@ -101,7 +105,7 @@ class Tools:
         end_line = int(end_line) if end_line else start_line + 199
         end_line = min(end_line, start_line + MAX_SOURCE_LINES - 1)
         try:
-            text = graph.read_source(self.root, path, start_line, end_line)
+            text = self.codemap.read_source(path, start_line, end_line)
         except (OSError, ValueError) as e:
             return json.dumps({"error": str(e)})
         return json.dumps({"path": path, "start_line": start_line, "end_line": end_line, "text": text},
@@ -114,28 +118,33 @@ class Tools:
         except re.error:
             rx = re.compile(re.escape(pattern))
         hits = []
-        for p in iter_python_files(self.root):
+        for rel in iter_source_paths(self.root):
             try:
-                text = p.read_text(encoding="utf-8", errors="replace")
+                text = (self.root / rel).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
             for i, line in enumerate(text.splitlines(), 1):
                 if rx.search(line):
-                    hits.append({"path": p.relative_to(self.root).as_posix(), "line": i, "text": line.strip()[:300]})
+                    hits.append({"path": rel, "line": i, "text": line.strip()[:300]})
                     if len(hits) >= limit:
                         return json.dumps({"matches": hits, "truncated": True}, ensure_ascii=False)
         return json.dumps({"matches": hits, "truncated": False}, ensure_ascii=False)
 
     def module_dependencies(self, module: str) -> str:
-        ov = graph.overview(self.store)
-        return json.dumps({"depends_on": [e for e in ov["edges"] if e["source"] == module],
-                           "used_by": [e for e in ov["edges"] if e["target"] == module]}, ensure_ascii=False)
+        deps = self.codemap.file_dependencies(file_of(module))
+        if deps is None:
+            return json.dumps({"error": f"no file {module}; pass a file path like src/app.ts"})
+        return json.dumps(deps, ensure_ascii=False)
 
     def overview_text(self) -> str:
-        s = self.store.summary()
-        mods = self.store.query("SELECT id, doc FROM symbols WHERE kind='module' ORDER BY id LIMIT 300")
-        lines = [f"counts: {s['counts']}, call-edge coverage (resolved share): {s['coverage']}"]
-        lines += [f"- {m['id']}" + (f": {m['doc']}" if m["doc"] else "") for m in mods]
+        overview = self.codemap.overview()
+        s = overview["summary"]
+        lines = [f"counts: {s['counts']}, files per language: {s['languages']}"]
+        lines += [f"- package {p['id']} ({p['label']}): {p['files']} files" for p in overview["nodes"]]
+        files = self.codemap.files()
+        lines += [f"- {f['path']}" + (f": {f['doc']}" if f["doc"] else "") for f in files[:300]]
+        if len(files) > 300:
+            lines.append(f"- … and {len(files) - 300} more files")
         return "\n".join(lines)
 
 
@@ -207,10 +216,9 @@ class PiProcess:
 
 
 class Agent:
-    def __init__(self, store: IndexStore, root: Path, runtime: Runtime | None = None):
-        self.store = store
-        self.root = root
-        self.tools = Tools(store, root)
+    def __init__(self, codemap: CodeMap, runtime: Runtime | None = None):
+        self.root = codemap.root
+        self.tools = Tools(codemap)
         self.runtime = runtime or Runtime()
         self.token = secrets.token_urlsafe(24)
         self.base_url: str | None = None  # set by the server once it knows its port

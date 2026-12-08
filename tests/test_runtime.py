@@ -49,3 +49,8 @@ def test_runtime_reports_error(monkeypatch):
     rt = runtime.Runtime()
     rt.prepare()
     assert rt.state == "error" and "offline" in rt.detail
+
+
+def test_typescript_version_is_pinned():
+    v = runtime.typescript_version()
+    assert v[0].isdigit() and "^" not in v and "~" not in v

@@ -26,7 +26,7 @@ class H(BaseHTTPRequestHandler):
                "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 1}}
         w(sse("message_start", {"type": "message_start", "message": msg}))
         if n_results == 0:
-            calls = [("tp_search_symbols", {"query": "charge"}), ("tp_get_symbol", {"qualname": "shop.payments.gateway.charge"})]
+            calls = [("tp_search_symbols", {"query": "charge"}), ("tp_get_symbol", {"qualname": "shop/payments/gateway.py::charge"})]
             for i, (name, args) in enumerate(calls):
                 w(sse("content_block_start", {"type": "content_block_start", "index": i,
                       "content_block": {"type": "tool_use", "id": f"toolu_{i}", "name": name, "input": {}}}))
@@ -36,7 +36,7 @@ class H(BaseHTTPRequestHandler):
             stop = "tool_use"
         else:
             w(sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}))
-            for chunk in ["`shop.payments.gateway.charge` 先算总价，", "再调用 `shop.payments.fees.compute`（已解析）。"]:
+            for chunk in ["`shop/payments/gateway.py::charge` 先算总价，", "再调用 `shop/payments/fees.py::compute`（已解析）。"]:
                 w(sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": chunk}}))
             w(sse("content_block_stop", {"type": "content_block_stop", "index": 0}))
             stop = "end_turn"

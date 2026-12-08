@@ -20,7 +20,8 @@ def test_pi_answers_with_codemap_tools(sample_root, tmp_path, monkeypatch):
 
     from tests import mock_anthropic
     from trigpoint import config
-    from trigpoint.server import Project, create_app
+    from trigpoint.project import Project
+    from trigpoint.server import create_app
 
     monkeypatch.setenv("TRIGPOINT_HOME", E2E_HOME)
     mock = mock_anthropic.serve()
@@ -33,7 +34,7 @@ def test_pi_answers_with_codemap_tools(sample_root, tmp_path, monkeypatch):
     monkeypatch.setenv("PI_OFFLINE", "1")
 
     project = Project(sample_root)
-    project.ensure_index()
+    project.codemap.refresh()
     assert project.agent.runtime.state == "ready", project.agent.runtime.snapshot()
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -52,7 +53,7 @@ def test_pi_answers_with_codemap_tools(sample_root, tmp_path, monkeypatch):
         mock.shutdown()
 
     assert [e["name"] for e in events if e["type"] == "tool"] == ["tp_search_symbols", "tp_get_symbol"]
-    assert "shop.payments.gateway.charge" in "".join(e.get("delta", "") for e in events)
+    assert "shop/payments/gateway.py::charge" in "".join(e.get("delta", "") for e in events)
     assert events[-1]["type"] == "done"
     # the model only ever saw Trigpoint's read-only tools, and their real results
     declared = {t["name"] for t in mock_anthropic.LOG[0]["tools"]}

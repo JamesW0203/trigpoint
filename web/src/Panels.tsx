@@ -1,7 +1,30 @@
 import { Fragment, useEffect, useRef, useState } from "react";
-import { api, type AgentEvent, type AgentStatus, type ModuleNode, type Neighbor, type SymbolDetail, type Tier } from "./api";
+import {
+  api,
+  shortLabel,
+  type AgentEvent,
+  type AgentStatus,
+  type CallSites,
+  type FileNode,
+  type Language,
+  type Neighbor,
+  type PackageNode,
+  type SymbolDetail,
+  type Tier,
+} from "./api";
 
 export const TIER_LABEL: Record<Tier, string> = { resolved: "已解析", ambiguous: "多候选", inferred: "AI 推断" };
+
+const LANGUAGE_LABEL: Record<Language, string> = { python: "Python", typescript: "TypeScript", javascript: "JavaScript" };
+const KIND_LABEL: Record<string, string> = {
+  module: "文件",
+  class: "类",
+  function: "函数",
+  method: "方法",
+  object: "对象",
+};
+
+const percent = (v: number | null) => (v === null ? "—" : `${(v * 100).toFixed(0)}%`);
 
 function TierBadge({ tier }: { tier: Tier }) {
   return <span className={`tier tier-${tier}`}>{TIER_LABEL[tier]}</span>;
@@ -22,7 +45,7 @@ function NeighborList({ title, items, onPick }: { title: string; items: Neighbor
         {items.map((n) => (
           <li key={`${n.id}:${n.tier}:${n.kind}`}>
             <button className="link" onClick={() => onPick(n.id)} title={n.id}>
-              {n.id}
+              {shortLabel(n.id)}
             </button>
             <span className="nbr-meta">
               {n.kind !== "calls" && <span className="muted">{n.kind === "inherits" ? "继承" : n.kind === "imports" ? "导入" : n.kind}</span>}
@@ -36,32 +59,77 @@ function NeighborList({ title, items, onPick }: { title: string; items: Neighbor
   );
 }
 
-export function ModuleSummary({ mod, onOpen }: { mod: ModuleNode; onOpen: () => void }) {
-  const cs = mod.call_sites;
+function CallSiteFacts({ sites, coverage }: { sites: CallSites; coverage: number | null }) {
+  return (
+    <>
+      <dt>调用点</dt>
+      <dd>
+        已解析 {sites.resolved} · 多候选 {sites.ambiguous} · 未解析 {sites.unresolved}
+        <span className="muted"> · 外部 {sites.external}</span>
+      </dd>
+      <dt>解析率</dt>
+      <dd>{percent(coverage)}</dd>
+    </>
+  );
+}
+
+export function PackageSummary({ pkg, onOpen }: { pkg: PackageNode; onOpen: () => void }) {
+  const languages = Object.entries(pkg.languages)
+    .map(([l, n]) => `${LANGUAGE_LABEL[l as Language] ?? l} ${n}`)
+    .join(" · ");
   return (
     <div className="detail">
-      <div className="kind">模块</div>
-      <h3>{mod.id}</h3>
-      <div className="muted mono">{mod.file}</div>
-      {mod.doc && <p>{mod.doc}</p>}
-      {mod.parse_error && <p className="error">解析失败：{mod.parse_error}</p>}
+      <div className="kind">包</div>
+      <h3>{pkg.label}</h3>
+      <div className="muted mono">{pkg.id === "." ? "仓库根目录" : pkg.id}</div>
       <dl className="facts">
         <dt>规模</dt>
         <dd>
-          {mod.loc} 行 · {mod.classes} 个类 · {mod.functions} 个函数/方法
+          {pkg.files} 个文件（{languages}）· {pkg.loc} 行 · {pkg.classes} 个类 · {pkg.functions} 个函数/方法
         </dd>
-        <dt>调用点</dt>
-        <dd>
-          已解析 {cs.resolved} · 多候选 {cs.ambiguous} · 未解析 {cs.unresolved}
-          <span className="muted"> · 外部 {cs.external}</span>
-        </dd>
-        <dt>解析率</dt>
-        <dd>{mod.coverage === null ? "—" : `${(mod.coverage * 100).toFixed(0)}%`}</dd>
+        {pkg.analyzed_files > 0 ? (
+          <CallSiteFacts sites={pkg.call_sites} coverage={pkg.coverage} />
+        ) : (
+          <>
+            <dt>调用</dt>
+            <dd className="muted">还没计算。打开这个包时才计算它的调用关系，不花 token。</dd>
+          </>
+        )}
+        {pkg.parse_errors > 0 && (
+          <>
+            <dt>解析</dt>
+            <dd className="error">{pkg.parse_errors} 个文件解析失败</dd>
+          </>
+        )}
       </dl>
       <button className="primary" onClick={onOpen}>
-        放大进入这个模块 →
+        打开这个包 →
       </button>
-      <p className="muted small">也可以在地图上双击模块。</p>
+      <p className="muted small">也可以在地图上双击包。</p>
+    </div>
+  );
+}
+
+export function FileSummary({ file, onOpen }: { file: FileNode; onOpen: () => void }) {
+  return (
+    <div className="detail">
+      <div className="kind">文件 · {LANGUAGE_LABEL[file.language]}</div>
+      <h3>{file.label}</h3>
+      <div className="muted mono">{file.file}</div>
+      {file.doc && <p>{file.doc}</p>}
+      {file.parse_error && <p className="error">解析失败：{file.parse_error}</p>}
+      {file.analysis_error && <p className="error">调用分析失败：{file.analysis_error}</p>}
+      <dl className="facts">
+        <dt>规模</dt>
+        <dd>
+          {file.loc} 行 · {file.classes} 个类 · {file.functions} 个函数/方法
+        </dd>
+        {file.analyzed && <CallSiteFacts sites={file.call_sites} coverage={file.coverage} />}
+      </dl>
+      <button className="primary" onClick={onOpen}>
+        打开这个文件 →
+      </button>
+      <p className="muted small">也可以在地图上双击文件。</p>
     </div>
   );
 }
@@ -76,11 +144,12 @@ export function SymbolPanel({ id, onPick }: { id: string; onPick: (id: string) =
   }, [id]);
   if (err) return <div className="detail error">{err}</div>;
   if (!d) return <div className="detail muted">加载中…</div>;
-  const kindLabel = { module: "模块", class: "类", function: "函数", method: "方法" }[d.kind] ?? d.kind;
   return (
     <div className="detail">
-      <div className="kind">{kindLabel}</div>
-      <h3>{d.id}</h3>
+      <div className="kind">
+        {KIND_LABEL[d.kind] ?? d.kind} · {LANGUAGE_LABEL[d.language]}
+      </div>
+      <h3>{d.kind === "module" ? d.file : d.id.split("::")[1]}</h3>
       <div className="muted mono">
         {d.file}:{d.line}
       </div>
@@ -154,7 +223,10 @@ function applyEvent(segs: Segment[], e: AgentEvent): Segment[] {
   }
 }
 
-/** Render `qualified.names` in backticks as links into the map. */
+/** A code id: a source file path, optionally with `::Qualified.name`. */
+const CODE_ID = /^[\w@.\-/]+\.(py|[cm]?tsx?|[cm]?jsx?)(::[\w$#.]+)?$/;
+
+/** Render code ids in backticks as links into the map. */
 function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => void }) {
   const parts = text.split(/(`[^`\n]+`)/g);
   return (
@@ -162,7 +234,7 @@ function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => vo
       {parts.map((p, i) => {
         if (p.startsWith("`") && p.endsWith("`") && p.length > 1) {
           const inner = p.slice(1, -1);
-          if (/^[A-Za-z_][\w]*(\.[A-Za-z_]\w*)+$/.test(inner)) {
+          if (CODE_ID.test(inner)) {
             return (
               <button key={i} className="link code-link" onClick={() => onPick(inner)}>
                 {inner}

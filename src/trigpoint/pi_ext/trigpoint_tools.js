@@ -16,11 +16,11 @@ const TOOLS = [
     name: "tp_search_symbols",
     label: "Search symbols",
     description:
-      "Find modules, classes, functions and methods whose name or qualified name contains the query.",
+      "Find files, classes, functions and methods whose name or id contains the query.",
     promptSnippet: "Find symbols in the code map by name",
     parameters: {
       type: "object",
-      properties: { query: str('Substring, e.g. "session" or "app.Flask"'), limit: int("Max results (default 20)") },
+      properties: { query: str('Substring, e.g. "session" or "orders/service"'), limit: int("Max results (default 20)") },
       required: ["query"],
     },
   },
@@ -28,11 +28,13 @@ const TOOLS = [
     name: "tp_get_symbol",
     label: "Get symbol",
     description:
-      "Get a symbol's signature, docstring, source code, and its callers and callees. Each edge has a tier: resolved (proven by static analysis) or ambiguous (name-matched candidate).",
+      "Get a symbol's (or file's) signature, docs, source code, and its callers and callees. Each edge has a tier: resolved (proven by static analysis) or ambiguous (name-matched candidate).",
     promptSnippet: "Read a symbol's source and its call edges",
     parameters: {
       type: "object",
-      properties: { qualname: str('Fully qualified name, e.g. "pkg.module.Class.method"') },
+      properties: {
+        qualname: str('Code id: a file path, or path::qualified name, e.g. "src/orders/service.ts::OrderService.create"'),
+      },
       required: ["qualname"],
     },
   },
@@ -54,7 +56,7 @@ const TOOLS = [
   {
     name: "tp_grep",
     label: "Grep",
-    description: "Search the repository's Python files with a regular expression. Returns matching lines with file and line number.",
+    description: "Search the repository's source files (Python, TypeScript, JavaScript) with a regular expression. Returns matching lines with file and line number.",
     promptSnippet: "Search repository source with a regex",
     parameters: {
       type: "object",
@@ -65,11 +67,11 @@ const TOOLS = [
   {
     name: "tp_module_dependencies",
     label: "Module dependencies",
-    description: "List which repository modules a module depends on and which depend on it, with edge tiers.",
-    promptSnippet: "Show a module's incoming and outgoing dependencies",
+    description: "List which repository files a file imports, which files import it, and its package.",
+    promptSnippet: "Show a file's incoming and outgoing imports",
     parameters: {
       type: "object",
-      properties: { module: str('Dotted module name, e.g. "pkg.module"') },
+      properties: { module: str('File path, e.g. "src/orders/service.ts"') },
       required: ["module"],
     },
   },

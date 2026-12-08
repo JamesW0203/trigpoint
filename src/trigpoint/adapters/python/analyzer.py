@@ -1,97 +1,48 @@
-"""Static analysis of a Python repository with the standard-library ``ast``.
+"""Python analyser, built on the standard-library ``ast``.
 
-Rules build the skeleton: every edge here comes from the source text, never
-from a model. Each call site is classified into one tier:
-
-* ``resolved``  – exactly one target, proven by scope/import/self rules
-* ``ambiguous`` – a handful of same-named candidates in the repo (all kept)
-* ``unresolved`` – could be repo code, but too many candidates to say
-* ``external``  – cannot be repo code (builtin, third-party import, or no repo
-  symbol carries that name); not drawn and not counted against coverage
-
-AI-inferred edges (tier ``inferred``) are a separate, later pass and are never
-produced here.
+Inside this module symbols are named the Python way (``shop.models.Order.total``),
+because that is how imports refer to them. Only at the boundary are they turned
+into the code map's ids (``shop/models.py::Order.total``).
 """
 from __future__ import annotations
 
 import ast
 import builtins
-import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-MAX_CANDIDATES = 5
-
-SKIP_DIRS = {
-    ".git", ".hg", ".svn", ".venv", "venv", "env", ".env", "node_modules",
-    "__pycache__", ".tox", ".nox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
-    "build", "dist", "site-packages", ".eggs", ".idea", ".vscode", ".trigpoint",
-}
+from trigpoint.codemap.discovery import Layout
+from trigpoint.codemap.model import (
+    CallAnalysis, CallStats, Edge, ScanResult, SourceFile, Symbol, classify_by_name, symbol_id,
+)
 
 BUILTIN_NAMES = set(dir(builtins))
 
 
 @dataclass
-class Symbol:
-    id: str
+class _PySymbol:
+    dotted: str
     kind: str  # module | class | function | method
     name: str
-    module: str
+    module: str  # dotted name of the defining module
     parent: str | None
-    file: str
     line: int
     end_line: int
     doc: str = ""
     signature: str = ""
     bases: list[str] = field(default_factory=list)  # raw base expressions (classes)
 
-    @property
-    def loc(self) -> int:
-        return max(0, self.end_line - self.line + 1)
-
 
 @dataclass
-class Edge:
-    src: str
-    dst: str
-    kind: str  # contains | imports | calls | inherits
-    tier: str  # resolved | ambiguous | inferred
-    count: int = 1
-    line: int = 0
-
-
-@dataclass
-class ModuleStats:
-    resolved: int = 0
-    ambiguous: int = 0
-    unresolved: int = 0
-    external: int = 0
-    parse_error: str = ""
-
-
-@dataclass
-class IndexResult:
-    root: Path
-    symbols: dict[str, Symbol]
-    edges: list[Edge]
-    stats: dict[str, ModuleStats]
-    files: dict[str, tuple[int, int]]  # relpath -> (size, mtime_ns)
-
-
-# --------------------------------------------------------------------------- #
-# discovery
-# --------------------------------------------------------------------------- #
-
-def iter_python_files(root: Path):
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(
-            d for d in dirnames
-            if d not in SKIP_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
-        )
-        for name in sorted(filenames):
-            if name.endswith(".py"):
-                yield Path(dirpath) / name
+class ModuleInfo:
+    name: str  # dotted module name
+    file: str  # path relative to the repository root
+    tree: ast.Module | None
+    is_package: bool
+    bindings: dict[str, str] = field(default_factory=dict)  # local name -> dotted target
+    star_imports: list[str] = field(default_factory=list)
+    import_lines: list[tuple[str, int]] = field(default_factory=list)  # (dotted target, line)
 
 
 def module_name_for(path: Path) -> str:
@@ -109,32 +60,22 @@ def module_name_for(path: Path) -> str:
     return ".".join(parts)
 
 
-def file_signature(root: Path) -> dict[str, tuple[int, int]]:
-    out = {}
-    for p in iter_python_files(root):
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        out[p.relative_to(root).as_posix()] = (st.st_size, st.st_mtime_ns)
-    return out
+def _unique_module_name(name: str, rel: str, taken: dict[str, ModuleInfo]) -> str:
+    """Two files can claim one dotted name (e.g. conftest.py in two test folders
+    without __init__.py). Imports reach the first; the others are still mapped,
+    under a name made from their path."""
+    if name not in taken:
+        return name
+    base = rel.removesuffix("/__init__.py").removesuffix(".py").replace("/", ".")
+    candidate, n = base, 2
+    while candidate in taken:
+        candidate, n = f"{base}#{n}", n + 1
+    return candidate
 
 
 # --------------------------------------------------------------------------- #
-# pass 1: definitions and import bindings
+# definitions and import bindings
 # --------------------------------------------------------------------------- #
-
-@dataclass
-class ModuleInfo:
-    name: str
-    path: Path
-    rel: str
-    tree: ast.Module | None
-    is_package: bool
-    bindings: dict[str, str] = field(default_factory=dict)  # local name -> dotted target
-    star_imports: list[str] = field(default_factory=list)
-    import_lines: list[tuple[str, int]] = field(default_factory=list)  # (dotted target, line)
-
 
 def _first_doc_line(node) -> str:
     doc = ast.get_docstring(node, clean=True) or ""
@@ -170,42 +111,43 @@ def _resolve_relative(module: ModuleInfo, level: int, name: str | None) -> str:
     return base
 
 
-def _collect_defs(mod: ModuleInfo, symbols: dict[str, Symbol]) -> None:
+def _collect_defs(mod: ModuleInfo, symbols: dict[str, _PySymbol]) -> None:
     tree = mod.tree
     assert tree is not None
 
-    def visit_body(body, parent_id: str, parent_kind: str):
+    def visit_body(body, parent: str, parent_kind: str):
         for node in body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                sid = f"{parent_id}.{node.name}"
-                kind = "method" if parent_kind == "class" else "function"
-                symbols[sid] = Symbol(
-                    id=sid, kind=kind, name=node.name, module=mod.name, parent=parent_id,
-                    file=mod.rel, line=node.lineno, end_line=getattr(node, "end_lineno", node.lineno),
+                dotted = f"{parent}.{node.name}"
+                symbols[dotted] = _PySymbol(
+                    dotted=dotted, kind="method" if parent_kind == "class" else "function",
+                    name=node.name, module=mod.name, parent=parent, line=node.lineno,
+                    end_line=getattr(node, "end_lineno", node.lineno),
                     doc=_first_doc_line(node), signature=_signature(node),
                 )
             elif isinstance(node, ast.ClassDef):
-                sid = f"{parent_id}.{node.name}"
+                dotted = f"{parent}.{node.name}"
                 bases = []
                 for b in node.bases:
                     try:
                         bases.append(ast.unparse(b))
                     except Exception:
                         pass
-                symbols[sid] = Symbol(
-                    id=sid, kind="class", name=node.name, module=mod.name, parent=parent_id,
-                    file=mod.rel, line=node.lineno, end_line=getattr(node, "end_lineno", node.lineno),
-                    doc=_first_doc_line(node), signature=f"class {node.name}({', '.join(bases)})" if bases else f"class {node.name}",
+                symbols[dotted] = _PySymbol(
+                    dotted=dotted, kind="class", name=node.name, module=mod.name, parent=parent,
+                    line=node.lineno, end_line=getattr(node, "end_lineno", node.lineno),
+                    doc=_first_doc_line(node),
+                    signature=f"class {node.name}({', '.join(bases)})" if bases else f"class {node.name}",
                     bases=bases,
                 )
-                visit_body(node.body, sid, "class")
+                visit_body(node.body, dotted, "class")
             elif isinstance(node, (ast.If, ast.Try)) and parent_kind == "module":
                 # defs guarded by `if TYPE_CHECKING:` / try-import fallbacks
                 for sub in (getattr(node, "body", []), getattr(node, "orelse", []),
                             getattr(node, "finalbody", [])):
-                    visit_body(sub, parent_id, parent_kind)
+                    visit_body(sub, parent, parent_kind)
                 for h in getattr(node, "handlers", []):
-                    visit_body(h.body, parent_id, parent_kind)
+                    visit_body(h.body, parent, parent_kind)
 
     visit_body(tree.body, mod.name, "module")
 
@@ -232,22 +174,22 @@ def _collect_defs(mod: ModuleInfo, symbols: dict[str, Symbol]) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# pass 2: call resolution
+# call resolution
 # --------------------------------------------------------------------------- #
 
 class Resolver:
-    def __init__(self, modules: dict[str, ModuleInfo], symbols: dict[str, Symbol]):
+    def __init__(self, modules: dict[str, ModuleInfo], symbols: dict[str, _PySymbol]):
         self.modules = modules
         self.symbols = symbols
         self.by_name: dict[str, list[str]] = defaultdict(list)
         for s in symbols.values():
             if s.kind != "module":
-                self.by_name[s.name].append(s.id)
+                self.by_name[s.name].append(s.dotted)
         self.top_packages = {m.split(".")[0] for m in modules}
 
     # -- dotted targets ------------------------------------------------------
     def resolve_dotted(self, dotted: str) -> str | None:
-        """Map an import target like ``pkg.mod.func`` to a repo symbol id."""
+        """Map an import target like ``pkg.mod.func`` to a repo symbol."""
         return self._resolve_dotted(dotted, visited=set())
 
     def _resolve_dotted(self, dotted: str, visited: set[tuple[str, str]]) -> str | None:
@@ -404,12 +346,7 @@ class Resolver:
     def _by_name_fallback(self, name: str, kinds: tuple[str, ...]) -> tuple[str, list[str]]:
         if name.startswith("__") and name.endswith("__"):
             return "external", []
-        cands = self.name_candidates(name, kinds)
-        if not cands:
-            return "external", []
-        if len(cands) <= MAX_CANDIDATES:
-            return "ambiguous", cands
-        return "unresolved", []
+        return classify_by_name(self.name_candidates(name, kinds))
 
 
 def _dotted(node: ast.expr) -> str | None:
@@ -443,7 +380,7 @@ def _local_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
 class _CallCollector(ast.NodeVisitor):
     """Walk one module; attribute each call to its innermost indexed symbol."""
 
-    def __init__(self, mod: ModuleInfo, resolver: Resolver, symbols: dict[str, Symbol]):
+    def __init__(self, mod: ModuleInfo, resolver: Resolver, symbols: dict[str, _PySymbol]):
         self.mod = mod
         self.r = resolver
         self.symbols = symbols
@@ -451,7 +388,7 @@ class _CallCollector(ast.NodeVisitor):
         self.class_stack: list[str | None] = [None]
         self.locals_stack: list[set[str]] = [set()]
         self.calls: dict[tuple[str, str, str], list[int]] = defaultdict(list)
-        self.stats = ModuleStats()
+        self.stats = CallStats()
 
     def _visit_def(self, node):
         sid = f"{self.stack[-1]}.{node.name}"
@@ -488,7 +425,7 @@ class _CallCollector(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call):
         tier, targets = self.r.classify(node.func, self.mod, self.class_stack[-1], self.locals_stack[-1])
-        setattr(self.stats, tier, getattr(self.stats, tier) + 1)
+        self.stats.count(tier)
         src = self.stack[-1]
         for t in targets:
             if t != src:
@@ -497,79 +434,112 @@ class _CallCollector(ast.NodeVisitor):
 
 
 # --------------------------------------------------------------------------- #
-# entry point
+# the whole repository, parsed once per change
 # --------------------------------------------------------------------------- #
 
-def index_repository(root: Path, progress=None) -> IndexResult:
-    root = root.resolve()
-    modules: dict[str, ModuleInfo] = {}
-    symbols: dict[str, Symbol] = {}
-    stats: dict[str, ModuleStats] = {}
-    files: dict[str, tuple[int, int]] = {}
+@dataclass
+class _ParsedRepo:
+    modules: dict[str, ModuleInfo]  # dotted name -> module
+    module_of_file: dict[str, ModuleInfo]
+    symbols: dict[str, _PySymbol]  # dotted name -> symbol
+    resolver: Resolver
+    parse_errors: dict[str, str]
 
-    paths = list(iter_python_files(root))
-    for i, path in enumerate(paths):
-        rel = path.relative_to(root).as_posix()
+    def map_id(self, dotted: str) -> str:
+        """``shop.models.Order.total`` -> ``shop/models.py::Order.total``."""
+        sym = self.symbols[dotted]
+        mod = self.modules[sym.module]
+        return symbol_id(mod.file, dotted[len(mod.name) + 1:] if dotted != mod.name else "")
+
+
+def _parse_repo(root: Path, files: list[SourceFile]) -> _ParsedRepo:
+    modules: dict[str, ModuleInfo] = {}
+    symbols: dict[str, _PySymbol] = {}
+    errors: dict[str, str] = {}
+    for f in files:
+        path = root / f.path
         try:
-            st = path.stat()
-            files[rel] = (st.st_size, st.st_mtime_ns)
             source = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as e:
+            errors[f.path] = f"unreadable: {e.strerror}"
             continue
-        name = module_name_for(path)
-        if name in modules:  # two roots define the same module name; keep the first
-            continue
-        tree, err = None, ""
+        name = _unique_module_name(module_name_for(path), f.path, modules)
+        tree = None
         try:
-            tree = ast.parse(source, filename=rel)
+            tree = ast.parse(source, filename=f.path)
         except SyntaxError as e:
-            err = f"SyntaxError line {e.lineno}: {e.msg}"
-        info = ModuleInfo(name=name, path=path, rel=rel, tree=tree, is_package=path.name == "__init__.py")
+            errors[f.path] = f"SyntaxError line {e.lineno}: {e.msg}"
+        info = ModuleInfo(name=name, file=f.path, tree=tree, is_package=path.name == "__init__.py")
         modules[name] = info
-        n_lines = source.count("\n") + 1
-        symbols[name] = Symbol(
-            id=name, kind="module", name=name.rpartition(".")[2], module=name, parent=None,
-            file=rel, line=1, end_line=n_lines, doc=_first_doc_line(tree) if tree else "",
+        symbols[name] = _PySymbol(
+            dotted=name, kind="module", name=name.rpartition(".")[2], module=name, parent=None,
+            line=1, end_line=source.count("\n") + 1, doc=_first_doc_line(tree) if tree else "",
         )
-        stats[name] = ModuleStats(parse_error=err)
         if tree is not None:
             _collect_defs(info, symbols)
-        if progress:
-            progress("parse", i + 1, len(paths))
+    return _ParsedRepo(modules=modules, module_of_file={m.file: m for m in modules.values()},
+                       symbols=symbols, resolver=Resolver(modules, symbols), parse_errors=errors)
 
-    resolver = Resolver(modules, symbols)
-    edges: list[Edge] = []
 
-    for s in symbols.values():
-        if s.parent:
-            edges.append(Edge(s.parent, s.id, "contains", "resolved", 1, s.line))
-        if s.kind == "class":
-            mod = modules.get(s.module)
-            for b in s.bases:
-                bid = resolver.resolve_name_dotted(b, mod) if mod else None
-                if bid and symbols.get(bid) and symbols[bid].kind == "class":
-                    edges.append(Edge(s.id, bid, "inherits", "resolved", 1, s.line))
+class PythonAnalyzer:
+    languages = frozenset({"python"})
 
-    for i, mod in enumerate(modules.values()):
-        if mod.tree is None:
-            continue
-        seen_imports: dict[str, int] = {}
-        for target, line in mod.import_lines:
-            tmod = resolver.module_of_dotted(target)
-            if tmod and tmod != mod.name and resolver.is_repo_target(target):
-                seen_imports.setdefault(tmod, line)
-        for tmod, line in seen_imports.items():
-            edges.append(Edge(mod.name, tmod, "imports", "resolved", 1, line))
+    def __init__(self) -> None:
+        self._parsed: _ParsedRepo | None = None
+        self._parsed_key: tuple | None = None
 
-        cc = _CallCollector(mod, resolver, symbols)
-        cc.visit(mod.tree)
-        stats[mod.name].resolved += cc.stats.resolved
-        stats[mod.name].ambiguous += cc.stats.ambiguous
-        stats[mod.name].unresolved += cc.stats.unresolved
-        stats[mod.name].external += cc.stats.external
-        for (src, dst, tier), lines in cc.calls.items():
-            edges.append(Edge(src, dst, "calls", tier, len(lines), min(lines)))
-        if progress:
-            progress("resolve", i + 1, len(modules))
+    def _repo(self, root: Path, layout: Layout) -> _ParsedRepo:
+        files = layout.files_in(self.languages)
+        key = (str(root), tuple((f.path, f.size, f.mtime_ns) for f in files))
+        if self._parsed is None or key != self._parsed_key:
+            self._parsed, self._parsed_key = _parse_repo(root, files), key
+        return self._parsed
 
-    return IndexResult(root=root, symbols=symbols, edges=edges, stats=stats, files=files)
+    def scan(self, root: Path, layout: Layout) -> ScanResult:
+        repo = self._repo(root, layout)
+        result = ScanResult(parse_errors=dict(repo.parse_errors))
+        for s in repo.symbols.values():
+            mod = repo.modules[s.module]
+            result.symbols.append(Symbol(
+                id=repo.map_id(s.dotted), kind=s.kind, name=s.name if s.kind != "module" else Path(mod.file).name,
+                file=mod.file, parent=repo.map_id(s.parent) if s.parent else None,
+                line=s.line, end_line=s.end_line, language="python", doc=s.doc, signature=s.signature,
+            ))
+        for mod in repo.modules.values():
+            first_line: dict[str, int] = {}
+            for target, line in mod.import_lines:
+                tmod = repo.resolver.module_of_dotted(target)
+                if tmod and tmod != mod.name and repo.resolver.is_repo_target(target):
+                    first_line.setdefault(repo.modules[tmod].file, line)
+            for target_file, line in first_line.items():
+                result.edges.append(Edge(mod.file, target_file, "imports", "resolved", 1, line))
+        return result
+
+    def analyze_calls(self, root: Path, layout: Layout, paths: list[str],
+                      symbols: list[Symbol]) -> CallAnalysis:
+        repo = self._repo(root, layout)
+        result = CallAnalysis()
+        for path in paths:
+            mod = repo.module_of_file.get(path)
+            if mod is None:
+                continue
+            if mod.tree is None:
+                result.stats[path] = CallStats()  # its parse error is already on the map
+                continue
+            collector = _CallCollector(mod, repo.resolver, repo.symbols)
+            collector.visit(mod.tree)
+            result.stats[path] = collector.stats
+            for (src, dst, tier), lines in collector.calls.items():
+                result.edges.append(Edge(repo.map_id(src), repo.map_id(dst), "calls", tier, len(lines), min(lines)))
+            for s in repo.symbols.values():
+                if s.kind != "class" or s.module != mod.name:
+                    continue
+                for base in s.bases:
+                    base_id = repo.resolver.resolve_name_dotted(base, mod)
+                    if base_id and repo.symbols.get(base_id) and repo.symbols[base_id].kind == "class":
+                        result.edges.append(Edge(repo.map_id(s.dotted), repo.map_id(base_id),
+                                                 "inherits", "resolved", 1, s.line))
+        return result
+
+    def close(self) -> None:
+        self._parsed = self._parsed_key = None

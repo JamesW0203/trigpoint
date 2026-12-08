@@ -5,7 +5,7 @@ import pytest
 
 from trigpoint import config
 from trigpoint.agent import AgentUnavailable
-from trigpoint.server import Project
+from trigpoint.project import Project
 
 FAKE_PI = Path(__file__).parent / "fake_pi.py"
 
@@ -13,13 +13,13 @@ FAKE_PI = Path(__file__).parent / "fake_pi.py"
 @pytest.fixture
 def project(sample_root, monkeypatch):
     p = Project(sample_root)
-    p.ensure_index()
+    p.codemap.refresh()
     # Point the runtime at a fake pi so the RPC glue is tested without Node.
     rt = p.agent.runtime
     rt.state, rt.node, rt.cli = "ready", Path(sys.executable), FAKE_PI
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     yield p
-    p.agent.shutdown()
+    p.close()
 
 
 def test_requires_consent(project):
