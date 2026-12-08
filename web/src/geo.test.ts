@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModuleNode, Overview, SymbolRow } from "./api";
-import { appId, buildGeo, HYST, isItem, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
+import { appId, buildGeo, HYST, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
 
 const mod = (id: string, file: string, group: string | null, loc: number): ModuleNode => ({
   id, label: id.split(".").pop()!, group, file, loc, doc: "", main: [], classes: 0, functions: 0,
@@ -109,5 +109,49 @@ describe("levelFor", () => {
   it("goes back up only once clearly below a mark", () => {
     expect(levelFor(K, 0.1 * (HYST + 0.05), 2)).toBe(2);
     expect(levelFor(K, 0.1 * (HYST - 0.05), 2)).toBe(1);
+  });
+});
+
+describe("levelEdges", () => {
+  const ov = overview();
+  ov.groups.push({ id: "pkg:lib", label: "lib", full: "lib", parent: null });
+  ov.nodes.push(mod("lib.util", "lib/util.py", "pkg:lib", 40));
+  ov.symbols.push(sym("lib.util.fmt", "lib.util", 1, 40));
+  const fileEdge = (source: string, target: string, tier: "resolved" | "ambiguous" | "inferred", calls: Partial<Record<string, number>>) => ({
+    id: `${source}->${target}`, source, target, tier, imports: 0, inherits: 0,
+    calls: { resolved: 0, ambiguous: 0, inferred: 0, ...calls },
+  });
+  ov.edges = [
+    fileEdge("app.api.views", "app.models", "resolved", { resolved: 2 }),
+    fileEdge("app.api.views", "lib.util", "inferred", { inferred: 1, ambiguous: 1 }),
+    fileEdge("app.models", "lib.util", "ambiguous", { ambiguous: 3 }),
+  ];
+  ov.symbol_edges = [
+    { id: "a", source: "app.api.views.index", target: "app.models.Order", tiers: { resolved: 1 } },
+    { id: "b", source: "app.api.views.detail", target: "lib.util.fmt", tiers: { inferred: 1, ambiguous: 2 } },
+  ];
+  const geo = buildGeo(ov, () => true);
+  const all = (id: string) => geo.nodes.has(id);
+  const pairs = (es: ReturnType<typeof levelEdges>) => Object.fromEntries(es.map((e) => [`${e.source}>${e.target}`, e.tier]));
+
+  it("folds file links onto directories at the directory level, dropping links inside one", () => {
+    expect(pairs(levelEdges(geo, ov, 1, all, true, true))).toEqual({ "pkg:app>pkg:lib": "inferred" }); // the strongest of the links it folds
+  });
+
+  it("keeps file links at the file level, and the toggles drop candidate and AI tiers", () => {
+    expect(pairs(levelEdges(geo, ov, 2, all, true, true))).toEqual({
+      "app.api.views>app.models": "resolved", "app.api.views>lib.util": "inferred", "app.models>lib.util": "ambiguous",
+    });
+    // AI hidden: its pick falls back to the candidates it chose among, which are hidden too
+    expect(pairs(levelEdges(geo, ov, 2, all, false, false))).toEqual({ "app.api.views>app.models": "resolved" });
+    expect(pairs(levelEdges(geo, ov, 2, all, true, false))["app.api.views>lib.util"]).toBe("ambiguous");
+  });
+
+  it("draws calls between blocks at the function level, each tier counted", () => {
+    const es = levelEdges(geo, ov, 3, all, true, true);
+    expect(pairs(es)).toEqual({ "app.api.views.index>app.models.Order": "resolved", "app.api.views.detail>lib.util.fmt": "inferred" });
+    expect(es.find((e) => e.source === "app.api.views.detail")!.weight).toBe(3);
+    expect(pairs(levelEdges(geo, ov, 3, all, true, false))["app.api.views.detail>lib.util.fmt"]).toBe("ambiguous");
+    expect(levelEdges(geo, ov, 3, (id) => id !== "lib.util.fmt", true, true)).toHaveLength(1);
   });
 });

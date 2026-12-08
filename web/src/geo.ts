@@ -6,7 +6,7 @@
  * their children by size. Every level of the map is this same geometry seen from further away:
  * zooming only changes how much detail is drawn inside each box, never where a box is.
  */
-import type { ModuleNode, Overview, SymbolRow } from "./api";
+import type { ModuleNode, Overview, SymbolRow, Tier } from "./api";
 
 export type Kind = "root" | "dir" | "file" | "block";
 
@@ -348,4 +348,53 @@ export function isItem(n: GeoNode, ir: number) {
   if (n.kind === "block") return ir >= 3;
   if (n.kind === "file") return ir === 2 || (ir === 1 && n.rank === 1);
   return ir === 1 && n.rank === 1;
+}
+
+export interface LevelEdge {
+  id: string;
+  source: string;
+  target: string;
+  /** the strongest tier among the calls it stands for */
+  tier: Tier;
+  weight: number;
+}
+const TIER_ORDER: Tier[] = ["resolved", "inferred", "ambiguous"];
+
+/**
+ * The links between the blocks drawn at a level. At the directory and file levels, file-to-file
+ * links fold onto whatever stands for each end; at the function and code levels, calls between
+ * blocks. `drawn` says which ids are on the map; the toggles drop candidate and AI tiers.
+ */
+export function levelEdges(
+  geo: Geo, ov: Overview, level: number, drawn: (id: string) => boolean, showAmbiguous: boolean, showInferred: boolean,
+): LevelEdge[] {
+  const agg = new Map<string, { source: string; target: string; tiers: Partial<Record<Tier, number>> }>();
+  const add = (a: string | null, b: string | null, tier: Tier, n: number) => {
+    if (!a || !b || a === b || !drawn(a) || !drawn(b)) return;
+    const key = `${a}->${b}`;
+    const e = agg.get(key) ?? { source: a, target: b, tiers: {} };
+    e.tiers[tier] = (e.tiers[tier] ?? 0) + n;
+    agg.set(key, e);
+  };
+  const keep = (t: Tier) => (showAmbiguous || t !== "ambiguous") && (showInferred || t !== "inferred");
+  if (level <= 2) {
+    for (const e of ov.edges) {
+      // with AI edges hidden, a pair the AI picked among candidates falls back to its static tier
+      const tier: Tier = e.tier === "inferred" && !showInferred && e.calls.ambiguous ? "ambiguous" : e.tier;
+      if (!keep(tier)) continue;
+      const n = e.imports + e.inherits + e.calls.resolved + e.calls.ambiguous + (e.calls.inferred ?? 0);
+      add(shownAs(geo, e.source, level), shownAs(geo, e.target, level), tier, n);
+    }
+  } else {
+    for (const e of ov.symbol_edges) {
+      for (const [t, n] of Object.entries(e.tiers) as [Tier, number][]) if (keep(t)) add(e.source, e.target, t, n);
+    }
+  }
+  return [...agg.entries()].map(([id, e]) => ({
+    id,
+    source: e.source,
+    target: e.target,
+    tier: TIER_ORDER.find((t) => e.tiers[t]) ?? "resolved",
+    weight: Object.values(e.tiers).reduce((a, b) => a + (b ?? 0), 0),
+  }));
 }

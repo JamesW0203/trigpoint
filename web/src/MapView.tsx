@@ -18,7 +18,7 @@ import {
   useStoreApi,
 } from "@xyflow/react";
 import { api, type AiNoteRow, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
-import { appId, buildGeo, CARD_HEAD, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
+import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
 /** Judge by file path, not id: a Python id drops directories that are not packages
@@ -288,7 +288,6 @@ const TIER_COLOR: Record<Tier, string> = {
   ambiguous: "var(--edge-ambiguous)",
   inferred: "var(--edge-inferred)",
 };
-const TIER_ORDER: Tier[] = ["resolved", "inferred", "ambiguous"];
 
 /** null: nothing selected. focus: a link of the selection; side: a box selection's link to the
  * rest of the map; off: unrelated to the selection. */
@@ -398,8 +397,11 @@ function TheMap({
 
   // ---- the level follows the zoom; text layers follow it through CSS variables ---------------
   const levelRef = useRef(1);
+  // until the map has been fitted (or flown to a block) React Flow's zoom is its default, 1: stay
+  // at the first level instead of building the code level for one frame
+  const [placed, setPlaced] = useState(false);
   const level = useStore(
-    useCallback((s) => (levelRef.current = levelFor(geo.K, s.transform[2], levelRef.current)), [geo]),
+    useCallback((s) => (placed ? (levelRef.current = levelFor(geo.K, s.transform[2], levelRef.current)) : 1), [geo, placed]),
   );
   useEffect(() => {
     const set = (z: number) => {
@@ -421,12 +423,21 @@ function TheMap({
 
   // ---- fit the whole map once, when it first appears ------------------------
   // (not when a search result was picked while the map loaded: then the map flies there)
-  const fitted = useRef("");
+  // fit to the map's own bounds: nodes off screen are never measured (only visible ones render)
+  const fitAll = useCallback(
+    (duration = 0) => {
+      const rs = geo.roots.map((id) => geo.abs.get(id)!);
+      const x = Math.min(...rs.map((r) => r[0])), y = Math.min(...rs.map((r) => r[1]));
+      const w = Math.max(...rs.map((r) => r[0] + r[2])) - x, h = Math.max(...rs.map((r) => r[1] + r[3])) - y;
+      return rf.fitBounds({ x, y, width: w, height: h }, { padding: 0.04, duration });
+    },
+    [geo, rf],
+  );
   useEffect(() => {
-    if (fitted.current === storeKey) return;
-    fitted.current = storeKey;
-    if (!flyTo) setTimeout(() => rf.fitView({ padding: 0.04 }), 30);
-  }, [storeKey, rf]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (placed) return;
+    if (!flyTo) fitAll();
+    setPlaced(true);
+  }, [placed, fitAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- dragged blocks, remembered per repo ---------------------------------
   const [moved, setMoved] = useState<{ key: string; o: Offsets }>(() => ({ key: storeKey, o: loadOffsets(storeKey) }));
@@ -535,41 +546,19 @@ function TheMap({
   const items = useMemo(() => laid.filter((n) => !isFrame(n)), [laid]);
 
   // ---- edges of this level: calls between the blocks drawn here ---------------------------
-  const allEdges = useMemo(() => {
-    const agg = new Map<string, { source: string; target: string; tiers: Record<string, number> }>();
-    const add = (a: string | null, b: string | null, tier: Tier, n: number) => {
-      if (!a || !b || a === b || !byId.has(a) || !byId.has(b)) return;
-      const key = `${a}->${b}`;
-      const e = agg.get(key) ?? { source: a, target: b, tiers: {} };
-      e.tiers[tier] = (e.tiers[tier] ?? 0) + n;
-      agg.set(key, e);
-    };
-    const keepTier = (t: Tier) => (showAmbiguous || t !== "ambiguous") && (showInferred || t !== "inferred");
-    if (level <= 2) {
-      for (const e of overview.edges) {
-        // with AI edges hidden, a pair the AI picked among candidates falls back to its static tier
-        const tier: Tier = e.tier === "inferred" && !showInferred && e.calls.ambiguous ? "ambiguous" : e.tier;
-        if (!keepTier(tier)) continue;
-        const n = e.imports + e.inherits + e.calls.resolved + e.calls.ambiguous + (e.calls.inferred ?? 0);
-        add(shownAs(geo, e.source, level), shownAs(geo, e.target, level), tier, n);
-      }
-    } else {
-      for (const e of overview.symbol_edges) {
-        for (const [t, n] of Object.entries(e.tiers) as [Tier, number][]) if (keepTier(t)) add(e.source, e.target, t, n);
-      }
-    }
-    return [...agg.entries()].map(([id, e]): Edge => {
-      const tier = TIER_ORDER.find((t) => e.tiers[t]) ?? "resolved";
-      const weight = Object.values(e.tiers).reduce((a, b) => a + b, 0);
-      return {
-        id,
-        source: e.source,
-        target: e.target,
-        data: { tier, weight },
-        markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: TIER_COLOR[tier] },
-      };
-    });
-  }, [geo, overview, level, byId, showAmbiguous, showInferred]);
+  const allEdges = useMemo(
+    () =>
+      levelEdges(geo, overview, level, (id) => byId.has(id), showAmbiguous, showInferred).map(
+        (e): Edge => ({
+          id: e.id,
+          source: e.source,
+          target: e.target,
+          data: { tier: e.tier, weight: e.weight },
+          markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: TIER_COLOR[e.tier] },
+        }),
+      ),
+    [geo, overview, level, byId, showAmbiguous, showInferred],
+  );
 
   // ---- what the selection covers, and how it links (cheap) ----------------
   const focus = useMemo(() => {
@@ -671,14 +660,14 @@ function TheMap({
   );
   const zoomToLevel = useCallback(
     (l: number) => {
-      if (l === 1) return rf.fitView({ padding: 0.04, duration: 400 });
+      if (l === 1) return fitAll(400);
       const { transform } = store.getState();
       const el = wrap.current;
       const cx = ((el?.clientWidth ?? 800) / 2 - transform[0]) / transform[2];
       const cy = ((el?.clientHeight ?? 600) / 2 - transform[1]) / transform[2];
       rf.setCenter(cx, cy, { zoom: Math.min(geo.K[l] * 1.12, MAX_ZOOM), duration: 400 });
     },
-    [rf, store, geo],
+    [rf, store, geo, fitAll],
   );
   useEffect(() => {
     if (!flyTo) return;
