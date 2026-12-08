@@ -136,13 +136,19 @@ export function App() {
   }, [query]);
 
   /** Navigate to any id: fly the map there and select it. */
+  const known = useMemo(
+    () => new Set([...(overview?.groups ?? []), ...(overview?.nodes ?? []), ...(overview?.symbols ?? [])].map((x) => x.id)),
+    [overview],
+  );
   const pick = useCallback(
     (id: string) => {
+      // links in answers can name things outside the repo (os.path.join): those lead nowhere
+      if (!known.has(id)) return;
       setSelected(id);
       fly(id);
       setTab("detail");
     },
-    [setSelected, fly],
+    [setSelected, fly, known],
   );
 
   const dropDraft = useCallback(() => setDraft(null), []);

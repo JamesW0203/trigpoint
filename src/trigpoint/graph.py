@@ -136,6 +136,9 @@ def overview(store: IndexStore) -> dict:
             "symbols": symbols, "symbol_edges": symbol_edges, "summary": store.summary()}
 
 
+TOP_BLOCK = "#<top>"  # the map's id suffix for that block (web/src/geo.ts TOP)
+
+
 def _blocks(store: IndexStore, notes: dict) -> tuple[list[dict], list[dict]]:
     """Every class and function, and the calls between top-level blocks.
 
@@ -147,8 +150,13 @@ def _blocks(store: IndexStore, notes: dict) -> tuple[list[dict], list[dict]]:
                        "WHERE kind != 'module' ORDER BY module, line")
     parent = {s["id"]: s["parent"] for s in syms}
     module = {s["id"]: s["module"] for s in syms}
+    # a file without classes or functions is one block of top-level code on the map
+    with_defs = {s["module"] for s in syms if s["parent"] == s["module"]}
+    files = {r["id"] for r in store.query("SELECT id FROM symbols WHERE kind='module'")}
 
     def block(sid: str) -> str | None:
+        if sid in files:
+            return None if sid in with_defs else sid + TOP_BLOCK
         seen = 0
         while sid in parent and parent[sid] != module[sid] and seen < 50:
             sid, seen = parent[sid], seen + 1

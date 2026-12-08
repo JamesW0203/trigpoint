@@ -111,3 +111,11 @@ def test_the_config_file_is_private():
     config.save_config({"agent_consent": ["/x"]})
     mode = stat.S_IMODE(os.stat(config.home() / "config.json").st_mode)
     assert os.name == "nt" or mode == 0o600
+
+
+def test_top_level_code_is_a_block(tmp_path):
+    (tmp_path / "lib.py").write_text("def helper():\n    pass\n")
+    (tmp_path / "script.py").write_text("from lib import helper\n\nhelper()\n")
+    ov = client_for(tmp_path).get("/api/overview").json()
+    # script.py has no classes or functions: the map draws it as one block, and its calls start there
+    assert any(e["source"] == "script#<top>" and e["target"] == "lib.helper" for e in ov["symbol_edges"])

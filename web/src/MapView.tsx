@@ -150,7 +150,8 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
 /* ---- the code level ------------------------------------------------------- */
 
 /** File texts for the code level, for the index the map was drawn from: a new index (files
- * changed, re-indexed) starts a new cache. A failed load is not kept, so the next render retries. */
+ * changed, re-indexed) starts a new cache. A failed load is dropped from the cache, so the file
+ * loads again the next time a block of it is drawn. */
 let sources = { indexedAt: 0, files: new Map<string, Promise<string>>() };
 function sourceOf(file: string, indexedAt: number) {
   if (sources.indexedAt !== indexedAt) sources = { indexedAt, files: new Map() };
@@ -384,19 +385,13 @@ export function MapView(props: Props) {
 function TheMap({
   geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, onSelect: appSelect, onAsk: appAsk,
 }: Props & { geo: Geo; overview: Overview }) {
-  // the app knows a file's top-level-code block as the file itself: translate at the boundary
-  const selection = useMemo(
-    () => appSelection.map((id) => (geo.nodes.has(id + TOP) ? id + TOP : id)),
-    [appSelection, geo],
-  );
   const onSelect = useCallback((ids: string[]) => appSelect(ids.map(appId)), [appSelect]);
   const onAsk = useCallback((ids: string[]) => appAsk(ids.map(appId)), [appAsk]);
   const rf = useReactFlow();
   const store = useStoreApi();
   const wrap = useRef<HTMLDivElement>(null);
   const boxing = useRef(false);
-  const selRef = useRef(selection);
-  selRef.current = selection;
+  const selRef = useRef<string[]>([]);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [hover, setHover] = useState<string | null>(null);
@@ -425,12 +420,13 @@ function TheMap({
   }, [level]);
 
   // ---- fit the whole map once, when it first appears ------------------------
+  // (not when a search result was picked while the map loaded: then the map flies there)
   const fitted = useRef("");
   useEffect(() => {
     if (fitted.current === storeKey) return;
     fitted.current = storeKey;
-    setTimeout(() => rf.fitView({ padding: 0.04 }), 30);
-  }, [storeKey, rf]);
+    if (!flyTo) setTimeout(() => rf.fitView({ padding: 0.04 }), 30);
+  }, [storeKey, rf]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- dragged blocks, remembered per repo ---------------------------------
   const [moved, setMoved] = useState<{ key: string; o: Offsets }>(() => ({ key: storeKey, o: loadOffsets(storeKey) }));
@@ -529,6 +525,13 @@ function TheMap({
   }, [geo, level, extra, overview]);
 
   const byId = useMemo(() => new Map(laid.map((n) => [n.id, n])), [laid]);
+  // the app knows a file's top-level-code block as the file itself: where the map draws that
+  // block (function and code levels) and not the file, the selected file is that block
+  const selection = useMemo(
+    () => appSelection.map((id) => (!byId.has(id) && byId.has(id + TOP) ? id + TOP : id)),
+    [appSelection, byId],
+  );
+  selRef.current = selection;
   const items = useMemo(() => laid.filter((n) => !isFrame(n)), [laid]);
 
   // ---- edges of this level: calls between the blocks drawn here ---------------------------
