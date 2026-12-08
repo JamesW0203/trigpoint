@@ -100,8 +100,19 @@ def create_app(project: Project) -> FastAPI:
     # Only answer to localhost names (guards against DNS rebinding).
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
+    shown_lang = [config.language()]
+
+    def follow_language() -> None:
+        """After a language change (the page's switch, or `trigpoint --lang` while this runs):
+        the sign-in hint was written in the old language, and the map's AI notes follow it."""
+        if config.language() != shown_lang[0]:
+            shown_lang[0] = config.language()
+            project.agent.forget_auth()
+            project.ai.refresh()
+
     @app.get("/api/status")
     def status():
+        follow_language()
         return {"version": __version__, "root": str(project.root), "name": project.root.name,
                 "summary": project.store.summary(), "agent": project.agent.status(),
                 "precise": project.precise.status(), "ai": project.ai.status(), "lang": config.language()}
@@ -163,8 +174,7 @@ def create_app(project: Project) -> FastAPI:
         if body.lang not in config.LANGS:
             raise HTTPException(400, f"lang must be one of {', '.join(config.LANGS)}")
         config.set_language(body.lang)
-        project.agent.forget_auth()  # its sign-in hint was written in the old language
-        project.ai.refresh()  # AI notes in the new language where there are any, else as they were
+        follow_language()
         return {"lang": config.language()}
 
     @app.post("/api/precise/enable")

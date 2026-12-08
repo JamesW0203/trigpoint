@@ -477,9 +477,10 @@ class AiLayer:
             return  # nothing to do, or no index yet to match against: next refresh
         found: dict[str, str] = {}
         for m in self.store.query("SELECT id, file FROM symbols WHERE kind='module'"):
-            got = self._module_key(m)
-            if got and got[0] in old:
-                found[got[0]] = m["id"]
+            for lang in config.LANGS:  # whatever language Trigpoint speaks now
+                got = self._module_key(m, lang)
+                if got and got[0] in old:
+                    found[got[0]] = m["id"]
         self.cache.file_under(found)
         self.cache.settle_untargeted()
 
