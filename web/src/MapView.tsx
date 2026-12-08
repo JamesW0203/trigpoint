@@ -18,7 +18,7 @@ import {
   useStoreApi,
 } from "@xyflow/react";
 import { api, type AiNoteRow, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
-import { buildGeo, CARD_HEAD, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, type Geo, type GeoNode } from "./geo";
+import { appId, buildGeo, CARD_HEAD, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
 /** Judge by file path, not id: a Python id drops directories that are not packages
@@ -352,6 +352,7 @@ const isFrame = (n: Node | undefined) => n?.type === "frame";
 /** What "copy path" puts on the clipboard for a block. */
 function pathOf(g: GeoNode): string {
   if (g.kind === "file" && g.mod) return g.mod.file;
+  if (g.file) return g.file;
   if (g.kind === "dir" && g.full) return g.full;
   if (g.sym) return `${g.sym.module}:${g.sym.line}`;
   return g.id;
@@ -381,8 +382,15 @@ export function MapView(props: Props) {
 }
 
 function TheMap({
-  geo, overview, showAmbiguous, showInferred, selection, storeKey, aiNotes, flyTo, onSelect, onAsk,
+  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, onSelect: appSelect, onAsk: appAsk,
 }: Props & { geo: Geo; overview: Overview }) {
+  // the app knows a file's top-level-code block as the file itself: translate at the boundary
+  const selection = useMemo(
+    () => appSelection.map((id) => (geo.nodes.has(id + TOP) ? id + TOP : id)),
+    [appSelection, geo],
+  );
+  const onSelect = useCallback((ids: string[]) => appSelect(ids.map(appId)), [appSelect]);
+  const onAsk = useCallback((ids: string[]) => appAsk(ids.map(appId)), [appAsk]);
   const rf = useReactFlow();
   const store = useStoreApi();
   const wrap = useRef<HTMLDivElement>(null);

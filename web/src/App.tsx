@@ -89,11 +89,18 @@ export function App() {
         for (const id of Object.keys(r.notes)) landedAt.current[id] = now;
         setAiNotes((n) => ({ ...n, ...r.notes }));
       }
-      if (r.kind !== "module" || !(r.edges ?? 0) || !fresh) return;
+      if (r.kind !== "module" || !(r.edges ?? 0)) return;
+      // a cached result whose edges the map already has needs nothing; otherwise the edges were
+      // written after the map loaded (just now, or while nothing watched): reload, the geometry stays
+      const inModule = new Set(overview?.symbols.filter((x) => x.module === r.target).map((x) => x.id));
+      const shown =
+        overview?.edges.some((e) => (e.source === r.target || e.target === r.target) && (e.calls.inferred ?? 0) > 0) ||
+        overview?.symbol_edges.some((e) => (inModule.has(e.source) || inModule.has(e.target)) && (e.tiers.inferred ?? 0) > 0);
+      if (!fresh && shown) return;
       setSymRev((v) => v + 1);
-      load(); // the map's edges include the new inferred ones; the geometry stays as it is
+      load();
     },
-    [status?.summary.indexed_at, load],
+    [status?.summary.indexed_at, load, overview],
   );
   /** The note the page already has for `id`: landed this session, or carried by the overview. */
   const knownNote = (id: string): AiNoteRow | undefined => {

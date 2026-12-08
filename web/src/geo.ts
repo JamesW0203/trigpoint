@@ -62,6 +62,11 @@ const CODE_K = 0.6;
 /** go back up a level only once clearly below its switch point */
 export const HYST = 0.85;
 
+/** suffix of the block that stands for a file's top-level code (a file with no classes or functions) */
+export const TOP = "#<top>";
+/** The id the rest of the app knows for a map id: the file for its top-level-code block. */
+export const appId = (id: string) => (id.endsWith(TOP) ? id.slice(0, -TOP.length) : id);
+
 export const LINE = 18;
 export const CARD_HEAD = 34;
 const CARD_PAD = 12;
