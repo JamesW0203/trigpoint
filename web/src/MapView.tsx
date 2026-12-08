@@ -19,6 +19,7 @@ import {
 } from "@xyflow/react";
 import { api, type AiNoteRow, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
 import { highlight } from "./highlight";
+import { canScroll, scrolls } from "./scroll";
 import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
@@ -87,12 +88,13 @@ function Scroll({ children, className }: { children: React.ReactNode; className?
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const css = getComputedStyle(el);
+    const x = scrolls(css.overflowX), y = scrolls(css.overflowY);
     const wheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return;
-      const down = el.scrollTop + el.clientHeight < el.scrollHeight - 1, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
-      const y = e.deltaY < 0 ? el.scrollTop > 0 : e.deltaY > 0 && down;
-      const x = e.deltaX < 0 ? el.scrollLeft > 0 : e.deltaX > 0 && right;
-      if (x || y) e.stopPropagation(); // the browser scrolls it; the map never sees the wheel
+      if (canScroll({ scrollTop: el.scrollTop, scrollLeft: el.scrollLeft, clientHeight: el.clientHeight, clientWidth: el.clientWidth,
+        scrollHeight: el.scrollHeight, scrollWidth: el.scrollWidth, x, y }, e.deltaX, e.deltaY))
+        e.stopPropagation(); // the browser scrolls it; the map never sees the wheel
     };
     const press = (e: MouseEvent) => {
       const r = el.getBoundingClientRect();
@@ -678,6 +680,9 @@ function TheMap({
       // a block taller than the window: show its top, where its name and first lines are
       const cy = y1 - y0 > (H * 0.9) / zoom ? y0 + (H * 0.45) / zoom : (y0 + y1) / 2;
       rf.setCenter((x0 + x1) / 2, cy, { zoom, duration: 400 });
+      // going somewhere on purpose (search, double-click, "go a level deeper"): a locked level
+      // shifts to the level that shows it, and stays locked
+      setLock((l) => (l !== null && l < minLevel ? minLevel : l));
     },
     [absOf, geo, rf],
   );
@@ -796,7 +801,7 @@ function TheMap({
       } else if (e.shiftKey && e.code === "Digit2" && selection.length) {
         e.preventDefault();
         show(selection.map((id) => geo.blockOf(id) ?? id));
-      } else if (!mod && !e.shiftKey && e.key.toLowerCase() === "l") {
+      } else if (!mod && !e.shiftKey && !e.repeat && e.key.toLowerCase() === "l") {
         setLock((l) => (l === null ? level : null));
       } else if (mod && e.key.toLowerCase() === "a") {
         e.preventDefault();
