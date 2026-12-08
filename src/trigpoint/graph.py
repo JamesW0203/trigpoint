@@ -1,4 +1,4 @@
-"""Turn the index into view payloads for the map (overview → module → symbol)."""
+"""Turn the index into view payloads for the map: the whole map at once, and a symbol's detail."""
 from __future__ import annotations
 
 import json
@@ -132,58 +132,47 @@ def overview(store: IndexStore) -> dict:
             tier = "ambiguous"
         edges.append({"id": f"{a}->{b}", "source": a, "target": b, "tier": tier, **item})
 
-    return {"groups": list(groups.values()), "nodes": nodes, "edges": edges, "summary": store.summary()}
+    symbols, symbol_edges = _blocks(store, notes)
+    return {"groups": list(groups.values()), "nodes": nodes, "edges": edges,
+            "symbols": symbols, "symbol_edges": symbol_edges, "summary": store.summary()}
 
 
-def _external_label(sym: dict) -> str:
-    if sym["kind"] == "module":
-        return sym["id"]
-    if (sym.get("lang") or "python") == "python":
-        return f"{sym['module']}.{sym['name']}"
-    return f"{PurePosixPath(sym['module']).name}#{sym['name']}"
+def _blocks(store: IndexStore, notes: dict) -> tuple[list[dict], list[dict]]:
+    """Every class and function, and the calls between top-level blocks.
 
+    The map lays out every level from these at once: a file is the blocks inside it, sized by lines
+    of code. A method belongs to its class's block, so a call to or from a method is drawn on the
+    class; calls from a module's top-level code have no block and are left to the file level.
+    """
+    syms = store.query("SELECT id, name, kind, module, parent, line, end_line, loc, signature FROM symbols "
+                       "WHERE kind != 'module' ORDER BY module, line")
+    parent = {s["id"]: s["parent"] for s in syms}
+    module = {s["id"]: s["module"] for s in syms}
 
-def module_view(store: IndexStore, module: str) -> dict | None:
-    mod = store.symbol(module)
-    if not mod or mod["kind"] != "module":
-        return None
-    syms = store.query("SELECT * FROM symbols WHERE module=? AND kind!='module' ORDER BY line", (module,))
-    ids = {s["id"] for s in syms} | {module}
-    notes = store.ai_notes()
-    nodes = [{
-        "id": s["id"], "label": s["name"], "kind": s["kind"],
-        "parent": s["parent"] if s["parent"] != module else None,
-        "line": s["line"], "loc": s["loc"], "signature": s["signature"], "doc": s["doc"],
+    def block(sid: str) -> str | None:
+        seen = 0
+        while sid in parent and parent[sid] != module[sid] and seen < 50:
+            sid, seen = parent[sid], seen + 1
+        return sid if sid in parent else None
+
+    symbols = [{
+        "id": s["id"], "label": s["name"], "kind": s["kind"], "module": s["module"],
+        "parent": s["parent"] if s["parent"] != s["module"] else None,
+        "line": s["line"], "end_line": s["end_line"], "loc": s["loc"], "signature": s["signature"],
         "ai_summary": notes[s["id"]]["summary"] if s["id"] in notes else "",
     } for s in syms]
-    placeholders = ",".join("?" * len(ids))
-    rows = store.query(
-        f"SELECT src, dst, kind, tier, source, SUM(count) n FROM edges WHERE kind IN ('calls','inherits') "
-        f"AND (src IN ({placeholders}) OR dst IN ({placeholders})) GROUP BY src, dst, kind, tier, source",
-        (*ids, *ids),
-    )
-    external: dict[str, dict] = {}
+    agg: dict[tuple[str, str], dict[str, int]] = {}
+    for e in store.query("SELECT src, dst, tier, SUM(count) n FROM edges WHERE kind IN ('calls','inherits') "
+                         "GROUP BY src, dst, tier"):
+        a, b = block(e["src"]), block(e["dst"])
+        if a and b and a != b:
+            item = agg.setdefault((a, b), {})
+            item[e["tier"]] = item.get(e["tier"], 0) + e["n"]
     edges = []
-    for r in rows:
-        for end in ("src", "dst"):
-            sid = r[end]
-            if sid not in ids and sid not in external:
-                other = store.symbol(sid)
-                if other:
-                    external[sid] = {"id": sid, "label": _external_label(other),
-                                     "kind": "external", "module": other["module"], "file": other["file"],
-                                     "direction": "in" if end == "src" else "out"}
-        edges.append({"id": f"{r['src']}->{r['dst']}:{r['kind']}:{r['tier']}", "source": r["src"],
-                      "target": r["dst"], "kind": r["kind"], "tier": r["tier"], "count": r["n"]})
-    stats = store.query("SELECT * FROM module_stats WHERE module=?", (module,))
-    st = stats[0] if stats else None
-    picked = store.ai_picks().get(module, 0)
-    return {
-        "module": {**mod, "coverage": _coverage(st) if st else None,
-                   "ai_summary": notes[module]["summary"] if module in notes else "", "ai_picked": picked,
-                   "call_sites": {k: st[k] for k in ("resolved", "ambiguous", "unresolved", "external")} if st else None},
-        "nodes": nodes, "external": list(external.values()), "edges": edges,
-    }
+    for (a, b), item in agg.items():
+        tier = min(item, key=lambda t: TIER_RANK.get(t, 9))
+        edges.append({"id": f"{a}->{b}", "source": a, "target": b, "tier": tier, "count": sum(item.values())})
+    return symbols, edges
 
 
 def read_source(root: Path, rel: str, start: int = 1, end: int | None = None) -> str:

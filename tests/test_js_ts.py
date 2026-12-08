@@ -80,7 +80,7 @@ def test_mixed_repo_api(webapp_root):
     assert node["lang"] == "typescript" and node["group"] == "pkg:src/api"
     # packages/shared/src holds one module: the folded chain is labelled as a path
     assert any(g["label"] == "packages/shared/src" for g in ov["groups"])
-    mv = c.get("/api/module/src/api/client.ts").json()
-    assert "src/api/client.ts#Client.get" in {n["id"] for n in mv["nodes"]}
+    syms = {s["id"]: s for s in ov["symbols"]}
+    assert syms["src/api/client.ts#Client.get"]["parent"] == "src/api/client.ts#Client"
     sym = c.get("/api/symbol/src/api/client.ts#Client.get").json()
     assert "get(url: string)" in sym["code"]

@@ -70,9 +70,9 @@ export function ModuleSummary({ mod, onOpen, ai }: { mod: ModuleNode; onOpen: ()
         <dd>{mod.coverage === null ? "—" : `${(mod.coverage * 100).toFixed(0)}%`}</dd>
       </dl>
       <button className="primary" onClick={onOpen}>
-        放大进入这个模块 →
+        在地图上放大到这个文件 →
       </button>
-      <p className="muted small">也可以在地图上双击模块。</p>
+      <p className="muted small">在地图上双击它，会放大到下一级，看到它的类和函数。</p>
     </div>
   );
 }

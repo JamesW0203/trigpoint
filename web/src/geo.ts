@@ -1,0 +1,340 @@
+/**
+ * One map, laid out once, bottom-up (prototype 4's rules).
+ *
+ * Blocks (classes and functions) get their size from their code: height follows lines of code.
+ * A file stacks its blocks in source order, in newspaper columns; directories and the repo pack
+ * their children by size. Every level of the map is this same geometry seen from further away:
+ * zooming only changes how much detail is drawn inside each box, never where a box is.
+ */
+import type { ModuleNode, Overview, SymbolRow } from "./api";
+
+export type Kind = "root" | "dir" | "file" | "block";
+
+export interface GeoNode {
+  id: string;
+  kind: Kind;
+  label: string;
+  /** the containing node; null for children of the repo */
+  parent: string | null;
+  children: string[];
+  /** position relative to the parent, and size, in world units */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** level at which this node is drawn as a solid block (lower levels draw it as a frame) */
+  rank: number;
+  loc: number;
+  mod?: ModuleNode;
+  sym?: SymbolRow;
+  /** for directories: the directory's path */
+  full?: string;
+  /** for a file without classes or functions: the block standing for its top-level code */
+  file?: string;
+}
+
+export interface Geo {
+  nodes: Map<string, GeoNode>;
+  /** top-level ids, in drawing order */
+  roots: string[];
+  /** absolute (world) rectangles */
+  abs: Map<string, [number, number, number, number]>;
+  /** zoom at which each level starts; index 1 is the farthest level */
+  K: number[];
+  /** the block that draws a symbol (methods are drawn on their class) */
+  blockOf: (symbolId: string) => string | null;
+}
+
+/** The levels, far to near. A level shows the blocks of its rank and frames everything above. */
+export const LEVELS = [
+  { name: "目录", sub: "顶层目录和它们之间的依赖" },
+  { name: "文件", sub: "文件之间谁调谁" },
+  { name: "函数", sub: "文件拆成类和函数" },
+  { name: "代码", sub: "每个函数的真实代码" },
+];
+export const MAX_LEVEL = LEVELS.length;
+/** a level starts when its typical block is this many pixels across */
+const ITEM_PX = [0, 0, 120, 110, 0];
+/** the code level starts where 13px code is readable */
+const CODE_K = 0.6;
+/** go back up a level only once clearly below its switch point */
+export const HYST = 0.85;
+
+export const LINE = 18;
+export const CARD_HEAD = 34;
+const CARD_PAD = 12;
+
+interface Style {
+  pad: number;
+  head: number;
+  gap: number;
+}
+/** container chrome in world units: headers are sized so names read at the level that frames them */
+export const STYLE: Record<"file" | "dir" | "top" | "root", Style> = {
+  file: { pad: 24, head: 64, gap: 40 },
+  dir: { pad: 60, head: 180, gap: 110 },
+  top: { pad: 120, head: 300, gap: 160 },
+  root: { pad: 0, head: 0, gap: 600 },
+};
+
+const effLines = (n: number) => (n <= 80 ? n : 80 + Math.pow(n - 80, 0.75));
+
+export function cardSize(loc: number, wide: boolean): [number, number] {
+  const lines = Math.max(3, loc);
+  return [wide ? 780 : 380, Math.round(CARD_HEAD + CARD_PAD + LINE * effLines(lines))];
+}
+
+export function styleOf(n: GeoNode): Style {
+  if (n.kind === "file") return STYLE.file;
+  if (n.kind === "root") return STYLE.root;
+  return n.parent === null ? STYLE.top : STYLE.dir;
+}
+
+/* ------------------------------------------------------------------------- */
+/* packing                                                                    */
+/* ------------------------------------------------------------------------- */
+
+type Packed = { pos: [number, number][]; Wc: number; Hm: number };
+
+/** Source order, top to bottom, then the next column; the column count that gives a pleasant shape. */
+function newspaper(sizes: [number, number][], st: Style): Packed {
+  const total = sizes.reduce((a, s) => a + s[1] + st.gap, 0);
+  let best: (Packed & { score: number }) | null = null;
+  for (let ncol = 1; ncol <= Math.min(sizes.length, 8); ncol++) {
+    const target = total / ncol;
+    const pos: [number, number][] = [];
+    let x = 0, y = 0, colW = 0, Hm = 0;
+    for (const s of sizes) {
+      if (y > 0 && y + s[1] > target * 1.08) {
+        x += colW + st.gap;
+        y = 0;
+        colW = 0;
+      }
+      pos.push([x, y]);
+      y += s[1] + st.gap;
+      colW = Math.max(colW, s[0]);
+      Hm = Math.max(Hm, y - st.gap);
+    }
+    const Wc = x + colW;
+    const score = Math.abs(Math.log((Wc + 2 * st.pad) / (Hm + st.head + st.pad)) - Math.log(1.25));
+    if (!best || score < best.score) best = { score, pos, Wc, Hm };
+  }
+  return best!;
+}
+
+/** Bottom-left skyline packing, biggest first; with few blocks, the width that wastes least ground. */
+function skyline(sizes: [number, number][], labels: string[], st: Style, aspect: number, maxW?: number): Packed {
+  const items = sizes.map((s, i) => ({ i, w: s[0], h: s[1] }));
+  const order = items.slice().sort((a, b) => b.h - a.h || b.w - a.w || (labels[a.i] < labels[b.i] ? -1 : 1));
+  const area = items.reduce((a, it) => a + (it.w + st.gap) * (it.h + st.gap), 0);
+  const wmax = Math.max(...items.map((i) => i.w));
+  if (!maxW && items.length > 1 && items.length <= 80) {
+    let best: (Packed & { sc: number }) | null = null;
+    for (const f of [0.7, 0.85, 1, 1.15, 1.3, 1.5, 1.75]) {
+      const r = skyline(sizes, labels, st, aspect, Math.max(wmax, Math.sqrt(area * aspect) * f));
+      const fill = area / ((r.Wc + st.gap) * (r.Hm + st.gap));
+      const sc = Math.abs(Math.log(r.Wc / r.Hm / aspect)) * 0.8 + (1 - fill);
+      if (!best || sc < best.sc) best = { ...r, sc };
+    }
+    return best!;
+  }
+  const lim = Math.max(wmax, maxW || Math.sqrt(area * aspect) * 1.02);
+  let sky = [{ x: 0, y: 0, w: lim + st.gap }];
+  const pos: [number, number][] = new Array(items.length);
+  let Wc = 0, Hm = 0;
+  for (const it of order) {
+    const need = it.w + st.gap;
+    let by = Infinity, bx = 0, found = false;
+    for (let i = 0; i < sky.length; i++) {
+      const x = sky[i].x;
+      if (x + it.w > lim + 0.5) break;
+      let y = 0, j = i, cover = 0;
+      while (cover < need && j < sky.length) {
+        y = Math.max(y, sky[j].y);
+        cover = sky[j].x + sky[j].w - x;
+        j++;
+      }
+      if (y < by - 0.5) {
+        by = y;
+        bx = x;
+        found = true;
+      }
+    }
+    if (!found) {
+      bx = 0;
+      by = Math.max(...sky.map((s) => s.y));
+    }
+    pos[it.i] = [bx, by];
+    Wc = Math.max(Wc, bx + it.w);
+    Hm = Math.max(Hm, by + it.h);
+    // raise the skyline under the new block
+    const x0 = bx, x1 = bx + need, top = by + it.h + st.gap;
+    const ns: { x: number; y: number; w: number }[] = [];
+    for (const s of sky) {
+      const a = s.x, b = s.x + s.w;
+      if (b <= x0 || a >= x1) {
+        ns.push(s);
+        continue;
+      }
+      if (a < x0) ns.push({ x: a, y: s.y, w: x0 - a });
+      if (b > x1) ns.push({ x: x1, y: s.y, w: b - x1 });
+    }
+    ns.push({ x: x0, y: top, w: need });
+    ns.sort((p, q) => p.x - q.x);
+    sky = [];
+    for (const s of ns) {
+      const l = sky[sky.length - 1];
+      if (l && Math.abs(l.y - s.y) < 0.5) l.w += s.w;
+      else sky.push(s);
+    }
+  }
+  return { pos, Wc, Hm };
+}
+
+/* ------------------------------------------------------------------------- */
+/* building the map                                                           */
+/* ------------------------------------------------------------------------- */
+
+export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): Geo {
+  const nodes = new Map<string, GeoNode>();
+  const mk = (n: Omit<GeoNode, "x" | "y" | "w" | "h" | "children" | "rank">) => {
+    const g: GeoNode = { ...n, children: [], x: 0, y: 0, w: 0, h: 0, rank: 0 };
+    nodes.set(g.id, g);
+    return g;
+  };
+  const groupById = new Map(ov.groups.map((g) => [g.id, g]));
+  const mods = ov.nodes.filter(keepModule);
+  // directories that hold a kept file, with all their ancestors
+  const used = new Set<string>();
+  for (const m of mods) for (let g = m.group; g && !used.has(g); g = groupById.get(g)?.parent ?? null) used.add(g);
+  for (const g of ov.groups) {
+    if (!used.has(g.id)) continue;
+    mk({ id: g.id, kind: "dir", label: g.label, parent: g.parent && used.has(g.parent) ? g.parent : null, loc: 0, full: g.full });
+  }
+  for (const m of mods) mk({ id: m.id, kind: "file", label: m.label, parent: m.group, loc: m.loc, mod: m });
+  // blocks: the top-level classes and functions of each kept file
+  const symParent = new Map<string, string | null>();
+  for (const s of ov.symbols) {
+    symParent.set(s.id, s.parent);
+    if (s.parent === null && nodes.get(s.module)?.kind === "file") {
+      mk({ id: s.id, kind: "block", label: s.label, parent: s.module, loc: Math.max(1, s.end_line - s.line + 1), sym: s });
+    }
+  }
+  // a file with no classes or functions is one block of top-level code
+  const hasBlocks = new Set(ov.symbols.filter((s) => s.parent === null).map((s) => s.module));
+  for (const m of mods) {
+    if (!hasBlocks.has(m.id)) mk({ id: `${m.id}#<top>`, kind: "block", label: m.label, parent: m.id, loc: Math.max(1, m.loc), file: m.file });
+  }
+  const roots: string[] = [];
+  for (const n of nodes.values()) {
+    if (n.parent === null) roots.push(n.id);
+    else nodes.get(n.parent)!.children.push(n.id);
+  }
+  // blocks stay in source order (they were added by line); the rest by name
+  for (const n of nodes.values()) if (n.kind !== "file") n.children.sort((a, b) => (nodes.get(a)!.label < nodes.get(b)!.label ? -1 : 1));
+  roots.sort((a, b) => (nodes.get(a)!.label < nodes.get(b)!.label ? -1 : 1));
+
+  // ranks: 1 top-level entries, 2 files, 3 blocks (and 4: the code inside them)
+  for (const n of nodes.values()) n.rank = n.kind === "block" ? 3 : n.kind === "file" ? 2 : n.parent === null ? 1 : 1.5;
+  for (const id of roots) {
+    const n = nodes.get(id)!;
+    if (n.kind === "file") n.rank = 1; // a file at the top is its own entry at the farthest level
+  }
+
+  const build = (id: string) => {
+    const n = nodes.get(id)!;
+    if (n.kind === "block") {
+      const wide = (n.sym?.kind === "class" || n.sym?.kind === "object") && n.loc > 30;
+      [n.w, n.h] = cardSize(n.loc, wide || n.loc > 120);
+      return;
+    }
+    for (const c of n.children) build(c);
+    const st = styleOf(n);
+    const kids = n.children.map((c) => nodes.get(c)!);
+    if (!kids.length) {
+      n.w = 240 + st.pad * 2;
+      n.h = st.head + st.pad + 40;
+      return;
+    }
+    const sizes = kids.map((k) => [k.w, k.h] as [number, number]);
+    const r = n.kind === "file" ? newspaper(sizes, st) : skyline(sizes, kids.map((k) => k.label), st, 1.3);
+    kids.forEach((k, i) => {
+      k.x = st.pad + r.pos[i][0];
+      k.y = st.head + r.pos[i][1];
+    });
+    const nameW = n.label.length * st.head * 0.3 + st.pad * 2;
+    n.w = Math.max(r.Wc + 2 * st.pad, nameW);
+    n.h = r.Hm + st.head + st.pad;
+    n.loc = n.kind === "file" ? n.loc : kids.reduce((a, k) => a + k.loc, 0);
+  };
+  for (const id of roots) build(id);
+  const rootSizes = roots.map((id) => [nodes.get(id)!.w, nodes.get(id)!.h] as [number, number]);
+  if (roots.length) {
+    const r = skyline(rootSizes, roots.map((id) => nodes.get(id)!.label), STYLE.root, 1.4);
+    roots.forEach((id, i) => {
+      const n = nodes.get(id)!;
+      [n.x, n.y] = r.pos[i];
+    });
+  }
+
+  const abs = new Map<string, [number, number, number, number]>();
+  const walk = (id: string, ox: number, oy: number) => {
+    const n = nodes.get(id)!;
+    const x = ox + n.x, y = oy + n.y;
+    abs.set(id, [x, y, n.w, n.h]);
+    for (const c of n.children) walk(c, x, y);
+  };
+  for (const id of roots) walk(id, 0, 0);
+
+  // switch points: the zoom at which the typical block of the next level is big enough to read
+  const med = (rank: number) => {
+    const a: number[] = [];
+    for (const n of nodes.values()) if (n.rank === rank) a.push(Math.sqrt(n.w * n.h));
+    a.sort((p, q) => p - q);
+    return a.length ? a[a.length >> 1] : 1;
+  };
+  const K = [0, 0, ITEM_PX[2] / med(2), ITEM_PX[3] / med(3), CODE_K];
+  for (let l = 3; l <= MAX_LEVEL; l++) K[l] = Math.max(K[l], K[l - 1] * 1.9);
+
+  const blockOf = (sid: string): string | null => {
+    if (nodes.has(sid)) return sid;
+    let s: string | null | undefined = sid;
+    for (let i = 0; s && i < 50; i++) {
+      if (nodes.has(s)) return s;
+      s = symParent.get(s);
+    }
+    return null;
+  };
+  return { nodes, roots, abs, K, blockOf };
+}
+
+/** The level for a zoom, moving from the current level with hysteresis. */
+export function levelFor(K: number[], k: number, current: number): number {
+  let l = current;
+  while (l < MAX_LEVEL && k >= K[l + 1]) l++;
+  while (l > 1 && k < K[l] * HYST) l--;
+  return l;
+}
+
+/** Which rank is drawn as solid blocks at a level (the code level draws the blocks' code). */
+export const itemRank = (level: number) => Math.min(level, 3);
+
+/** The node that stands for `id` at a level: itself, or its nearest ancestor drawn as a block. */
+export function shownAs(geo: Geo, id: string, level: number): string | null {
+  const ir = itemRank(level);
+  let best: string | null = null;
+  for (let x: string | null = id; x; x = geo.nodes.get(x)?.parent ?? null) {
+    const n = geo.nodes.get(x);
+    if (!n) return null;
+    if (isItem(n, ir)) best = x;
+  }
+  return best;
+}
+
+/** At rank r, a node is a solid block when it is of that rank, or a shallower leaf-like entry
+ * (a top-level file at the directory level), and no ancestor is already a block. */
+export function isItem(n: GeoNode, ir: number) {
+  if (n.kind === "block") return ir >= 3;
+  if (n.kind === "file") return ir === 2 || (ir === 1 && n.rank === 1);
+  return ir === 1 && n.rank === 1;
+}

@@ -27,15 +27,23 @@ def test_status_and_overview(sample_root):
 
 def test_module_symbol_search(sample_root):
     c = client_for(sample_root)
-    mv = c.get("/api/module/shop.models").json()
-    assert {n["id"] for n in mv["nodes"]} >= {"shop.models.Order", "shop.models.Order.total"}
-    assert mv["external"] and all(x["file"].endswith(".py") for x in mv["external"])  # UI hides tests by path
+    ov = c.get("/api/overview").json()
+    syms = {s["id"]: s for s in ov["symbols"]}
+    assert syms["shop.models.Order"]["parent"] is None and syms["shop.models.Order.total"]["parent"] == "shop.models.Order"
+    assert syms["shop.payments.gateway.charge"]["end_line"] >= syms["shop.payments.gateway.charge"]["line"]
+    # calls between blocks: a method's calls are drawn on its class
+    blocks = {(e["source"], e["target"]): e["tier"] for e in ov["symbol_edges"]}
+    assert blocks[("shop.api.checkout", "shop.payments.gateway.charge")] == "resolved"
+    assert all(a != b for a, b in blocks)
+    src = c.get("/api/source/shop/payments/gateway.py").json()
+    assert "def charge" in src["text"]
+    assert c.get("/api/source/../etc/passwd").status_code == 404
     sym = c.get("/api/symbol/shop.payments.gateway.charge").json()
     assert "def charge" in sym["code"]
     assert any(x["id"] == "shop.api.checkout" for x in sym["callers"])
     hits = c.get("/api/search", params={"q": "total"}).json()
     assert hits[0]["id"] == "shop.models.Order.total"
-    assert c.get("/api/module/nope").status_code == 404
+    assert c.get("/api/source/nope.py").status_code == 404
 
 
 def test_posts_need_header_and_agent_needs_key(sample_root):
