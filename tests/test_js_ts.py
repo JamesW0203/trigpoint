@@ -74,6 +74,7 @@ def test_mixed_repo_api(webapp_root):
     c = TestClient(create_app(project), base_url="http://127.0.0.1")
     summary = c.get("/api/status").json()["summary"]
     assert {lg["lang"] for lg in summary["languages"]} == {"typescript", "javascript"}
+    assert summary["python_without_packages"] is False  # the warning is about Python only
     ov = c.get("/api/overview").json()
     node = next(n for n in ov["nodes"] if n["id"] == "src/api/client.ts")
     assert node["lang"] == "typescript" and node["group"] == "pkg:src/api"

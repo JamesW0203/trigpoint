@@ -44,21 +44,33 @@ def module_name_for(path: Path, root: Path, is_pkg: dict[Path, bool] | None = No
     Directories without ``__init__.py`` that sit inside a regular package are
     namespace subpackages (PEP 420) and keep their name, so
     ``src/flask/sansio/app.py`` is ``flask.sansio.app``, not ``app``.
-    ``is_pkg`` caches "has __init__.py" per directory for one indexing run.
+    The walk does not stop at the analysed root: when the root is itself a
+    package (trigpoint started inside ``pkg/`` or ``pkg/sub/``), its modules
+    are still named ``pkg.x``, so absolute imports like ``from pkg.x import y``
+    resolve. ``is_pkg`` caches "has __init__.py" per directory for one run.
     """
     if is_pkg is None:
         is_pkg = {}
+
+    def package(d: Path) -> bool:
+        if d not in is_pkg:
+            is_pkg[d] = (d / "__init__.py").exists()
+        return is_pkg[d]
+
     stem = [path.stem] if path.name != "__init__.py" else []
     dirs: list[Path] = []
     d = path.parent
     while d != root and root in d.parents:
         dirs.append(d)
         d = d.parent
-    for d in dirs:
-        if d not in is_pkg:
-            is_pkg[d] = (d / "__init__.py").exists()
-    top = max((i for i, d in enumerate(dirs) if is_pkg[d]), default=-1)
-    parts = [d.name for d in reversed(dirs[: top + 1])] + stem
+    prefix: list[str] = []  # the root and its parents, while they are packages
+    d = root
+    while d.parent != d and package(d):
+        prefix.insert(0, d.name)
+        d = d.parent
+    # everything under a package root is inside that package
+    top = len(dirs) - 1 if prefix else max((i for i, d in enumerate(dirs) if package(d)), default=-1)
+    parts = prefix + [d.name for d in reversed(dirs[: top + 1])] + stem
     if not parts:  # a root-level __init__.py
         parts = [root.name]
     return ".".join(parts)
@@ -190,27 +202,35 @@ class Resolver:
         self.top_packages = {m.split(".")[0] for m in modules}
 
     # -- dotted targets ------------------------------------------------------
-    def resolve_dotted(self, dotted: str, depth: int = 0) -> str | None:
+    def resolve_dotted(self, dotted: str) -> str | None:
         """Map an import target like ``pkg.mod.func`` to a repo symbol id."""
-        if depth > 6 or not dotted:
+        return self._resolve_dotted(dotted, visited=set())
+
+    def _resolve_dotted(self, dotted: str, visited: set[tuple[str, str]]) -> str | None:
+        if not dotted:
             return None
         if dotted in self.symbols:
             return dotted
-        # follow re-exports: pkg.name where pkg/__init__ binds name
-        head, _, tail = dotted.rpartition(".")
-        while head:
-            if head in self.modules:
-                rest = dotted[len(head) + 1:]
-                first, _, more = rest.partition(".")
-                target = self.modules[head].bindings.get(first)
-                if target:
-                    return self.resolve_dotted(f"{target}.{more}" if more else target, depth + 1)
-                for star in self.modules[head].star_imports:
-                    r = self.resolve_dotted(f"{star}.{rest}", depth + 1)
-                    if r:
-                        return r
-                return None
-            head, _, _ = head.rpartition(".")
+        module = self.module_of_dotted(dotted)
+        if module is None or module == dotted:
+            return None
+        rest = dotted[len(module) + 1:]
+        name, _, more = rest.partition(".")
+        # A successful lookup ends the whole search, so meeting a (module, name)
+        # pair again means it failed or loops: import cycles, or star imports of
+        # modules missing from the repo, which would otherwise come back here
+        # with an ever longer name (pkg.missing.missing.missing...).
+        if (module, name) in visited:
+            return None
+        visited.add((module, name))
+        # follow re-exports: `name` bound in `module` by an import or a star import
+        target = self.modules[module].bindings.get(name)
+        if target:
+            return self._resolve_dotted(f"{target}.{more}" if more else target, visited)
+        for star in self.modules[module].star_imports:
+            found = self._resolve_dotted(f"{star}.{rest}", visited)
+            if found:
+                return found
         return None
 
     def is_repo_target(self, dotted: str) -> bool:

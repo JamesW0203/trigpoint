@@ -9,7 +9,7 @@ from pathlib import Path
 
 from trigpoint.indexer.model import TIERS, CallSite, IndexResult, call_edges
 
-SCHEMA_VERSION = 4  # 4: Python namespace subpackages keep their package prefix
+SCHEMA_VERSION = 5  # 5: a Python package used as the root keeps its package prefix
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -179,6 +179,11 @@ class IndexStore:
         tiers = {k: v or 0 for k, v in tiers.items()}
         internal = tiers["resolved"] + tiers["ambiguous"] + tiers["unresolved"]
         errors = self.query("SELECT module, parse_error FROM module_stats WHERE parse_error != ''")
+        # Python files but no __init__.py anywhere: every file is its own top-level module
+        no_packages = bool(self.query("SELECT 1 FROM module_stats WHERE lang='python' LIMIT 1")) and not self.query(
+            "SELECT 1 FROM symbols WHERE kind='module' AND lang='python' "
+            "AND (file='__init__.py' OR file GLOB '*/__init__.py') LIMIT 1"
+        )
         languages = []
         for r in self.query(
             "SELECT lang, COUNT(*) modules, SUM(resolved) resolved, SUM(ambiguous) ambiguous, "
@@ -199,6 +204,7 @@ class IndexStore:
             "coverage": round(tiers["resolved"] / internal, 3) if internal else None,
             "parse_errors": errors,
             "languages": languages,
+            "python_without_packages": no_packages,
             "precise": self.precise_info(),
         }
 
