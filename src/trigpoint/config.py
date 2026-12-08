@@ -95,6 +95,8 @@ def set_language(lang: str) -> None:
         raise ValueError(lang)
     if os.environ.get("TRIGPOINT_LANG") in LANGS:
         return
+    global _saved_lang
     cfg = load_config()
     cfg["lang"] = lang
     save_config(cfg)
+    _saved_lang = (None, None)  # read it again: two switches can share a file timestamp

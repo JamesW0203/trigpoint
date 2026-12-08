@@ -85,6 +85,13 @@ def test_a_busy_trigpoint_counts_as_running_but_a_stale_file_does_not(sample_roo
     assert cli._running_instance(sample_root) is None and not path.exists()
 
 
+def test_quick_switches_all_count():
+    from trigpoint import config
+    for lang in ("en", "zh", "en", "zh"):  # faster than the file's timestamp can tell apart
+        config.set_language(lang)
+        assert config.language() == lang
+
+
 def test_a_choice_is_not_kept_while_the_env_decides(monkeypatch):
     from trigpoint import config
     monkeypatch.setenv("TRIGPOINT_LANG", "en")
