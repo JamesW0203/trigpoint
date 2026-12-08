@@ -154,4 +154,12 @@ describe("levelEdges", () => {
     expect(pairs(levelEdges(geo, ov, 3, all, true, false))["app.api.views.detail>lib.util.fmt"]).toBe("ambiguous");
     expect(levelEdges(geo, ov, 3, (id) => id !== "lib.util.fmt", true, true)).toHaveLength(1);
   });
+
+  it("draws calls from a file's top-level code on its block, and folds that block back onto the file", () => {
+    const o = overview();
+    o.symbol_edges = [{ id: "t", source: "app" + TOP, target: "app.models.helper", tiers: { resolved: 1 } }];
+    const g = buildGeo(o, () => true);
+    expect(pairs(levelEdges(g, o, 3, (id) => g.nodes.has(id), true, true))).toEqual({ [`app${TOP}>app.models.helper`]: "resolved" });
+    expect(shownAs(g, "app" + TOP, 2)).toBe("app");
+  });
 });

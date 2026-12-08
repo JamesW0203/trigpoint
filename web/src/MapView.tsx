@@ -323,11 +323,12 @@ function saveOffsets(key: string, o: Offsets) {
 const isFrame = (n: Node | undefined) => n?.type === "frame";
 
 /** What "copy path" puts on the clipboard for a block. */
-function pathOf(g: GeoNode): string {
+/** What "copy path" gives: a file or folder path, or file:line for a block. */
+function pathOf(g: GeoNode, fileOf: (module: string) => string | undefined): string {
   if (g.kind === "file" && g.mod) return g.mod.file;
   if (g.file) return g.file;
   if (g.kind === "dir" && g.full) return g.full;
-  if (g.sym) return `${g.sym.module}:${g.sym.line}`;
+  if (g.sym) return `${fileOf(g.sym.module) ?? g.sym.module}:${g.sym.line}`;
   return g.id;
 }
 
@@ -665,7 +666,7 @@ function TheMap({
   }, []);
   const copyPaths = useCallback(
     (ids: string[]) => {
-      const paths = [...new Set(ids.map((id) => geo.nodes.get(id)).filter((g): g is GeoNode => !!g).map(pathOf))];
+      const paths = [...new Set(ids.map((id) => geo.nodes.get(id)).filter((g): g is GeoNode => !!g).map((g) => pathOf(g, (m) => extra.file.get(m))))];
       if (!paths.length) return;
       if (!navigator.clipboard) return flash("浏览器不允许写剪贴板"); // only on 127.0.0.1 / https
       navigator.clipboard.writeText(paths.join("\n")).then(
@@ -673,7 +674,7 @@ function TheMap({
         () => flash("浏览器不允许写剪贴板"),
       );
     },
-    [geo, flash],
+    [geo, flash, extra],
   );
   const putBack = useCallback(
     (ids: string[] | null) => {
