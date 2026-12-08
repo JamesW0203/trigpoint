@@ -187,7 +187,7 @@ export function AiBox({
         </div>
       )}
       {id === r.target && (r.edges ?? 0) > 0 && (
-        <p className="small inferred-word">AI 在这个模块里补了 {r.edges} 条推断边（紫色点线），放大进入模块可以看到。</p>
+        <p className="small inferred-word">AI 在这个模块里补了 {r.edges} 条推断边（紫色点线），放大到函数级，鼠标移到块上或选中它就能看到。</p>
       )}
     </>
   );

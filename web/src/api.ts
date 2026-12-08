@@ -166,44 +166,33 @@ export interface Overview {
   groups: Group[];
   nodes: ModuleNode[];
   edges: OverviewEdge[];
+  symbols: SymbolRow[];
+  symbol_edges: BlockEdge[];
   summary: Summary;
 }
 
-export interface SymNode {
+/** A class or function: a block of the map (top-level ones), or a member listed inside one. */
+export interface SymbolRow {
   id: string;
   label: string;
   kind: string;
+  module: string;
+  /** the enclosing class or object; null for a top-level definition */
   parent: string | null;
   line: number;
+  end_line: number;
   loc: number;
   signature: string;
-  doc: string;
   ai_summary?: string;
 }
 
-export interface ExternalNode {
-  id: string;
-  label: string;
-  kind: "external";
-  module: string;
-  file: string;
-  direction: "in" | "out";
-}
-
-export interface SymEdge {
+/** Calls between top-level blocks (a method's calls are counted on its class). */
+export interface BlockEdge {
   id: string;
   source: string;
   target: string;
-  kind: string;
-  tier: Tier;
-  count: number;
-}
-
-export interface ModuleView {
-  module: { id: string; file: string; doc: string; loc: number; coverage: number | null; call_sites: CallSites | null };
-  nodes: SymNode[];
-  external: ExternalNode[];
-  edges: SymEdge[];
+  /** call sites per tier (an AI pick among candidates counts as inferred, its candidates as ambiguous) */
+  tiers: Partial<Record<Tier, number>>;
 }
 
 export interface Neighbor {
@@ -283,7 +272,8 @@ export const api = {
   /** ask the agent backend again whether it has a login, instead of its cached answer */
   recheckAgent: () => post<{ agent: AgentStatus }>("/api/agent/recheck"),
   overview: () => get<Overview>("/api/overview"),
-  module: (id: string) => get<ModuleView>(`/api/module/${enc(id)}`),
+  /** a whole file's text, for the code level of the map */
+  source: (file: string) => get<{ file: string; text: string }>(`/api/source/${file.split("/").map(enc).join("/")}`),
   symbol: (id: string) => get<SymbolDetail>(`/api/symbol/${enc(id)}`),
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}`),
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),

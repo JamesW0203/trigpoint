@@ -54,7 +54,7 @@ def test_nothing_is_asked_until_something_is_opened(sample_root, claude):
     p = project_for(sample_root)
     c = TestClient(create_app(p), base_url="http://127.0.0.1")
     c.get("/api/overview")
-    c.get("/api/module/shop.api")
+    c.get("/api/source/shop/api.py")
     c.get("/api/symbol/shop.api.checkout")
     c.post("/api/reindex", headers=H)
     assert not claude.LOG  # indexing, opening and browsing the map never wait for or call the model

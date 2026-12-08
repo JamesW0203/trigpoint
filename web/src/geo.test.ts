@@ -1,0 +1,165 @@
+import { describe, expect, it } from "vitest";
+import type { ModuleNode, Overview, SymbolRow } from "./api";
+import { appId, buildGeo, HYST, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
+
+const mod = (id: string, file: string, group: string | null, loc: number): ModuleNode => ({
+  id, label: id.split(".").pop()!, group, file, loc, doc: "", main: [], classes: 0, functions: 0,
+  call_sites: { resolved: 0, ambiguous: 0, unresolved: 0, external: 0 }, coverage: null, parse_error: "", lang: "python",
+});
+const sym = (id: string, module: string, line: number, end: number, parent: string | null = null, kind = "function"): SymbolRow => ({
+  id, label: id.split(".").pop()!, kind, module, parent, line, end_line: end, loc: end - line + 1, signature: "",
+});
+
+function overview(): Overview {
+  return {
+    groups: [
+      { id: "pkg:app", label: "app", full: "app", parent: null },
+      { id: "pkg:app/api", label: "api", full: "app/api", parent: "pkg:app" },
+      { id: "pkg:tests", label: "tests", full: "tests", parent: null },
+    ],
+    nodes: [
+      mod("app.models", "app/models.py", "pkg:app", 120),
+      mod("app.api.views", "app/api/views.py", "pkg:app/api", 60),
+      mod("app", "app/__init__.py", "pkg:app", 1),
+      mod("tests.test_models", "tests/test_models.py", "pkg:tests", 30),
+    ],
+    edges: [],
+    symbols: [
+      sym("app.models.Order", "app.models", 1, 80, null, "class"),
+      sym("app.models.Order.total", "app.models", 10, 20, "app.models.Order", "method"),
+      sym("app.models.helper", "app.models", 90, 120),
+      sym("app.api.views.index", "app.api.views", 5, 30),
+      sym("app.api.views.detail", "app.api.views", 32, 60),
+      sym("tests.test_models.test_total", "tests.test_models", 1, 30),
+    ],
+    symbol_edges: [],
+    summary: {} as Overview["summary"],
+  };
+}
+
+describe("buildGeo", () => {
+  const geo = buildGeo(overview(), () => true);
+
+  it("puts the switch points in order and within reach", () => {
+    for (let l = 2; l <= MAX_LEVEL; l++) {
+      expect(geo.K[l]).toBeGreaterThan(0);
+      expect(geo.K[l]).toBeLessThanOrEqual(MAX_ZOOM);
+      if (l > 2) expect(geo.K[l]).toBeGreaterThan(geo.K[l - 1] / HYST);
+    }
+  });
+
+  it("keeps blocks in source order and children inside their parent", () => {
+    const f = geo.nodes.get("app.api.views")!;
+    expect(f.children).toEqual(["app.api.views.index", "app.api.views.detail"]);
+    for (const n of geo.nodes.values()) {
+      if (!n.parent) continue;
+      const p = geo.abs.get(n.parent)!;
+      const r = geo.abs.get(n.id)!;
+      expect(r[0]).toBeGreaterThanOrEqual(p[0]);
+      expect(r[1]).toBeGreaterThanOrEqual(p[1]);
+      expect(r[0] + r[2]).toBeLessThanOrEqual(p[0] + p[2] + 0.5);
+      expect(r[1] + r[3]).toBeLessThanOrEqual(p[1] + p[3] + 0.5);
+    }
+  });
+
+  it("sizes blocks by their lines of code", () => {
+    const big = geo.nodes.get("app.models.Order")!;
+    const small = geo.nodes.get("app.api.views.index")!;
+    expect(big.h).toBeGreaterThan(small.h);
+  });
+
+  it("gives a file without classes or functions one block for its top-level code", () => {
+    expect(geo.nodes.get("app" + TOP)?.kind).toBe("block");
+    expect(appId("app" + TOP)).toBe("app");
+    expect(geo.nodes.get("app.models")!.children.some((c) => c.endsWith(TOP))).toBe(false);
+  });
+
+  it("draws a method on its class's block, and finds what stands for a node at each level", () => {
+    expect(geo.blockOf("app.models.Order.total")).toBe("app.models.Order");
+    expect(shownAs(geo, "app.api.views.index", 1)).toBe("pkg:app");
+    expect(shownAs(geo, "app.api.views.index", 2)).toBe("app.api.views");
+    expect(shownAs(geo, "app.api.views.index", 3)).toBe("app.api.views.index");
+    expect(isItem(geo.nodes.get("pkg:app/api")!, 1)).toBe(false); // a nested directory is inside its top block
+  });
+
+  it("drops hidden files and the directories they leave empty", () => {
+    const g = buildGeo(overview(), (m) => !m.file.startsWith("tests/"));
+    expect(g.nodes.has("pkg:tests")).toBe(false);
+    expect(g.nodes.has("tests.test_models.test_total")).toBe(false);
+    expect(g.nodes.has("pkg:app")).toBe(true);
+  });
+
+  it("reaches every level when all files sit at the top of the repo", () => {
+    const flat = overview();
+    flat.groups = [];
+    flat.nodes = flat.nodes.map((n) => ({ ...n, group: null }));
+    const g = buildGeo(flat, () => true);
+    for (let l = 2; l <= MAX_LEVEL; l++) expect(g.K[l]).toBeLessThanOrEqual(MAX_ZOOM);
+    expect(levelFor(g.K, MAX_ZOOM, 1)).toBe(MAX_LEVEL);
+  });
+});
+
+describe("levelFor", () => {
+  const K = [0, 0, 0.1, 0.3, 0.6];
+  it("switches at the marks going in", () => {
+    expect(levelFor(K, 0.05, 1)).toBe(1);
+    expect(levelFor(K, 0.1, 1)).toBe(2);
+    expect(levelFor(K, 0.7, 1)).toBe(4);
+  });
+  it("goes back up only once clearly below a mark", () => {
+    expect(levelFor(K, 0.1 * (HYST + 0.05), 2)).toBe(2);
+    expect(levelFor(K, 0.1 * (HYST - 0.05), 2)).toBe(1);
+  });
+});
+
+describe("levelEdges", () => {
+  const ov = overview();
+  ov.groups.push({ id: "pkg:lib", label: "lib", full: "lib", parent: null });
+  ov.nodes.push(mod("lib.util", "lib/util.py", "pkg:lib", 40));
+  ov.symbols.push(sym("lib.util.fmt", "lib.util", 1, 40));
+  const fileEdge = (source: string, target: string, tier: "resolved" | "ambiguous" | "inferred", calls: Partial<Record<string, number>>) => ({
+    id: `${source}->${target}`, source, target, tier, imports: 0, inherits: 0,
+    calls: { resolved: 0, ambiguous: 0, inferred: 0, ...calls },
+  });
+  ov.edges = [
+    fileEdge("app.api.views", "app.models", "resolved", { resolved: 2 }),
+    fileEdge("app.api.views", "lib.util", "inferred", { inferred: 1, ambiguous: 1 }),
+    fileEdge("app.models", "lib.util", "ambiguous", { ambiguous: 3 }),
+  ];
+  ov.symbol_edges = [
+    { id: "a", source: "app.api.views.index", target: "app.models.Order", tiers: { resolved: 1 } },
+    { id: "b", source: "app.api.views.detail", target: "lib.util.fmt", tiers: { inferred: 1, ambiguous: 2 } },
+  ];
+  const geo = buildGeo(ov, () => true);
+  const all = (id: string) => geo.nodes.has(id);
+  const pairs = (es: ReturnType<typeof levelEdges>) => Object.fromEntries(es.map((e) => [`${e.source}>${e.target}`, e.tier]));
+
+  it("folds file links onto directories at the directory level, dropping links inside one", () => {
+    expect(pairs(levelEdges(geo, ov, 1, all, true, true))).toEqual({ "pkg:app>pkg:lib": "inferred" }); // the strongest of the links it folds
+  });
+
+  it("keeps file links at the file level, and the toggles drop candidate and AI tiers", () => {
+    expect(pairs(levelEdges(geo, ov, 2, all, true, true))).toEqual({
+      "app.api.views>app.models": "resolved", "app.api.views>lib.util": "inferred", "app.models>lib.util": "ambiguous",
+    });
+    // AI hidden: its pick falls back to the candidates it chose among, which are hidden too
+    expect(pairs(levelEdges(geo, ov, 2, all, false, false))).toEqual({ "app.api.views>app.models": "resolved" });
+    expect(pairs(levelEdges(geo, ov, 2, all, true, false))["app.api.views>lib.util"]).toBe("ambiguous");
+  });
+
+  it("draws calls between blocks at the function level, each tier counted", () => {
+    const es = levelEdges(geo, ov, 3, all, true, true);
+    expect(pairs(es)).toEqual({ "app.api.views.index>app.models.Order": "resolved", "app.api.views.detail>lib.util.fmt": "inferred" });
+    expect(es.find((e) => e.source === "app.api.views.detail")!.weight).toBe(3);
+    expect(pairs(levelEdges(geo, ov, 3, all, true, false))["app.api.views.detail>lib.util.fmt"]).toBe("ambiguous");
+    expect(levelEdges(geo, ov, 3, (id) => id !== "lib.util.fmt", true, true)).toHaveLength(1);
+  });
+
+  it("draws calls from a file's top-level code on its block, and folds that block back onto the file", () => {
+    const o = overview();
+    o.symbol_edges = [{ id: "t", source: "app" + TOP, target: "app.models.helper", tiers: { resolved: 1 } }];
+    const g = buildGeo(o, () => true);
+    expect(pairs(levelEdges(g, o, 3, (id) => g.nodes.has(id), true, true))).toEqual({ [`app${TOP}>app.models.helper`]: "resolved" });
+    expect(shownAs(g, "app" + TOP, 2)).toBe("app");
+  });
+});

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
-import { api, type AiNoteRow, type AiResult, type ModuleView, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
+import { api, type AiNoteRow, type AiResult, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
 import { isTestModule, MapView } from "./MapView";
-import { AskPanel, GroupPanel, ModuleSummary, RuleGist, SelectionPanel, SymbolPanel, TIER_LABEL } from "./Panels";
+import { AskPanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, TIER_LABEL } from "./Panels";
 import { AiBox } from "./Ai";
 
 type Tab = "detail" | "ask";
@@ -18,8 +18,9 @@ const LANG_NAME: Record<string, string> = {
 export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
-  const [moduleId, setModuleId] = useState<string | null>(null);
-  const [moduleView, setModuleView] = useState<ModuleView | null>(null);
+  // a request to fly the map to a block (from search, a link in an answer, or a panel)
+  const [flyTo, setFlyTo] = useState<{ id: string; seq: number } | null>(null);
+  const fly = useCallback((id: string) => setFlyTo((f) => ({ id, seq: (f?.seq ?? 0) + 1 })), []);
   // one block, or a box selection; the detail panel follows a single selected block
   const [selection, setSelection] = useState<string[]>([]);
   const selected = selection.length === 1 ? selection[0] : null;
@@ -35,7 +36,6 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   // AI notes that landed since the map was loaded: laid over it without a new layout
   const [aiNotes, setAiNotes] = useState<Record<string, AiNoteRow>>({});
-  const [aiRev, setAiRev] = useState(0); // the open module gained inferred edges: refetch it
   const [symRev, setSymRev] = useState(0); // some module did: refetch the selected symbol's neighbours
   const landedAt = useRef<Record<string, number>>({});
 
@@ -77,15 +77,7 @@ export function App() {
     );
   }, []);
 
-  useEffect(() => {
-    if (!moduleId) {
-      setModuleView(null);
-      return;
-    }
-    api.module(moduleId).then(setModuleView, (e) => setError(String(e)));
-  }, [moduleId, overview, aiRev]);
-
-  /** An AI explanation is in: show its notes at once; refetch the open module only for new inferred edges. */
+  /** An AI explanation is in: show its notes at once; reload the map only for new inferred edges. */
   const aiDone = useCallback(
     (r: AiResult, fresh: boolean) => {
       if ((r.indexed_at ?? 0) > (status?.summary.indexed_at ?? Infinity)) {
@@ -98,12 +90,18 @@ export function App() {
         setAiNotes((n) => ({ ...n, ...r.notes }));
       }
       if (r.kind !== "module" || !(r.edges ?? 0)) return;
-      if (fresh) setSymRev((v) => v + 1);
-      // the open module was loaded before its edges existed (written just now, or while no panel watched)
-      const shown = moduleView?.module.id === moduleId && moduleView?.edges.some((e) => e.tier === "inferred");
-      if (r.target === moduleId && (fresh || !shown)) setAiRev((v) => v + 1);
+      // a cached result whose edges the map already has needs nothing; otherwise the edges were
+      // written after the map loaded (just now, or while nothing watched): reload, the geometry stays
+      // (a file without classes or functions has one block, its top-level code)
+      const inModule = new Set([`${r.target}#<top>`, ...(overview?.symbols.filter((x) => x.module === r.target).map((x) => x.id) ?? [])]);
+      const shown =
+        overview?.edges.some((e) => (e.source === r.target || e.target === r.target) && (e.calls.inferred ?? 0) > 0) ||
+        overview?.symbol_edges.some((e) => (inModule.has(e.source) || inModule.has(e.target)) && (e.tiers.inferred ?? 0) > 0);
+      if (!fresh && shown) return;
+      setSymRev((v) => v + 1);
+      load();
     },
-    [moduleId, moduleView, status?.summary.indexed_at, load],
+    [status?.summary.indexed_at, load, overview],
   );
   /** The note the page already has for `id`: landed this session, or carried by the overview. */
   const knownNote = (id: string): AiNoteRow | undefined => {
@@ -138,24 +136,20 @@ export function App() {
     return () => clearTimeout(t);
   }, [query]);
 
-  /** Navigate to any symbol id: open its module and select it. */
+  /** Navigate to any id: fly the map there and select it. */
+  const known = useMemo(
+    () => new Set([...(overview?.groups ?? []), ...(overview?.nodes ?? []), ...(overview?.symbols ?? [])].map((x) => x.id)),
+    [overview],
+  );
   const pick = useCallback(
-    async (id: string) => {
-      try {
-        const d = await api.symbol(id);
-        if (d.kind === "module") {
-          if (moduleId) setModuleId(d.id);
-          setSelected(d.id);
-        } else {
-          setModuleId(d.module);
-          setSelected(d.id);
-        }
-        setTab("detail");
-      } catch {
-        /* not a known symbol: ignore */
-      }
+    (id: string) => {
+      // links in answers can name things outside the repo (os.path.join): those lead nowhere
+      if (!known.has(id)) return;
+      setSelected(id);
+      fly(id);
+      setTab("detail");
     },
-    [moduleId],
+    [setSelected, fly, known],
   );
 
   const dropDraft = useCallback(() => setDraft(null), []);
@@ -167,13 +161,13 @@ export function App() {
   }, []);
 
   const selectedModule = useMemo(
-    () => (!moduleId && selected ? overview?.nodes.find((n) => n.id === selected) ?? null : null),
-    [overview, moduleId, selected],
+    () => (selected ? overview?.nodes.find((n) => n.id === selected) ?? null : null),
+    [overview, selected],
   );
 
   const selectedGroup = useMemo(
-    () => (!moduleId && selected?.startsWith("pkg:") ? overview?.groups.find((g) => g.id === selected) ?? null : null),
-    [overview, moduleId, selected],
+    () => (selected?.startsWith("pkg:") ? overview?.groups.find((g) => g.id === selected) ?? null : null),
+    [overview, selected],
   );
 
   const s = status?.summary;
@@ -202,17 +196,7 @@ export function App() {
           <strong>Trigpoint</strong>
           {status && <span className="repo">{status.name}</span>}
         </div>
-        <nav className="crumbs">
-          <button className={moduleId ? "link" : "current"} onClick={() => { setModuleId(null); setSelected(moduleId); }}>
-            全部模块
-          </button>
-          {moduleId && (
-            <>
-              <span className="muted">/</span>
-              <span className="current">{moduleId}</span>
-            </>
-          )}
-        </nav>
+        <div className="spacer" />
         <div className="search">
           <input placeholder="搜索类、函数、模块…" value={query} onChange={(e) => setQuery(e.target.value)} />
           {hits.length > 0 && (
@@ -261,19 +245,15 @@ export function App() {
           <ReactFlowProvider>
             <MapView
               overview={overview}
-              moduleView={moduleId ? moduleView : null}
               hideTests={hideTests}
               showAmbiguous={showAmbiguous}
               showInferred={showInferred}
               selection={selection}
-              storeKey={`trigpoint.moved:${status?.root ?? ""}:${moduleId ?? ""}`}
+              storeKey={`trigpoint.map:${status?.root ?? ""}`}
               aiNotes={aiNotes}
+              flyTo={flyTo}
               onSelect={setSelection}
               onAsk={ask}
-              onOpenModule={(id) => {
-                setModuleId(id);
-                setSelected(null);
-              }}
             />
           </ReactFlowProvider>
           <div className="legend">
@@ -291,12 +271,10 @@ export function App() {
               <input type="checkbox" checked={showInferred} onChange={(e) => setShowInferred(e.target.checked)} />
               显示 AI 推断边
             </label>
-            {!moduleId && (
-              <label className="toggle">
-                <input type="checkbox" checked={hideTests} onChange={(e) => setHideTests(e.target.checked)} />
-                隐藏测试
-              </label>
-            )}
+            <label className="toggle">
+              <input type="checkbox" checked={hideTests} onChange={(e) => setHideTests(e.target.checked)} />
+              隐藏测试
+            </label>
           </div>
         </div>
 
@@ -312,28 +290,20 @@ export function App() {
           <div className="tab-body">
             {tab === "detail" &&
               (selection.length > 1 ? (
-                <SelectionPanel ids={selection} onPick={setSelected} onAsk={() => ask(selection)} />
+                <SelectionPanel ids={selection} onPick={pick} onAsk={() => ask(selection)} />
               ) : selectedGroup && overview ? (
                 <GroupPanel group={selectedGroup} overview={overview} onPick={pick} ai={aiBox(selectedGroup.id)} />
               ) : selectedModule ? (
-                <ModuleSummary
-                  mod={selectedModule}
-                  ai={aiBox(selectedModule.id)}
-                  onOpen={() => { setModuleId(selectedModule.id); setSelected(null); }}
-                />
+                <ModuleSummary mod={selectedModule} ai={aiBox(selectedModule.id)} onOpen={() => fly(selectedModule.id)} />
               ) : selected ? (
-                <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={aiRev + symRev} />
-              ) : moduleId ? (
-                <div className="detail">
-                  <div className="kind">模块</div>
-                  <h3>{moduleId}</h3>
-                  {moduleView && moduleView.module.id === moduleId && <RuleGist doc={moduleView.module.doc} />}
-                  {aiBox(moduleId)}
-                  <p className="muted small">点击类或函数看详情；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。</p>
-                </div>
+                <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={symRev} />
               ) : (
                 <div className="detail muted">
-                  <p>点击地图上的模块或目录查看详情，双击模块放大进入。AI 摘要只在你选中或点开时才生成，地图本身不等它。</p>
+                  <p>
+                    这是一张固定的地图：双指缩放（或 ⌘/Ctrl + 滚轮），过左上角比例尺的刻度时整张图一起换层级，
+                    从目录到文件、到类和函数、再到代码；块的位置和形状不变，只换里面的细节。块的大小按代码行数。
+                  </p>
+                  <p>点击块查看详情，双击进入下一级。AI 摘要只在你选中时才生成，地图本身不等它。</p>
                   <p>
                     实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。
                   </p>

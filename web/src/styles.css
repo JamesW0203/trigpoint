@@ -62,8 +62,7 @@ header {
 .brand { display: flex; align-items: center; gap: 8px; }
 .brand strong { font-size: 14px; letter-spacing: 0.2px; }
 .repo { color: var(--muted); padding-left: 8px; border-left: 1px solid var(--line); }
-.crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; }
-.crumbs .current { font-weight: 600; overflow: hidden; text-overflow: ellipsis; background: none; border: 0; padding: 0; }
+.spacer { flex: 1; }
 .link { background: none; border: 0; padding: 0; color: var(--accent); text-align: left; }
 .link:hover { text-decoration: underline; }
 .stats { color: var(--muted); white-space: nowrap; }
@@ -111,7 +110,7 @@ aside {
 .tab-body { flex: 1; overflow: auto; min-height: 0; display: flex; flex-direction: column; }
 
 .legend {
-  position: absolute; left: 12px; top: 12px; z-index: 5; display: flex; gap: 12px; align-items: center;
+  position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; z-index: 5; display: flex; gap: 12px; align-items: center;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; color: var(--muted);
 }
 .lg { display: inline-flex; align-items: center; gap: 6px; }
@@ -128,52 +127,11 @@ aside {
 .react-flow__controls-button { background: var(--panel); border-bottom-color: var(--line); fill: var(--text); }
 .react-flow__minimap { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 .react-flow__handle { opacity: 0; width: 4px; height: 4px; min-width: 0; min-height: 0; border: 0; }
-.react-flow__node-group, .react-flow__node-classgroup { background: none; border: 0; padding: 0; border-radius: 0; box-shadow: none !important; }
-/* a directory or class is picked by its title; a drag on its empty inside draws a selection box,
-   as on the empty canvas */
-.react-flow__node-group, .react-flow__node-classgroup { pointer-events: none !important; }
-.react-flow__node-group .grp-label, .react-flow__node-classgroup .grp-label { pointer-events: auto; cursor: pointer; }
-
-.grp {
-  width: 100%; height: 100%; border: 1px solid var(--group-line); border-radius: 10px; background: var(--group-bg);
-}
-.grp-label { position: absolute; top: 8px; left: 12px; font-weight: 600; color: var(--muted); font-size: 12px; }
-.grp.sel { border-color: var(--edge-inferred); box-shadow: 0 0 0 1px var(--edge-inferred) inset; }
-.react-flow__node-classgroup .grp { border-style: dashed; background: transparent; }
-
-.mod {
-  width: 184px; height: 66px; padding: 7px 10px; border-radius: 8px; background: var(--node-bg);
-  border: 1px solid var(--line); box-shadow: 0 1px 2px rgba(0,0,0,.05); transition: opacity .15s;
-}
-.mod.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.mod.dim, .sym.dim { opacity: 0.3; }
-.mod.err { border-color: var(--error); }
-.mod-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mod-meta { display: flex; gap: 8px; color: var(--muted); font-size: 11px; }
-.cov { margin-top: 6px; height: 3px; background: var(--line); border-radius: 2px; overflow: hidden; }
-.cov > div { height: 100%; background: var(--accent); }
-.cov-none { opacity: .4; }
-
-.sym {
-  display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border-radius: 6px;
-  background: var(--node-bg); border: 1px solid var(--line); white-space: nowrap; overflow: hidden;
-}
-.react-flow__node-symbol .sym { width: 100%; }
-.sym.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.sym-name { overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
-.badge {
-  flex: none; width: 18px; height: 18px; border-radius: 4px; display: grid; place-items: center;
-  font-size: 11px; font-weight: 700; background: var(--accent-soft); color: var(--accent);
-}
-.kind-class .badge { background: #f3e8d4; color: #9a6400; }
-.kind-object .badge { background: #e4eef7; color: #2d5f8a; }
 .lang { font-family: ui-monospace, monospace; font-size: 10px; padding: 0 4px; border-radius: 3px; background: var(--chip, #eee); }
 .lang-python { background: #e8eef8; color: #36598f; }
 .lang-typescript { background: #e3effa; color: #1f5f99; }
 .lang-javascript { background: #fbf3d6; color: #7a6000; }
 .lang-c, .lang-cpp { background: #eceaf6; color: #4b3f8f; }
-.kind-external { border-style: dashed; color: var(--muted); }
-.kind-external .badge { background: transparent; color: var(--muted); }
 
 /* panels */
 .detail { padding: 14px 16px; }
@@ -225,7 +183,6 @@ aside {
 .bar-actions { display: flex; gap: 10px; flex-shrink: 0; }
 
 @media (prefers-color-scheme: dark) {
-  .kind-object .badge { background: #1f3247; color: #8fbbe6; }
   .lang-python { background: #22304a; color: #9db8e8; }
   .lang-typescript { background: #1d3550; color: #8cc0ef; }
   .lang-javascript { background: #3a3318; color: #e5cc6a; }
@@ -244,7 +201,6 @@ aside {
 }
 .inferred-word { color: var(--edge-inferred); }
 .grp-ai { color: var(--edge-inferred); }  /* AI-written name: same purple as inferred edges */
-.grp-path { margin-left: 6px; font-weight: 400; color: var(--muted); font-size: 11px; }
 .ai-box {
   margin: 8px 0; padding: 7px 10px; border-radius: 6px; line-height: 1.55;
   border: 1px dashed color-mix(in srgb, var(--edge-inferred) 45%, transparent);
@@ -285,3 +241,135 @@ aside {
 .sel-list { list-style: none; padding: 0; margin: 8px 0 12px; max-height: 50vh; overflow: auto; }
 .sel-list li { padding: 2px 0; }
 .sel-list button { font: 12px ui-monospace, monospace; text-align: left; word-break: break-all; }
+
+/* ---- the one map: levels by zoom ------------------------------------------------------------
+   Nodes are in world units. Text that should read at a fixed size sits in .screen, a layer the
+   node's size in screen pixels (--z is the zoom, --inv its inverse, set on .tp-map). */
+.tp-map { position: absolute; inset: 0; --z: 1; --inv: 1; }
+.map-empty { padding: 40px; }
+.react-flow__node-frame, .react-flow__node-item, .react-flow__node-block, .react-flow__node-code {
+  background: none; border: 0; padding: 0; border-radius: 0; box-shadow: none !important;
+}
+/* a frame is picked by its title; a drag on its empty inside draws a selection box */
+.react-flow__node-frame { pointer-events: none !important; }
+.react-flow__node-frame .frame-head { pointer-events: auto; cursor: pointer; }
+.tp-map.fading .react-flow__node:not(.react-flow__node-frame) { animation: tp-fade .36s ease-out; }
+@keyframes tp-fade { from { opacity: 0; } }
+
+.screen {
+  position: absolute; left: 0; top: 0; transform-origin: 0 0; transform: scale(var(--inv));
+  width: calc(100% * var(--z)); height: calc(100% * var(--z)); overflow: hidden;
+  display: flex; flex-direction: column;
+}
+
+.frame {
+  width: 100%; height: 100%; border-radius: calc(12px * var(--inv));
+  border: calc(1.5px * var(--inv)) solid color-mix(in srgb, var(--c) 42%, transparent);
+  background: color-mix(in srgb, var(--c) 7%, color-mix(in srgb, var(--muted) 10%, transparent));
+}
+.frame-file { border-style: dashed; background: color-mix(in srgb, var(--c) 4%, transparent); }
+.frame-top { border-width: calc(2.2px * var(--inv)); border-color: color-mix(in srgb, var(--c) 60%, transparent); }
+.frame.sel { border-color: var(--accent); box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent) inset !important; }
+.frame-head {
+  display: flex; align-items: baseline; gap: .7em; height: var(--head); padding: 0 var(--pad);
+  align-items: center; white-space: nowrap; overflow: hidden;
+  font-size: min(calc(var(--head) * .42), calc(17px * var(--inv)));
+  background: color-mix(in srgb, var(--c) 13%, transparent);
+}
+.frame-file .frame-head { background: none; font-size: min(calc(var(--head) * .42), calc(14px * var(--inv))); }
+.frame-name { font-weight: 650; color: color-mix(in srgb, var(--c) 65%, var(--text)); overflow: hidden; text-overflow: ellipsis; }
+.frame-meta { color: var(--muted); font-size: .75em; overflow: hidden; text-overflow: ellipsis; }
+
+.item, .block {
+  position: relative; width: 100%; height: 100%; overflow: hidden;
+  border-radius: calc(10px * var(--inv)); background: var(--node-bg);
+  border: calc(1.6px * var(--inv)) solid var(--c);
+  box-shadow: 0 calc(2px * var(--inv)) calc(10px * var(--inv)) rgb(0 0 0 / .12);
+  transition: opacity .15s;
+}
+.item-file { background: color-mix(in srgb, var(--c) 7%, var(--node-bg)); }
+.item.sel, .block.sel, .code-card.sel { outline: calc(3px * var(--inv)) solid var(--accent); outline-offset: calc(2px * var(--inv)); }
+.item.dim, .block.dim, .code-card.dim { opacity: .3; }
+.item.moved, .block.moved, .code-card.moved { box-shadow: 0 calc(8px * var(--inv)) calc(24px * var(--inv)) rgb(0 0 0 / .25); }
+.shadow {
+  position: absolute; border: calc(1px * var(--inv)) solid; border-radius: calc(5px * var(--inv)); opacity: .3;
+  background: color-mix(in srgb, currentColor 0%, transparent);
+}
+.item-head, .block-head {
+  flex: none; display: flex; align-items: center; gap: 8px; min-height: 0; padding: 0 10px;
+  height: min(34px, 30%); background: var(--c); color: #fff; font-weight: 650; white-space: nowrap; overflow: hidden;
+}
+.item-head > span:first-child, .block-head > span { overflow: hidden; text-overflow: ellipsis; }
+.item-head .lang { margin-left: auto; }
+.block-head small { margin-left: auto; font-weight: 450; opacity: .85; }
+.item-body, .block-body { flex: 1; min-height: 0; overflow: hidden; padding: 6px 10px; font-size: 12px; line-height: 1.45; }
+.item-ai-name { font-style: normal; padding: 0 5px; border-radius: 4px; border: 1px dotted #fff; }
+.item-head small { font-weight: 450; opacity: .85; }
+.item-meta { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-ai { color: var(--edge-inferred); margin-top: 4px; }
+.item-doc { color: var(--muted); margin-top: 4px; }
+.block-mini {
+  position: absolute; left: 0; right: 0; bottom: 0; top: 34px; margin: 0; padding: 6px 12px; opacity: .5;
+  font: 13px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; overflow: hidden; color: var(--ed-fg);
+}
+.block .screen { pointer-events: none; }
+.block-body { background: none; }
+.block-members { background: var(--node-bg); border-radius: 4px; padding: 2px 4px; width: max-content; max-width: 100%; }
+.block-sig { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.item-list li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item-file .item-list li { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+
+/* the code level: VS Code-like cards at the map's scale (18px lines, as the layout assumes) */
+.code-card {
+  position: relative; width: 100%; height: 100%; overflow: hidden; display: flex; flex-direction: column;
+  background: var(--ed-bg); border: 1px solid var(--ed-line); border-radius: 6px; box-shadow: 0 2px 10px rgb(0 0 0 / .14);
+}
+.code-tab {
+  flex: none; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 10px; white-space: nowrap; overflow: hidden;
+  background: var(--ed-tab); border-bottom: 1px solid var(--ed-line); box-shadow: inset 0 2px 0 var(--c); font-size: 12.5px; color: var(--ed-fg);
+}
+.code-tab b { font: 600 12px ui-monospace, monospace; }
+.code-tab small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.code-body { flex: 1; min-height: 0; display: flex; overflow: hidden; padding-top: 6px; }
+.code-body pre { margin: 0; font: 13px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; tab-size: 4; }
+.code-gut { flex: none; padding: 0 10px 0 8px; text-align: right; color: var(--ed-gutter); user-select: none; }
+.code-text { flex: 1; min-width: 0; color: var(--ed-fg); padding-right: 12px; }
+.code-more { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 12px; font-size: 12px; color: var(--muted); background: var(--ed-tab); border-top: 1px solid var(--ed-line); }
+.tk-kw { color: var(--tk-kw); } .tk-ctl { color: var(--tk-ctl); } .tk-str { color: var(--tk-str); } .tk-num { color: var(--tk-num); }
+.tk-com { color: var(--tk-com); font-style: italic; } .tk-fn { color: var(--tk-fn); } .tk-type { color: var(--tk-type); }
+.tk-var { color: var(--tk-var); } .tk-meta { color: var(--tk-meta); }
+:root {
+  --ed-bg: #ffffff; --ed-tab: #f3f3f3; --ed-line: #e5e5e5; --ed-fg: #1f1f1f; --ed-gutter: #237893;
+  --tk-kw: #0000ff; --tk-ctl: #af00db; --tk-str: #a31515; --tk-num: #098658; --tk-com: #008000; --tk-fn: #795e26;
+  --tk-type: #267f99; --tk-var: #001080; --tk-meta: #6e7781;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ed-bg: #1e1e1e; --ed-tab: #252526; --ed-line: #333; --ed-fg: #d4d4d4; --ed-gutter: #858585;
+    --tk-kw: #569cd6; --tk-ctl: #c586c0; --tk-str: #ce9178; --tk-num: #b5cea8; --tk-com: #6a9955; --tk-fn: #dcdcaa;
+    --tk-type: #4ec9b0; --tk-var: #9cdcfe; --tk-meta: #9aa0a6;
+  }
+}
+
+/* the scale: where the whole map switches level */
+.ladder {
+  position: absolute; left: 12px; top: 12px; z-index: 6; display: grid; grid-template-columns: 14px auto; gap: 0 10px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 10px 10px;
+  box-shadow: 0 4px 16px rgb(0 0 0 / .1);
+}
+.ladder .track { position: relative; width: 6px; margin-left: 4px; border-radius: 3px; background: var(--line); }
+.ladder .tick { position: absolute; left: -4px; width: 14px; height: 2px; background: var(--muted); border-radius: 1px; }
+.ladder .knob {
+  position: absolute; left: -5px; width: 16px; height: 16px; margin-top: -8px; border-radius: 50%;
+  background: var(--accent); border: 3px solid var(--panel); box-shadow: 0 0 0 1px var(--accent);
+}
+.ladder .lv { display: flex; flex-direction: column; justify-content: space-between; gap: 2px; }
+.ladder .lv button {
+  border: 0; background: none; text-align: left; padding: 3px 8px; border-radius: 6px; color: var(--muted);
+  font-size: 12.5px; display: flex; gap: 8px; align-items: baseline; white-space: nowrap;
+}
+.ladder .lv button i { font-style: normal; width: 10px; }
+.ladder .lv button small { font-size: 11px; opacity: .8; }
+.ladder .lv button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ladder .cap { grid-column: 1 / -1; font-size: 11px; color: var(--muted); margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }

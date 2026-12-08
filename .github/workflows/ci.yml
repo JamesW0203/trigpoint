@@ -18,8 +18,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Build web UI
-        run: cd web && npm ci && npm run build
+      - name: Test and build web UI
+        run: cd web && npm ci && npm test && npm run build
       - name: Install
         # setup-uv with python-version already creates and activates .venv
         run: uv pip install -e ".[dev]"

@@ -27,15 +27,29 @@ def test_status_and_overview(sample_root):
 
 def test_module_symbol_search(sample_root):
     c = client_for(sample_root)
-    mv = c.get("/api/module/shop.models").json()
-    assert {n["id"] for n in mv["nodes"]} >= {"shop.models.Order", "shop.models.Order.total"}
-    assert mv["external"] and all(x["file"].endswith(".py") for x in mv["external"])  # UI hides tests by path
+    ov = c.get("/api/overview").json()
+    syms = {s["id"]: s for s in ov["symbols"]}
+    assert syms["shop.models.Order"]["parent"] is None and syms["shop.models.Order.total"]["parent"] == "shop.models.Order"
+    assert syms["shop.payments.gateway.charge"]["end_line"] >= syms["shop.payments.gateway.charge"]["line"]
+    # calls between blocks: a method's calls are drawn on its class
+    blocks = {(e["source"], e["target"]): e["tiers"] for e in ov["symbol_edges"]}
+    assert blocks[("shop.api.checkout", "shop.payments.gateway.charge")].get("resolved")
+    assert ("shop.api.checkout", "shop.models.Order") in blocks  # Order(...) and order.save() land on the class
+    assert ("shop.models.Order", "shop.models.Base") in blocks  # from inside Order.validate: super().validate()
+    assert ("shop.payments.gateway.charge", "shop.payments.gateway.record") in blocks  # two blocks of one file
+    assert all(a != b for a, b in blocks)
+    # tiers pass through as counts: the map's level edges and its "ambiguous" toggle depend on them
+    assert blocks[("shop.api.checkout", "shop.payments.fees.Refund")].get("ambiguous")
+    src = c.get("/api/source/shop/payments/gateway.py").json()
+    assert "def charge" in src["text"]
+    # the handler sees "../etc/passwd" (encoded so the client keeps the dots): not an indexed file
+    assert c.get("/api/source/%2e%2e/etc/passwd").status_code == 404
     sym = c.get("/api/symbol/shop.payments.gateway.charge").json()
     assert "def charge" in sym["code"]
     assert any(x["id"] == "shop.api.checkout" for x in sym["callers"])
     hits = c.get("/api/search", params={"q": "total"}).json()
     assert hits[0]["id"] == "shop.models.Order.total"
-    assert c.get("/api/module/nope").status_code == 404
+    assert c.get("/api/source/nope.py").status_code == 404
 
 
 def test_posts_need_header_and_agent_needs_key(sample_root):
@@ -99,3 +113,11 @@ def test_the_config_file_is_private():
     config.save_config({"agent_consent": ["/x"]})
     mode = stat.S_IMODE(os.stat(config.home() / "config.json").st_mode)
     assert os.name == "nt" or mode == 0o600
+
+
+def test_top_level_code_is_a_block(tmp_path):
+    (tmp_path / "lib.py").write_text("def helper():\n    pass\n")
+    (tmp_path / "script.py").write_text("from lib import helper\n\nhelper()\n")
+    ov = client_for(tmp_path).get("/api/overview").json()
+    # script.py has no classes or functions: the map draws it as one block, and its calls start there
+    assert any(e["source"] == "script#<top>" and e["target"] == "lib.helper" for e in ov["symbol_edges"])

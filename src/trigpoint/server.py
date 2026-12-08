@@ -110,12 +110,16 @@ def create_app(project: Project) -> FastAPI:
     def overview():
         return graph.overview(project.store)
 
-    @app.get("/api/module/{module:path}")
-    def module(module: str):
-        view = graph.module_view(project.store, module)
-        if view is None:
-            raise HTTPException(404, f"unknown module {module}")
-        return view
+    @app.get("/api/source/{file:path}")
+    def source(file: str):
+        """A whole file, for the code level of the map (each block shows its own lines of it)."""
+        known = project.store.query("SELECT 1 FROM symbols WHERE kind='module' AND file=? LIMIT 1", (file,))
+        if not known:
+            raise HTTPException(404, f"unknown file {file}")
+        try:
+            return {"file": file, "text": graph.read_source(project.root, file)}
+        except (OSError, ValueError) as e:
+            raise HTTPException(404, str(e)) from e
 
     @app.get("/api/symbol/{sid:path}")
     def symbol(sid: str):
