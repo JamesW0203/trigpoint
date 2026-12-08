@@ -21,23 +21,37 @@ from trigpoint import agent_tools, backends, config, graph
 from trigpoint.backends import Backend, BackendUnavailable, Session
 from trigpoint.indexer.discover import iter_source_files
 from trigpoint.indexer.store import IndexStore
+from trigpoint.i18n import tr
 
 MAX_SOURCE_LINES = 400
 RUN_TIMEOUT = 15 * 60
 
-WHAT_IS_SENT = (
+WHAT_IS_SENT = (  # (Chinese, English): tr(*WHAT_IS_SENT)
     "问答由 {backend} 驱动，使用它自己的登录和模型，会把以下内容发给模型服务商："
     "你的问题；agent 通过只读工具读取的内容（符号名、调用关系、它主动打开的函数/类源码、"
     "仓库内文件片段和搜索结果，每次最多 400 行）。不会整体上传仓库，agent 不能执行命令或改文件，"
-    "每次工具调用都会在界面上列出。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要。"
+    "每次工具调用都会在界面上列出。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要。",
+    "Q&A is driven by {backend}, with its own sign-in and model, and sends this to the model provider: "
+    "your question, and what the agent reads through read-only tools (symbol names, calls, the function/class "
+    "source it opens, file excerpts and search results from the repository, at most 400 lines each time). The "
+    "repository is never uploaded as a whole, the agent cannot run commands or change files, and every tool call "
+    "is listed on the page. The same consent covers AI explanations: a module or directory is sent for a summary "
+    "only when you select or open it.",
 )
 
 RUNTIME_NOTE = (
     "电脑上没有 pi，所以 Trigpoint 会自己装一份：需要 Node.js ≥ 22.19，没有合适的 Node 就从 nodejs.org "
     "下载官方便携版（校验 SHA256），再按锁定版本安装 pi，全部放在 ~/.trigpoint/runtime，约 200 MB，只需一次。"
-    "也可以自己装 pi（brew install pi-coding-agent），Trigpoint 会直接用它。"
+    "也可以自己装 pi（brew install pi-coding-agent），Trigpoint 会直接用它。",
+    "There is no pi on this computer, so Trigpoint installs its own: it needs Node.js ≥ 22.19 and, without a "
+    "suitable Node, downloads the official portable build from nodejs.org (SHA256 checked), then installs the "
+    "pinned pi, all in ~/.trigpoint/runtime, about 200 MB, once. You can also install pi yourself "
+    "(brew install pi-coding-agent) and Trigpoint will use it.",
 )
-LOCAL_PI_NOTE = "用你电脑上的 pi {version}（{path}），以及它自己的配置、登录和默认模型。"
+LOCAL_PI_NOTE = (
+    "用你电脑上的 pi {version}（{path}），以及它自己的配置、登录和默认模型。",
+    "Uses the pi {version} on your computer ({path}), with its own settings, sign-in and default model.",
+)
 
 
 def runtime_note(backend) -> str:
@@ -45,8 +59,8 @@ def runtime_note(backend) -> str:
         return ""
     snap = backend.runtime_snapshot()
     if snap.get("source") == "local":
-        return LOCAL_PI_NOTE.format(version=snap.get("pi_version"), path=snap.get("pi_path"))
-    return RUNTIME_NOTE + (f"（{snap['note']}）" if snap.get("note") else "")
+        return tr(*LOCAL_PI_NOTE).format(version=snap.get("pi_version"), path=snap.get("pi_path"))
+    return tr(*RUNTIME_NOTE) + (tr(f"（{snap['note']}）", f" ({snap['note']})") if snap.get("note") else "")
 
 SYSTEM = """You are Trigpoint's code-reading agent. You help a developer understand one \
 repository (Python, JavaScript, TypeScript, C and/or C++) through a code map. You can only read; you cannot run commands or change files.
@@ -211,7 +225,7 @@ class Agent:
             "logged_in": self.has_credentials(),
             "login_hint": self.backend.login_hint(),
             "model": self.backend.model(),
-            "what_is_sent": WHAT_IS_SENT.format(backend=self.backend.label),
+            "what_is_sent": tr(*WHAT_IS_SENT).format(backend=self.backend.label),
             "runtime_note": runtime_note(self.backend),
         }
 
@@ -246,11 +260,13 @@ class Agent:
         if not self.backend.ready():
             self.backend.prepare_async()
             snap = self.backend.runtime_snapshot()
-            raise AgentUnavailable(f"agent 运行环境还没准备好：{snap.get('detail') or snap.get('state')}")
+            raise AgentUnavailable(tr(f"agent 运行环境还没准备好：{snap.get('detail') or snap.get('state')}",
+                                     f"The agent runtime is not ready yet: {snap.get('detail') or snap.get('state')}"))
         if not self.has_credentials():
-            raise AgentUnavailable(self.backend.login_hint() or f"{self.backend.label} 还没有能用的模型：先登录")
+            raise AgentUnavailable(self.backend.login_hint()
+                                   or tr(f"{self.backend.label} 还没有能用的模型：先登录", f"{self.backend.label} has no usable model yet: sign in first"))
         if not self._run_lock.acquire(blocking=False):
-            raise AgentUnavailable("上一个问题还在回答中")
+            raise AgentUnavailable(tr("上一个问题还在回答中", "The previous question is still being answered"))
         try:
             try:
                 session = self._ensure_session()

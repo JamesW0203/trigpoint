@@ -19,6 +19,7 @@ import {
 } from "@xyflow/react";
 import { api, type AiNoteRow, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
 import { highlight } from "./highlight";
+import { t, useLang } from "./i18n";
 import { canScroll, scrolls } from "./scroll";
 import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 
@@ -37,13 +38,14 @@ export const LANG_SHORT: Record<string, string> = { python: "py", typescript: "t
 /** one hue per top-level entry: everything inside it shares it, so areas read like a map */
 const AREA = ["#2f74e0", "#0f9e77", "#8b5cf6", "#e0592a", "#c48a00", "#d6336c", "#0e9fa0", "#5f7186"];
 /** blocks are coloured by what they are, like a class diagram */
-const KIND: Record<string, { name: string; icon: string; color: string }> = {
-  class: { name: "类", icon: "C", color: "#d67e00" },
-  object: { name: "对象", icon: "{}", color: "#007acc" },
-  function: { name: "函数", icon: "ƒ", color: "#9b59c9" },
-  method: { name: "方法", icon: "ƒ", color: "#9b59c9" },
-  top: { name: "顶层代码", icon: "≡", color: "#6e6e6e" },
+const KIND: Record<string, { icon: string; color: string }> = {
+  class: { icon: "C", color: "#d67e00" },
+  object: { icon: "{}", color: "#007acc" },
+  function: { icon: "ƒ", color: "#9b59c9" },
+  method: { icon: "ƒ", color: "#9b59c9" },
+  top: { icon: "≡", color: "#6e6e6e" },
 };
+const nLines = (n: number | string) => t(`${n} 行`, `${n} lines`);
 const kindOf = (g: GeoNode) => KIND[g.sym?.kind ?? "top"] ?? KIND.function;
 const fmt = (v: number) => (v >= 10000 ? `${(v / 1000).toFixed(0)}k` : v >= 1000 ? `${(v / 1000).toFixed(1)}k` : String(v));
 
@@ -128,16 +130,17 @@ const Shadows = ({ rects, color }: { rects?: MapData["shadows"]; color: string }
 
 /** A level above the current one: the same box you just saw, now a frame under a grey veil. */
 const Frame = memo(function Frame({ data, selected }: NodeProps<MapNode>) {
+  useLang();
   const { g, color, ai } = data;
   const st = styleOf(g);
   const nf = g.kind === "file" ? (g.mod?.classes ?? 0) + (g.mod?.functions ?? 0) : 0;
-  const meta = g.kind === "file" ? `${fmt(g.loc)} 行${nf ? ` · ${nf} 个函数/类` : ""}` : `${fmt(g.loc)} 行`;
+  const meta = nLines(fmt(g.loc)) + (nf ? t(` · ${nf} 个函数/类`, ` · ${nf} functions/classes`) : "");
   return (
     <div
       className={`frame frame-${g.kind} ${g.parent ? "" : "frame-top"} ${selected ? "sel" : ""}`}
       style={{ "--c": color, "--head": `${st.head}px`, "--pad": `${st.pad}px` } as CSSProperties}
     >
-      <div className="frame-head" title={[g.full ?? g.mod?.file, ai?.summary && `AI：${ai.summary}`].filter(Boolean).join("\n")}>
+      <div className="frame-head" title={[g.full ?? g.mod?.file, ai?.summary && `AI${t("：", ": ")}${ai.summary}`].filter(Boolean).join("\n")}>
         <span className={`frame-name ${g.kind === "file" ? "mono" : ""}`}>
           {ai?.title ? <span className="grp-ai">{ai.title}</span> : g.label}
         </span>
@@ -150,6 +153,7 @@ const Frame = memo(function Frame({ data, selected }: NodeProps<MapNode>) {
 
 /** The current level's directories and files: solid, coloured, diagram-style boxes. */
 const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
+  useLang();
   const { g, color, ai, dim, moved } = data;
   const isFile = g.kind === "file";
   const m = g.mod;
@@ -160,7 +164,7 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
         <div className="item-head">
           <Scroll className="item-name">
             {ai?.title ? (
-              <span title="AI 起的名字">
+              <span title={t("AI 起的名字", "A name AI gave it")}>
                 <i className="item-ai-name">{ai.title}</i> <small>{g.label}</small>
               </span>
             ) : (
@@ -172,12 +176,15 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
         <Scroll className="item-body">
           <div className="item-meta">
             {isFile && m
-              ? `${fmt(m.loc)} 行 · ${m.classes ? `${m.classes} 类 · ` : ""}${m.functions} 函数`
-              : `${g.children.length} 项 · ${fmt(g.loc)} 行`}
+              ? t(
+                  `${fmt(m.loc)} 行 · ${m.classes ? `${m.classes} 类 · ` : ""}${m.functions} 函数`,
+                  `${fmt(m.loc)} lines · ${m.classes ? `${m.classes} classes · ` : ""}${m.functions} functions`,
+                )
+              : t(`${g.children.length} 项 · ${fmt(g.loc)} 行`, `${g.children.length} items · ${fmt(g.loc)} lines`)}
           </div>
-          {(ai?.summary || m?.ai_summary) && <div className="item-ai">AI：{ai?.summary || m?.ai_summary}</div>}
+          {(ai?.summary || m?.ai_summary) && <div className="item-ai">AI{t("：", ": ")}{ai?.summary || m?.ai_summary}</div>}
           {!ai?.summary && m?.doc && <div className="item-doc">{m.doc}</div>}
-          {m?.parse_error && <div className="error">解析失败：{m.parse_error}</div>}
+          {m?.parse_error && <div className="error">{t("解析失败：", "Parse failed: ")}{m.parse_error}</div>}
           <ul className="item-list">
             {(data.list as string[] | undefined)?.map((x, i) => <li key={i}>{x}</li>)}
           </ul>
@@ -241,6 +248,7 @@ function useBlockLines(data: MapData) {
 /** The function level: each class or function is a class-diagram box; under its name, its code
  * drawn small and faint like an editor's minimap, where the code level will show it. */
 const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
+  useLang();
   const { g, dim, moved } = data;
   const k = kindOf(g);
   const s = g.sym;
@@ -256,10 +264,10 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
           <Scroll className="item-name">
             <span className="mono" title={g.label}>{g.label}{s && s.kind !== "class" && s.kind !== "object" ? "()" : ""}</span>
           </Scroll>
-          <small>{g.loc} 行</small>
+          <small>{nLines(g.loc)}</small>
         </div>
         <Scroll className="block-body">
-          {(s?.ai_summary || data.ai?.summary) && <div className="item-ai">AI：{data.ai?.summary || s?.ai_summary}</div>}
+          {(s?.ai_summary || data.ai?.summary) && <div className="item-ai">AI{t("：", ": ")}{data.ai?.summary || s?.ai_summary}</div>}
           {!!data.members?.length && (
             <ul className="item-list mono block-members">
               {data.members.map((m) => <li key={m.id}>ƒ {m.label}()</li>)}
@@ -274,6 +282,7 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
 
 /** The code level: an editor-like card per block, its real code at the map's scale. */
 const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
+  useLang();
   const { g, dim, moved } = data;
   const k = kindOf(g);
   const file = data.fileOf as string | undefined;
@@ -285,11 +294,21 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
       <div className="code-tab">
         <b style={{ color: k.color }}>{k.icon}</b>
         <span className="mono">{g.label}</span>
-        <small>{file} · 第 {start}–{end} 行</small>
+        <small>{file} · {t(`第 ${start}–${end} 行`, `lines ${start}–${end}`)}</small>
       </div>
       <Scroll className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
-        {shown ? <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} /> : <pre className="code-text muted">{!legible ? "" : lines === false ? "无法读取这个文件（可能已删除或移动，重新索引后再看）" : "加载代码…"}</pre>}
+        {shown ? (
+          <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} />
+        ) : (
+          <pre className="code-text muted">
+            {!legible
+              ? ""
+              : lines === false
+                ? t("无法读取这个文件（可能已删除或移动，重新索引后再看）", "Cannot read this file (deleted or moved? re-index to see it again)")
+                : t("加载代码…", "Loading code…")}
+          </pre>
+        )}
       </Scroll>
       <Handles />
     </div>
@@ -397,13 +416,14 @@ export function MapView(props: Props) {
     [overview, hideTests],
   );
   if (!geo || !overview) return null;
-  if (!geo.roots.length) return <div className="map-empty muted">没有可显示的文件</div>;
+  if (!geo.roots.length) return <div className="map-empty muted">{t("没有可显示的文件", "No files to show")}</div>;
   return <TheMap {...props} geo={geo} overview={overview} />;
 }
 
 function TheMap({
   geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, onSelect: appSelect, onAsk: appAsk,
 }: Props & { geo: Geo; overview: Overview }) {
+  const lang = useLang();
   const onSelect = useCallback((ids: string[]) => appSelect(ids.map(appId)), [appSelect]);
   const onAsk = useCallback((ids: string[]) => appAsk(ids.map(appId)), [appAsk]);
   const rf = useReactFlow();
@@ -442,8 +462,8 @@ function TheMap({
     if (prevLevel.current === level) return;
     prevLevel.current = level;
     setFading(true);
-    const t = setTimeout(() => setFading(false), FADE_MS);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setFading(false), FADE_MS);
+    return () => clearTimeout(timer);
   }, [level]);
 
   // ---- dragged blocks, remembered per repo ---------------------------------
@@ -534,12 +554,12 @@ function TheMap({
       data.list = next
         .slice()
         .sort((a, b) => (g.kind === "file" ? 0 : b.loc - a.loc))
-        .map((n) => (n.kind === "block" ? `${kindOf(n).icon} ${n.label}` : `${n.label}  ${fmt(n.loc)} 行`));
+        .map((n) => (n.kind === "block" ? `${kindOf(n).icon} ${n.label}` : `${n.label}  ${nLines(fmt(n.loc))}`));
       out.push({ ...base, type: "item", data });
     };
     geo.roots.forEach(visit);
     return out;
-  }, [geo, level, extra, overview]);
+  }, [geo, level, extra, overview, lang]); // eslint-disable-line react-hooks/exhaustive-deps -- lang: the texts in it
 
   const byId = useMemo(() => new Map(laid.map((n) => [n.id, n])), [laid]);
   // the app knows a file's top-level-code block as the file itself: where the file is a frame
@@ -719,10 +739,11 @@ function TheMap({
     (ids: string[]) => {
       const paths = [...new Set(ids.map((id) => geo.nodes.get(id)).filter((g): g is GeoNode => !!g).map((g) => pathOf(g, (m) => extra.file.get(m))))];
       if (!paths.length) return;
-      if (!navigator.clipboard) return flash("浏览器不允许写剪贴板"); // only on 127.0.0.1 / https
+      const denied = t("浏览器不允许写剪贴板", "The browser does not allow writing to the clipboard");
+      if (!navigator.clipboard) return flash(denied); // only on 127.0.0.1 / https
       navigator.clipboard.writeText(paths.join("\n")).then(
-        () => flash(paths.length > 1 ? `已复制 ${paths.length} 条路径` : `已复制 ${paths[0]}`),
-        () => flash("浏览器不允许写剪贴板"),
+        () => flash(paths.length > 1 ? t(`已复制 ${paths.length} 条路径`, `Copied ${paths.length} paths`) : t(`已复制 ${paths[0]}`, `Copied ${paths[0]}`)),
+        () => flash(denied),
       );
     },
     [geo, flash, extra],
@@ -877,13 +898,16 @@ function TheMap({
         <Controls showInteractive={false} />
         <MiniMap pannable zoomable nodeColor={(n) => (isFrame(n) ? "transparent" : "var(--minimap-node)")} />
         <NodeToolbar nodeId={selIds} isVisible={multi && !menu} position={Position.Top} className="sel-bar">
-          <span className="sel-count" title="选区内部的连线加粗高亮；和选区外相连的连线变淡">
-            {selIds.length} 个 · 内部 {focus?.inner.size ?? 0} 条连线 · 对外 {focus?.outer.size ?? 0} 条
+          <span className="sel-count" title={t("选区内部的连线加粗高亮；和选区外相连的连线变淡", "Edges inside the selection are bold; edges leaving it fade")}>
+            {t(
+              `${selIds.length} 个 · 内部 ${focus?.inner.size ?? 0} 条连线 · 对外 ${focus?.outer.size ?? 0} 条`,
+              `${selIds.length} selected · ${focus?.inner.size ?? 0} edges inside · ${focus?.outer.size ?? 0} out`,
+            )}
           </span>
-          <button onClick={() => onAsk(selIds)}>问 AI</button>
-          <button onClick={() => show(selIds)} title="⇧2">缩放到选区</button>
-          <button onClick={() => copyPaths(selIds)} title="⌘C">复制路径</button>
-          {anyMoved(selIds) && <button onClick={() => putBack(selIds)}>放回原处</button>}
+          <button onClick={() => onAsk(selIds)}>{t("问 AI", "Ask AI")}</button>
+          <button onClick={() => show(selIds)} title="⇧2">{t("缩放到选区", "Zoom to selection")}</button>
+          <button onClick={() => copyPaths(selIds)} title="⌘C">{t("复制路径", "Copy paths")}</button>
+          {anyMoved(selIds) && <button onClick={() => putBack(selIds)}>{t("放回原处", "Put back")}</button>}
         </NodeToolbar>
       </ReactFlow>
       <Ladder
@@ -908,23 +932,23 @@ function TheMap({
           {menu.ids.length ? (
             <>
               {menu.ids.length === 1 && level < MAX_LEVEL && !isFrame(byId.get(menu.ids[0])) && (
-                <button onClick={() => { setMenu(null); enter(menu.ids[0]); }}>进入下一级<kbd>双击</kbd></button>
+                <button onClick={() => { setMenu(null); enter(menu.ids[0]); }}>{t("进入下一级", "Go a level deeper")}<kbd>{t("双击", "double-click")}</kbd></button>
               )}
               <button onClick={() => { setMenu(null); onAsk(menu.ids); }}>
-                {menu.ids.length > 1 ? `问 AI 这 ${menu.ids.length} 个` : "问 AI"}
+                {menu.ids.length > 1 ? t(`问 AI 这 ${menu.ids.length} 个`, `Ask AI about these ${menu.ids.length}`) : t("问 AI", "Ask AI")}
               </button>
-              <button onClick={() => { setMenu(null); show(menu.ids); }}>缩放到{menu.ids.length > 1 ? "选区" : "这里"}<kbd>⇧2</kbd></button>
-              <button onClick={() => { setMenu(null); copyPaths(menu.ids); }}>复制路径<kbd>⌘C</kbd></button>
-              {anyMoved(menu.ids) && <button onClick={() => { setMenu(null); putBack(menu.ids); }}>放回原处</button>}
+              <button onClick={() => { setMenu(null); show(menu.ids); }}>{menu.ids.length > 1 ? t("缩放到选区", "Zoom to selection") : t("缩放到这里", "Zoom here")}<kbd>⇧2</kbd></button>
+              <button onClick={() => { setMenu(null); copyPaths(menu.ids); }}>{t("复制路径", "Copy path")}<kbd>⌘C</kbd></button>
+              {anyMoved(menu.ids) && <button onClick={() => { setMenu(null); putBack(menu.ids); }}>{t("放回原处", "Put back")}</button>}
             </>
           ) : (
             <>
-              <button onClick={() => { setMenu(null); zoomToLevel(1); }}>看全图<kbd>⇧1</kbd></button>
+              <button onClick={() => { setMenu(null); zoomToLevel(1); }}>{t("看全图", "Whole map")}<kbd>⇧1</kbd></button>
               <button onClick={() => { setMenu(null); onSelect(items.map((n) => n.id)); }}>
-                全选<kbd>⌘A</kbd>
+                {t("全选", "Select all")}<kbd>⌘A</kbd>
               </button>
               {Object.keys(offsets).length > 0 && (
-                <button onClick={() => { setMenu(null); putBack(null); }}>全部放回原处</button>
+                <button onClick={() => { setMenu(null); putBack(null); }}>{t("全部放回原处", "Put everything back")}</button>
               )}
             </>
           )}
@@ -943,7 +967,7 @@ function Ladder({ K, level, lock, onPick, onLock }: { K: number[]; level: number
   const hi = Math.log(MAX_ZOOM);
   const pos = (k: number) => Math.max(0, Math.min(1, (Math.log(k) - lo) / (hi - lo)));
   return (
-    <div className={`ladder ${lock !== null ? "locked" : ""}`} aria-label="比例尺和层级">
+    <div className={`ladder ${lock !== null ? "locked" : ""}`} aria-label={t("比例尺和层级", "Scale and level")}>
       <div className="track">
         {K.slice(2).map((k, i) => (
           <div key={i} className="tick" style={{ top: `${pos(k) * 100}%` }} />
@@ -952,19 +976,29 @@ function Ladder({ K, level, lock, onPick, onLock }: { K: number[]; level: number
       </div>
       <div className="lv">
         {LEVELS.map((x, i) => (
-          <button key={i} type="button" className={level === i + 1 ? "on" : ""} title={x.sub} onClick={() => onPick(i + 1)}>
+          <button key={i} type="button" className={level === i + 1 ? "on" : ""} title={t(...x.sub)} onClick={() => onPick(i + 1)}>
             <i>{i + 1}</i>
-            {x.name}
-            <small>{x.sub}</small>
+            {t(...x.name)}
+            <small>{t(...x.sub)}</small>
           </button>
         ))}
       </div>
-      <label className="lock" title="像离合器：勾上后缩放只改比例，不换层级；取消后回到当前比例对应的层级（快捷键 L）">
+      <label
+        className="lock"
+        title={t(
+          "像离合器：勾上后缩放只改比例，不换层级；取消后回到当前比例对应的层级（快捷键 L）",
+          "Like a clutch: ticked, zooming changes only the scale, not the level; unticked, the level follows the scale again (key L)",
+        )}
+      >
         <input type="checkbox" checked={lock !== null} onChange={(e) => onLock(e.target.checked)} />
-        固定层级
+        {t("固定层级", "Lock level")}
         <small>L</small>
       </label>
-      <div className="cap">{lock !== null ? "已固定：缩放只改比例，点上面的层级可以换挡" : "双指缩放，过刻度整张图换层级"}</div>
+      <div className="cap">
+        {lock !== null
+          ? t("已固定：缩放只改比例，点上面的层级可以换挡", "Locked: zoom changes only the scale; click a level above to shift")
+          : t("双指缩放，过刻度整张图换层级", "Pinch to zoom; past a mark the whole map changes level")}
+      </div>
     </div>
   );
 }

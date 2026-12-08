@@ -21,12 +21,15 @@ import webbrowser
 from pathlib import Path
 
 from trigpoint import __version__, config
+from trigpoint.i18n import tr
 
 DEFAULT_PORT = 7420
 SUBCOMMANDS = {"index", "doctor", "serve", "setup-agent", "precise"}
-NO_PACKAGE_WARNING = (
+NO_PACKAGE_WARNING = (  # (Chinese, English)
     "没有找到 Python package：根目录和子目录里都没有 __init__.py。"
-    "每个 .py 文件都会被当成独立的顶层模块，目录之间的 import 可能解析不出来。"
+    "每个 .py 文件都会被当成独立的顶层模块，目录之间的 import 可能解析不出来。",
+    "No Python package found: no __init__.py at the root or below. Every .py file is treated as its own "
+    "top-level module, so imports between directories may not resolve.",
 )
 
 
@@ -43,7 +46,7 @@ def _c(code: str, text: str) -> str:
 def _progress(stage: str, i: int, n: int) -> None:
     if not sys.stdout.isatty():
         return
-    label = "解析" if stage == "parse" else "解析调用"
+    label = tr("解析", "Parsing") if stage == "parse" else tr("解析调用", "Resolving calls")
     sys.stdout.write(f"\r  {label} {i}/{n}   ")
     sys.stdout.flush()
     if i == n:
@@ -63,11 +66,12 @@ def _summary_line(summary: dict) -> str:
         parts = []
         for lg in langs:
             c_ = lg["coverage"]
-            parts.append(f"{LANG_LABEL.get(lg['lang'], lg['lang'])} {lg['modules']} 个文件"
-                         f"（{c_ * 100:.0f}%）" if c_ is not None else
-                         f"{LANG_LABEL.get(lg['lang'], lg['lang'])} {lg['modules']} 个文件")
-        lang_txt = " · " + "，".join(parts)
-    return f"{c.get('module', 0)} 个模块 · {n_sym} 个符号 · 调用边解析率 {cov_txt}{lang_txt}"
+            files = tr(f"{LANG_LABEL.get(lg['lang'], lg['lang'])} {lg['modules']} 个文件",
+                       f"{LANG_LABEL.get(lg['lang'], lg['lang'])} {lg['modules']} files")
+            parts.append(files + (tr(f"（{c_ * 100:.0f}%）", f" ({c_ * 100:.0f}%)") if c_ is not None else ""))
+        lang_txt = " · " + tr("，", ", ").join(parts)
+    return tr(f"{c.get('module', 0)} 个模块 · {n_sym} 个符号 · 调用边解析率 {cov_txt}{lang_txt}",
+              f"{c.get('module', 0)} modules · {n_sym} symbols · calls resolved {cov_txt}{lang_txt}")
 
 
 # --------------------------------------------------------------------------- #
@@ -134,7 +138,7 @@ def _free_port(preferred: int) -> int:
 def _resolve_root(path: str | None) -> Path:
     root = Path(path or ".").expanduser().resolve()
     if not root.is_dir():
-        sys.exit(f"trigpoint: {root} 不是目录")
+        sys.exit(tr(f"trigpoint: {root} 不是目录", f"trigpoint: {root} is not a directory"))
     return root
 
 
@@ -147,12 +151,13 @@ def cmd_serve(args) -> int:
     root = _resolve_root(args.path)
     url = _running_instance(root)
     if url:
-        print(f"Trigpoint 已经在为 {root} 运行：{url}")
+        print(tr(f"Trigpoint 已经在为 {root} 运行：{url}", f"Trigpoint is already running for {root}: {url}"))
         if not args.no_open:
             webbrowser.open(url)
         return 0
     if not _has_source(root):
-        print(f"trigpoint: {root} 下没有找到支持的源文件。目前支持 Python、JavaScript、TypeScript、C、C++。")
+        print(tr(f"trigpoint: {root} 下没有找到支持的源文件。目前支持 Python、JavaScript、TypeScript、C、C++。",
+                 f"trigpoint: no supported source files under {root}. Supported: Python, JavaScript, TypeScript, C, C++."))
         return 1
 
     # Imported here so `trigpoint --help` stays instant.
@@ -164,25 +169,27 @@ def cmd_serve(args) -> int:
     t0 = time.time()
     project = Project(root)
     rebuilt = project.ensure_index(force=args.reindex, progress=_progress)
-    took = f"（{time.time() - t0:.1f}s）" if rebuilt else "（缓存，未变化）"
+    took = tr(f"（{time.time() - t0:.1f}s）", f"({time.time() - t0:.1f}s)") if rebuilt else tr("（缓存，未变化）", "(cached, unchanged)")
     summary = project.store.summary()
-    print(f"  索引   {_summary_line(summary)} {took}")
+    print(tr("  索引   ", "  Index  ") + f"{_summary_line(summary)} {took}")
     if summary["python_without_packages"]:
-        print(_c("33", f"  ! {NO_PACKAGE_WARNING}"))
+        print(_c("33", f"  ! {tr(*NO_PACKAGE_WARNING)}"))
     from trigpoint import precise
     if precise.enabled():
         project.start_precise()
         info = project.store.precise_info()
         if project.precise.state == "done" and info:
-            print(f"  精确   已用 {'、'.join(info.get('indexers') or []) or 'SCIP'} 精确解析（缓存）")
+            used = tr("、", ", ").join(info.get("indexers") or []) or "SCIP"
+            print(tr(f"  精确   已用 {used} 精确解析（缓存）", f"  Precise analysed with {used} (cached)"))
         else:
-            print("  精确   正在后台用 SCIP 精确解析，完成后地图自动更新")
+            print(tr("  精确   正在后台用 SCIP 精确解析，完成后地图自动更新", "  Precise running SCIP in the background; the map updates when it is done"))
     else:
-        print(_c("2", "  精确   未开启：在页面右上角开启，或运行 trigpoint precise"))
+        print(_c("2", tr("  精确   未开启：在页面右上角开启，或运行 trigpoint precise", "  Precise off: turn it on at the top right of the page, or run trigpoint precise")))
 
     from trigpoint import ai
     if not ai.globally_off():
-        print(_c("2", "  AI     按需：在地图上选中或点开模块、目录时才让 agent 解释它，结果按文件内容缓存"))
+        print(_c("2", tr("  AI     按需：在地图上选中或点开模块、目录时才让 agent 解释它，结果按文件内容缓存",
+                          "  AI     on demand: the agent explains a module or directory only when you select or open it; cached by content")))
 
     port = _free_port(args.port)
     url = f"http://127.0.0.1:{port}"
@@ -198,19 +205,20 @@ def cmd_serve(args) -> int:
     rt = agent["runtime"]["state"]
     name = agent["backend_label"]
     if not agent["consented"]:
-        agent_txt = f"{name} · {agent['model']}（在页面“问答”里开启，首次会说明发送什么）"
+        agent_txt = f"{name} · {agent['model']}" + tr("（在页面“问答”里开启，首次会说明发送什么）", " (turn it on under Q&A on the page; it says first what it sends)")
     elif rt == "preparing":
-        agent_txt = f"{name} · {agent['model']}（正在后台准备 Node.js 和 pi）"
+        agent_txt = f"{name} · {agent['model']}" + tr("（正在后台准备 Node.js 和 pi）", " (preparing Node.js and pi in the background)")
     elif rt == "error":
-        fix = "（trigpoint setup-agent 重试）" if agent["backend"] == "pi" else ""
-        agent_txt = _c("33", f"{name} 不可用：{agent['runtime']['detail']}{fix}")
+        fix = tr("（trigpoint setup-agent 重试）", " (retry with trigpoint setup-agent)") if agent["backend"] == "pi" else ""
+        agent_txt = _c("33", tr(f"{name} 不可用：", f"{name} unavailable: ") + f"{agent['runtime']['detail']}{fix}")
     elif not agent["logged_in"]:
-        agent_txt = _c("33", f"{name} 已就绪，还没有能用的模型登录：" + (agent["login_hint"] or f"先登录 {name}"))
+        agent_txt = _c("33", tr(f"{name} 已就绪，还没有能用的模型登录：", f"{name} is ready but signed in to no usable model: ")
+                       + (agent["login_hint"] or tr(f"先登录 {name}", f"sign in to {name} first")))
     else:
-        agent_txt = f"{name} · {agent['model']} 已就绪（用 {name} 自己的登录）"
-    print(f"  地图   {_c('36', url)}")
+        agent_txt = f"{name} · {agent['model']}" + tr(f" 已就绪（用 {name} 自己的登录）", f" ready (with {name}'s own sign-in)")
+    print(tr("  地图   ", "  Map    ") + _c("36", url))
     print(f"  Agent  {agent_txt}")
-    print(_c("2", "  按 Ctrl+C 停止"))
+    print(_c("2", tr("  按 Ctrl+C 停止", "  Press Ctrl+C to stop")))
 
     def after_start():
         while not server.started:
@@ -235,10 +243,10 @@ def cmd_index(args) -> int:
     if args.json:
         print(json.dumps(s, indent=2, ensure_ascii=False))
     else:
-        print(f"{root}: {_summary_line(s)}（{time.time() - t0:.1f}s）")
-        print(f"  索引文件 {project.store.path}")
+        print(f"{root}: {_summary_line(s)}" + tr(f"（{time.time() - t0:.1f}s）", f" ({time.time() - t0:.1f}s)"))
+        print(tr("  索引文件 ", "  Index file ") + str(project.store.path))
         if s["python_without_packages"]:
-            print(f"  ! {NO_PACKAGE_WARNING}")
+            print(f"  ! {tr(*NO_PACKAGE_WARNING)}")
         for e in s["parse_errors"]:
             print(f"  ! {e['module']}: {e['parse_error']}")
     return 0
@@ -254,7 +262,7 @@ def cmd_precise(args) -> int:
     project.ensure_index(progress=_progress)
     before = project.store.summary()
     precise.set_enabled(True)
-    print(f"{root}: 规则解析 {_summary_line(before)}")
+    print(f"{root}: " + tr("规则解析 ", "rule-based ") + _summary_line(before))
     last = ""
 
     def watch():
@@ -271,17 +279,20 @@ def cmd_precise(args) -> int:
     result = project.precise.run()
     t.join(1)
     if result is None:
-        print(f"trigpoint: 精确解析失败：{project.precise.detail}")
+        print(tr("trigpoint: 精确解析失败：", "trigpoint: precise analysis failed: ") + str(project.precise.detail))
         return 1
     for name, err in (result.get("errors") or {}).items():
         print(f"  ! {name}: {err}")
     if c := result.get("clang"):
-        src = {"existing": "仓库里现有的", "cmake": "CMake 配置生成的"}.get(c["compdb"], c["compdb"])
-        failed = f"，其中 {c['failed_units']} 个分析失败" if c.get("failed_units") else ""
-        print(f"  scip-clang：{c['units']} 个编译单元（compile_commands.json 是{src}）{failed}")
-    print(f"{root}: 精确解析 {_summary_line(project.store.summary())}（{result['seconds']}s，"
-          f"{result['upgraded']} 个调用点升级为已解析，{result['to_external']} 个确认是外部调用）")
-    print("以后每次启动 trigpoint 都会在后台自动精确解析。")
+        src = {"existing": tr("仓库里现有的", "the repository's own"),
+               "cmake": tr("CMake 配置生成的", "made by CMake configure")}.get(c["compdb"], c["compdb"])
+        failed = tr(f"，其中 {c['failed_units']} 个分析失败", f", {c['failed_units']} failed") if c.get("failed_units") else ""
+        print(tr(f"  scip-clang：{c['units']} 个编译单元（compile_commands.json 是{src}）{failed}",
+                 f"  scip-clang: {c['units']} compilation units (compile_commands.json is {src}){failed}"))
+    print(f"{root}: " + tr("精确解析 ", "precise ") + _summary_line(project.store.summary())
+          + tr(f"（{result['seconds']}s，{result['upgraded']} 个调用点升级为已解析，{result['to_external']} 个确认是外部调用）",
+               f" ({result['seconds']}s, {result['upgraded']} call sites now resolved, {result['to_external']} confirmed external)"))
+    print(tr("以后每次启动 trigpoint 都会在后台自动精确解析。", "From now on trigpoint runs precise analysis in the background at every start."))
     return 0
 
 
@@ -292,43 +303,56 @@ def cmd_doctor(args) -> int:
     print(f"  {ok} Python {sys.version.split()[0]}")
     from trigpoint.server import WEB_DIST
     built = (WEB_DIST / "index.html").exists()
-    print(f"  {ok if built else bad} 前端{'已打包' if built else '未打包（源码安装需 npm run build）'}")
+    print(f"  {ok if built else bad} " + (tr("前端已打包", "Web page built") if built
+                                         else tr("前端未打包（源码安装需 npm run build）", "Web page not built (a source install needs npm run build)")))
     from trigpoint import backends
     try:
         b = backends.make()
         b_ok = b.ready()
         detail = b.runtime_snapshot().get("detail") or ""
-        print(f"  {ok if b_ok or b.name == 'pi' else bad} agent 后端 {b.label}（TRIGPOINT_AGENT 可改：{'、'.join(backends.NAMES)}）"
-              f"，模型 {b.model()}{'' if b_ok or b.name == 'pi' else '：' + detail}")
+        names = tr("、", ", ").join(backends.NAMES)
+        problem = "" if b_ok or b.name == "pi" else ": " + detail
+        print(f"  {ok if b_ok or b.name == 'pi' else bad} "
+              + tr(f"agent 后端 {b.label}（TRIGPOINT_AGENT 可改：{names}），模型 {b.model()}",
+                   f"Agent backend {b.label} (TRIGPOINT_AGENT can choose: {names}), model {b.model()}") + problem)
         if b_ok and not b.has_credentials():
-            print(f"  {bad} " + (b.login_hint() or f"{b.label} 还没有登录"))
+            print(f"  {bad} " + (b.login_hint() or tr(f"{b.label} 还没有登录", f"{b.label} is not signed in yet")))
     except backends.BackendUnavailable as e:
-        print(f"  {bad} agent 后端：{e}")
+        print(f"  {bad} " + tr("agent 后端：", "Agent backend: ") + str(e))
     from trigpoint import runtime
     local, info = runtime.local_pi()
     if local:
-        print(f"  {ok} pi {info}（本机 {local}，用它自己的配置和登录）")
+        print(f"  {ok} pi {info}" + tr(f"（本机 {local}，用它自己的配置和登录）", f" (local {local}, with its own settings and sign-in)"))
     else:
         if info:
             print(f"  {bad} {info}")
         node = runtime.find_node()
         nv = ".".join(map(str, runtime.node_version(node) or ())) if node else ""
         pi_ok = runtime.pi_installed()
-        print(f"  {ok if pi_ok else bad} 本机没有 pi，用内置的 pi {runtime.pi_version()}："
-              f"{'已安装' if pi_ok else '未安装（开启问答时自动安装，或运行 trigpoint setup-agent；也可以 brew install pi-coding-agent）'}")
-        print(f"  {ok if node else bad} Node.js {f'{nv} ({node})' if node else '未找到合适版本（内置 pi 需要；brew install node，或开启问答时自动下载便携版）'}")
+        print(f"  {ok if pi_ok else bad} "
+              + tr(f"本机没有 pi，用内置的 pi {runtime.pi_version()}：", f"No local pi; the built-in pi {runtime.pi_version()} is ")
+              + (tr("已安装", "installed") if pi_ok else
+                 tr("未安装（开启问答时自动安装，或运行 trigpoint setup-agent；也可以 brew install pi-coding-agent）",
+                    "not installed (installed when you turn on Q&A, or run trigpoint setup-agent; or brew install pi-coding-agent)")))
+        print(f"  {ok if node else bad} Node.js " + (f"{nv} ({node})" if node else
+              tr("未找到合适版本（内置 pi 需要；brew install node，或开启问答时自动下载便携版）",
+                 "no suitable version (the built-in pi needs it; brew install node, or a portable build is downloaded when you turn on Q&A)")))
     from trigpoint import precise
     p_ok = precise.installed()
-    print(f"  {ok if p_ok else bad} SCIP 索引器 {'已安装' if p_ok else '未安装（trigpoint precise 或页面上开启精确解析时自动安装）'}"
-          f"，精确解析{'已开启' if precise.enabled() else '未开启'}")
+    print(f"  {ok if p_ok else bad} " + tr("SCIP 索引器", "SCIP indexers ")
+          + (tr("已安装", "installed") if p_ok else tr("未安装（trigpoint precise 或页面上开启精确解析时自动安装）",
+                                                      "not installed (installed by trigpoint precise or when you turn on precise analysis on the page)"))
+          + (tr("，精确解析已开启", ", precise analysis on") if precise.enabled() else tr("，精确解析未开启", ", precise analysis off")))
     from trigpoint.precise import clang
     if clang.installed():
-        print(f"  {ok} scip-clang {clang.VERSION} 已安装")
+        print(f"  {ok} scip-clang {clang.VERSION} " + tr("已安装", "installed"))
     elif clang.asset():
-        print(f"  {bad} scip-clang {clang.VERSION} 未安装（C/C++ 仓库开启精确解析时自动下载，约 {clang.asset()[2]} MB）")
+        print(f"  {bad} scip-clang {clang.VERSION} " + tr(f"未安装（C/C++ 仓库开启精确解析时自动下载，约 {clang.asset()[2]} MB）",
+                                                         f"not installed (downloaded when a C/C++ repository turns on precise analysis, about {clang.asset()[2]} MB)"))
     else:
-        print(f"  {bad} scip-clang 没有这个平台的版本，C/C++ 只用规则解析")
-    print(f"  {ok} 数据目录 {config.home()}")
+        print(f"  {bad} " + tr("scip-clang 没有这个平台的版本，C/C++ 只用规则解析", "scip-clang has no build for this platform; C/C++ uses rule-based parsing only"))
+    print(f"  {ok} " + tr("数据目录 ", "Data directory ") + str(config.home()))
+    print(f"  {ok} " + tr("语言 中文（trigpoint --lang en 改成英文）", "Language English (trigpoint --lang zh for Chinese)"))
     return 0
 
 
@@ -336,10 +360,10 @@ def cmd_setup_agent(args) -> int:
     from trigpoint.runtime import Runtime
     rt = Runtime()
     if rt.local:
-        print(f"用本机的 pi {rt.local_version}（{rt.local}），不需要安装")
+        print(tr(f"用本机的 pi {rt.local_version}（{rt.local}），不需要安装", f"Using the local pi {rt.local_version} ({rt.local}); nothing to install"))
         return 0
     if rt.state == "ready":
-        print(f"pi 已就绪（Node: {rt.node}）")
+        print(tr(f"pi 已就绪（Node: {rt.node}）", f"pi is ready (Node: {rt.node})"))
         return 0
     last = ""
 
@@ -356,35 +380,52 @@ def cmd_setup_agent(args) -> int:
     rt.prepare()
     t.join(1)
     if rt.state == "ready":
-        print(f"pi 已就绪（Node: {rt.node}）")
+        print(tr(f"pi 已就绪（Node: {rt.node}）", f"pi is ready (Node: {rt.node})"))
         return 0
-    print(f"失败：{rt.detail}")
+    print(tr("失败：", "Failed: ") + str(rt.detail))
     return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="trigpoint",
-        description="把当前 Python 仓库变成可交互、可缩放的代码地图。",
-        epilog="子命令：index（只建索引）、precise（精确解析）、setup-agent（预装 Node.js + pi）、doctor（检查环境）",
+        allow_abbrev=False,  # --lang is read before parsing (for --help in the chosen language): no --la
+        description=tr("把当前仓库变成可交互、可缩放的代码地图。", "Turn the current repository into an interactive, zoomable code map."),
+        epilog=tr("子命令：index（只建索引）、precise（精确解析）、setup-agent（预装 Node.js + pi）、doctor（检查环境）",
+                  "Subcommands: index (only build the index), precise (precise analysis), setup-agent (install Node.js + pi now), "
+                  "doctor (check the environment)"),
     )
     p.add_argument("--version", action="version", version=f"trigpoint {__version__}")
+    p.add_argument("--lang", choices=config.LANGS,
+                   help=tr("界面、提示和 AI 摘要的语言（zh 中文 / en 英文），记住这次的选择", "Language of the page, messages and AI summaries (zh / en); remembered"))
     return p
+
+
+def _take_lang(argv: list[str]) -> None:
+    """``--lang zh|en`` anywhere in the arguments: remember it, and take it out."""
+    for i, a in enumerate(argv):
+        if a == "--lang" and i + 1 < len(argv) or a.startswith("--lang="):
+            lang = argv[i + 1] if a == "--lang" else a.split("=", 1)[1]
+            if lang in config.LANGS:
+                config.set_language(lang)
+                del argv[i:i + (2 if a == "--lang" else 1)]
+            return
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
+    _take_lang(argv)  # before any text is printed, --help included
     cmd = argv.pop(0) if argv and argv[0] in SUBCOMMANDS else "serve"
 
     parser = build_parser()
     if cmd in ("serve", "index", "precise"):
-        parser.add_argument("path", nargs="?", help="仓库目录，默认当前目录")
+        parser.add_argument("path", nargs="?", help=tr("仓库目录，默认当前目录", "Repository directory, the current one by default"))
     if cmd == "serve":
-        parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"端口（默认 {DEFAULT_PORT}，被占用就顺延）")
-        parser.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
-        parser.add_argument("--reindex", action="store_true", help="忽略缓存，重建索引")
+        parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=tr(f"端口（默认 {DEFAULT_PORT}，被占用就顺延）", f"Port (default {DEFAULT_PORT}, the next free one if taken)"))
+        parser.add_argument("--no-open", action="store_true", help=tr("不自动打开浏览器", "Do not open the browser"))
+        parser.add_argument("--reindex", action="store_true", help=tr("忽略缓存，重建索引", "Ignore the cache and rebuild the index"))
     if cmd == "index":
-        parser.add_argument("--json", action="store_true", help="输出 JSON 摘要")
+        parser.add_argument("--json", action="store_true", help=tr("输出 JSON 摘要", "Print a JSON summary"))
     args = parser.parse_args(argv)
 
     from trigpoint.backends import BackendUnavailable

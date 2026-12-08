@@ -27,6 +27,7 @@ from trigpoint import runtime
 from trigpoint.indexer.c_cpp import find_compdb
 from trigpoint.indexer.discover import EXTENSIONS, SKIP_DIRS, walk
 from trigpoint.precise.errors import PreciseError
+from trigpoint.i18n import tr
 
 VERSION = "0.4.3"
 RELEASE = f"https://github.com/sourcegraph/scip-clang/releases/download/v{VERSION}"
@@ -48,8 +49,10 @@ def asset() -> tuple[str, str, int] | None:
 
 
 def _unsupported() -> str:
-    return (f"scip-clang 没有 {platform.system()} {platform.machine()} 版本"
-            "（只有 Linux x86_64 和 macOS Apple 芯片），C/C++ 保持规则解析")
+    return tr(f"scip-clang 没有 {platform.system()} {platform.machine()} 版本"
+              "（只有 Linux x86_64 和 macOS Apple 芯片），C/C++ 保持规则解析",
+              f"scip-clang has no build for {platform.system()} {platform.machine()} "
+              "(only Linux x86_64 and Apple-silicon macOS); C/C++ keeps rule-based parsing")
 
 
 def binary() -> Path:
@@ -72,15 +75,15 @@ def install(progress=None) -> Path:
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         dl = Path(tmp) / name
         try:
-            runtime._download(f"{RELEASE}/{name}", dl, progress, label=f"scip-clang {VERSION}（约 {mb} MB）")
+            runtime._download(f"{RELEASE}/{name}", dl, progress, label=tr(f"scip-clang {VERSION}（约 {mb} MB）", f"scip-clang {VERSION} (about {mb} MB)"))
         except OSError as e:
-            raise PreciseError(f"下载 scip-clang 失败：{e}") from e
+            raise PreciseError(tr(f"下载 scip-clang 失败：{e}", f"Downloading scip-clang failed: {e}")) from e
         h = hashlib.sha256()
         with open(dl, "rb") as f:
             while chunk := f.read(1 << 20):
                 h.update(chunk)
         if h.hexdigest() != sha:
-            raise PreciseError("scip-clang 下载校验失败（SHA256 不匹配），已放弃")
+            raise PreciseError(tr("scip-clang 下载校验失败（SHA256 不匹配），已放弃", "The scip-clang download failed its check (SHA256 mismatch); gave up"))
         dl.chmod(dl.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
         dl.replace(target)
     return target
@@ -94,9 +97,10 @@ def cmake_compdb(root: Path, build_dir: Path, progress=None) -> Path:
     """Configure (not build) a CMake project to get a compilation database."""
     cmake = shutil.which("cmake")
     if cmake is None:
-        raise PreciseError("没有找到 compile_commands.json，电脑上也没有 cmake 可以生成它")
+        raise PreciseError(tr("没有找到 compile_commands.json，电脑上也没有 cmake 可以生成它", "No compile_commands.json, and no cmake on this computer to make one"))
     if progress:
-        progress("运行 CMake 配置来生成 compile_commands.json（会执行项目的 CMake 脚本，不构建目标）")
+        progress(tr("运行 CMake 配置来生成 compile_commands.json（会执行项目的 CMake 脚本，不构建目标）",
+                    "Running CMake configure to make compile_commands.json (runs the project's CMake scripts, builds nothing)"))
     build_dir.mkdir(parents=True, exist_ok=True)
     try:
         proc = subprocess.run(
@@ -105,17 +109,22 @@ def cmake_compdb(root: Path, build_dir: Path, progress=None) -> Path:
             cwd=root, capture_output=True, text=True, timeout=CMAKE_TIMEOUT, check=False,
         )
     except subprocess.TimeoutExpired as e:
-        raise PreciseError(f"CMake 配置超过 {CMAKE_TIMEOUT} 秒未完成") from e
+        raise PreciseError(tr(f"CMake 配置超过 {CMAKE_TIMEOUT} 秒未完成", f"CMake configure did not finish within {CMAKE_TIMEOUT} seconds")) from e
     db = build_dir / "compile_commands.json"
     if proc.returncode != 0 or not db.is_file():
         tail = [ln for ln in (proc.stderr or proc.stdout).strip().splitlines() if ln.strip()][-3:]
-        raise PreciseError("CMake 配置失败，没能生成 compile_commands.json：" + " / ".join(tail)[:400])
+        raise PreciseError(tr("CMake 配置失败，没能生成 compile_commands.json：", "CMake configure failed to make compile_commands.json: ") + " / ".join(tail)[:400])
     return db
 
 
-NO_COMPDB = ("没有 compile_commands.json，C/C++ 保持规则解析。生成方法：CMake 加 "
-             "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON；Make 用 bear -- make；Meson 会在构建目录里自动生成。"
-             "放在仓库根目录或 build/ 下即可，也可以用环境变量 TRIGPOINT_COMPDB 指定")
+NO_COMPDB = (  # (Chinese, English)
+    "没有 compile_commands.json，C/C++ 保持规则解析。生成方法：CMake 加 "
+    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON；Make 用 bear -- make；Meson 会在构建目录里自动生成。"
+    "放在仓库根目录或 build/ 下即可，也可以用环境变量 TRIGPOINT_COMPDB 指定",
+    "No compile_commands.json, so C/C++ keeps rule-based parsing. To make one: CMake with "
+    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON; Make with bear -- make; Meson writes it in its build directory. "
+    "Put it at the repository root or under build/, or name it in TRIGPOINT_COMPDB",
+)
 
 
 def _cmake_inputs_mtime(root: Path) -> float:
@@ -126,8 +135,12 @@ def _cmake_inputs_mtime(root: Path) -> float:
 FAILED_MARK = "cmake-configure-failed.txt"
 
 
-NEEDS_ASK = ("仓库里没有 compile_commands.json。点“重试”或运行 trigpoint precise，会用 CMake 配置项目来生成它"
-             "（会执行这个项目的 CMake 脚本，所以每个仓库第一次都要你点一下）")
+NEEDS_ASK = (  # (Chinese, English)
+    "仓库里没有 compile_commands.json。点“重试”或运行 trigpoint precise，会用 CMake 配置项目来生成它"
+    "（会执行这个项目的 CMake 脚本，所以每个仓库第一次都要你点一下）",
+    "The repository has no compile_commands.json. Click \u201cRetry\u201d or run trigpoint precise to make one by "
+    "configuring the project with CMake (that runs this project's CMake scripts, so each repository asks you once)",
+)
 
 
 def compdb_for(root: Path, state_dir: Path, progress=None, allow_cmake: bool = True) -> tuple[Path, str]:
@@ -137,7 +150,7 @@ def compdb_for(root: Path, state_dir: Path, progress=None, allow_cmake: bool = T
     env = os.environ.get("TRIGPOINT_COMPDB")
     db = find_compdb(root)
     if env and db is None:  # asked for explicitly: don't fall back to anything else
-        raise PreciseError(f"TRIGPOINT_COMPDB 指向的 {env} 里没有 compile_commands.json")
+        raise PreciseError(tr(f"TRIGPOINT_COMPDB 指向的 {env} 里没有 compile_commands.json", f"No compile_commands.json in {env}, which TRIGPOINT_COMPDB names"))
     if db is not None:
         return db, "existing"
     if (root / "CMakeLists.txt").is_file() and os.environ.get("TRIGPOINT_CMAKE", "1") not in ("0", "false", "no"):
@@ -146,7 +159,7 @@ def compdb_for(root: Path, state_dir: Path, progress=None, allow_cmake: bool = T
         if not allow_cmake:  # a background start: reuse what an earlier, asked-for configure made
             if cached.is_file():
                 return cached, "cmake"
-            raise PreciseError(failed.read_text() if failed.is_file() else NEEDS_ASK)
+            raise PreciseError(failed.read_text() if failed.is_file() else tr(*NEEDS_ASK))
         failed.unlink(missing_ok=True)  # asked for: retry a failed configure too
         inputs = _cmake_inputs_mtime(root)
         if cached.is_file() and cached.stat().st_mtime >= inputs:
@@ -156,11 +169,11 @@ def compdb_for(root: Path, state_dir: Path, progress=None, allow_cmake: bool = T
         except PreciseError as e:
             shutil.rmtree(build, ignore_errors=True)  # no half-written CMakeCache.txt for the next try
             state_dir.mkdir(parents=True, exist_ok=True)
-            failed.write_text(str(e) + "（点“重试”或运行 trigpoint precise 时会重新配置）")
+            failed.write_text(str(e) + tr("（点“重试”或运行 trigpoint precise 时会重新配置）", " (configured again on Retry or trigpoint precise)"))
             raise
         failed.unlink(missing_ok=True)
         return db, "cmake"
-    raise PreciseError(NO_COMPDB)
+    raise PreciseError(tr(*NO_COMPDB))
 
 
 def _repo_rel(f: Path, root: Path) -> str | None:
@@ -179,7 +192,7 @@ def filter_compdb(root: Path, db: Path, out: Path, files: set[str] | None = None
     try:
         entries = json.loads(db.read_text())
     except (OSError, ValueError) as e:
-        raise PreciseError(f"读不了 {db}：{e}") from e
+        raise PreciseError(tr(f"读不了 {db}：{e}", f"Cannot read {db}: {e}")) from e
     keep, seen = [], set()
     for e in entries if isinstance(entries, list) else []:
         if not isinstance(e, dict) or "file" not in e:
@@ -226,10 +239,10 @@ def run(root: Path, work: Path, state_dir: Path, progress=None,
     filtered = work / "compile_commands.json"
     n = filter_compdb(root, db, filtered, files)
     if n == 0:
-        raise PreciseError(f"{db} 里没有仓库内的 C/C++ 源文件")
+        raise PreciseError(tr(f"{db} 里没有仓库内的 C/C++ 源文件", f"{db} lists no C/C++ source inside the repository"))
     out = work / "clang.scip"
     if progress:
-        progress(f"scip-clang：{n} 个编译单元")
+        progress(tr(f"scip-clang：{n} 个编译单元", f"scip-clang: {n} compilation units"))
     try:
         proc = subprocess.run(
             [str(exe), f"--compdb-path={filtered}", f"--index-output-path={out}", "--no-progress-report",
@@ -237,10 +250,10 @@ def run(root: Path, work: Path, state_dir: Path, progress=None,
             cwd=root, capture_output=True, text=True, timeout=TIMEOUT, check=False,
         )
     except subprocess.TimeoutExpired as e:
-        raise PreciseError(f"scip-clang 超过 {TIMEOUT} 秒未完成") from e
+        raise PreciseError(tr(f"scip-clang 超过 {TIMEOUT} 秒未完成", f"scip-clang did not finish within {TIMEOUT} seconds")) from e
     text = (proc.stderr or "") + (proc.stdout or "")
     if proc.returncode != 0 or not out.exists():
         tail = [ln for ln in text.strip().splitlines() if ln.strip()][-4:]
-        raise PreciseError(" / ".join(tail)[:500] or f"scip-clang 退出码 {proc.returncode}")
+        raise PreciseError(" / ".join(tail)[:500] or tr(f"scip-clang 退出码 {proc.returncode}", f"scip-clang exit code {proc.returncode}"))
     info = {"compdb": source, "units": n, "failed_units": failed_units(text)}
     return [out], info

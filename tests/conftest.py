@@ -13,6 +13,8 @@ def sample_root() -> Path:
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("TRIGPOINT_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("TRIGPOINT_LANG", raising=False)  # nor the developer's language
+    monkeypatch.delenv("TRIGPOINT_AI_LANG", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)  # the developer's own key must not reach the agents under test
     monkeypatch.setenv("TRIGPOINT_PI", "bundled")  # never the developer's own pi
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi-agent"))  # nor their pi config

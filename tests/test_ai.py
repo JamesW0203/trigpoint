@@ -595,3 +595,22 @@ def test_a_file_switched_back_before_reindexing_is_shown_after_reindexing(sample
     assert len(claude.LOG) == 1  # nothing asked again
     assert r["notes"]["shop.payments.fees"]["summary"] == "shop.payments.fees 的摘要"
     assert "waive" not in {s["name"] for s in p.store.query("SELECT name FROM symbols WHERE module='shop.payments.fees'")}
+
+
+def test_switching_language_keeps_what_was_explained(sample_root, claude):
+    p = project_for(sample_root)
+    c = TestClient(create_app(p), base_url="http://127.0.0.1")
+    explain(p, "shop.api")
+    explain(p, "shop.models")
+    picked = p.store.ai_notes()["shop.api"]
+    assert c.post("/api/lang", json={"lang": "en"}, headers=H).json() == {"lang": "en"}
+    # nothing is asked again, and nothing disappears: the Chinese results stay until reopened
+    notes = p.store.ai_notes()
+    assert notes["shop.api"] == picked and "shop.models" in notes and len(claude.LOG) == 2
+    sym = c.get("/api/symbol/shop.api.checkout").json()
+    assert any(x["id"] == "shop.models.Base.save" and x["tier"] == "inferred" for x in sym["callees"])
+    # opening a module asks again, in English; a refresh then shows it and keeps the other one
+    r = follow(p, "shop.api")
+    assert r["state"] == "done" and len(claude.LOG) == 3 and "English" in claude.LOG[-1]["system"]
+    p.ai.refresh()
+    assert "shop.models" in p.store.ai_notes() and "shop.api" in p.store.ai_notes()

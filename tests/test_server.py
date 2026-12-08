@@ -52,6 +52,18 @@ def test_module_symbol_search(sample_root):
     assert c.get("/api/source/nope.py").status_code == 404
 
 
+def test_language_switch(sample_root):
+    c = client_for(sample_root)
+    assert c.get("/api/status").json()["lang"] == "zh"
+    assert c.post("/api/lang", json={"lang": "en"}).status_code == 403  # the page's header is required
+    h = {"X-Trigpoint": "1"}
+    assert c.post("/api/lang", json={"lang": "fr"}, headers=h).status_code == 400
+    assert c.post("/api/lang", json={"lang": "en"}, headers=h).json() == {"lang": "en"}
+    assert c.get("/api/status").json()["lang"] == "en"
+    from trigpoint.ai import prompts
+    assert prompts.output_language() == "English"  # AI summaries follow (and are cached per language)
+
+
 def test_posts_need_header_and_agent_needs_key(sample_root):
     c = client_for(sample_root)
     assert c.post("/api/agent/consent").status_code == 403
@@ -121,3 +133,17 @@ def test_top_level_code_is_a_block(tmp_path):
     ov = client_for(tmp_path).get("/api/overview").json()
     # script.py has no classes or functions: the map draws it as one block, and its calls start there
     assert any(e["source"] == "script#<top>" and e["target"] == "lib.helper" for e in ov["symbol_edges"])
+
+
+def test_a_language_set_on_the_command_line_reaches_a_running_server(sample_root, monkeypatch):
+    from trigpoint import config
+    project = Project(sample_root)
+    project.ensure_index()
+    refreshed = []
+    monkeypatch.setattr(project.ai, "refresh", lambda: refreshed.append(config.language()))
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    assert c.get("/api/status").json()["lang"] == "zh" and refreshed == []
+    config.set_language("en")  # what `trigpoint --lang en` does while the server runs
+    assert c.get("/api/status").json()["lang"] == "en" and refreshed == ["en"]  # the AI notes follow
+    c.get("/api/status")
+    assert refreshed == ["en"]  # once

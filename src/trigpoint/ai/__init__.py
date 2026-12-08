@@ -41,12 +41,19 @@ from trigpoint.ai import prompts
 from trigpoint.ai.llm import LLM, AuthError, ContentError, LLMError, model_override
 from trigpoint.backends import Backend
 from trigpoint.indexer.store import SCHEMA_VERSION, IndexStore
+from trigpoint.i18n import tr
 
-WHAT_IS_SENT = (
+WHAT_IS_SENT = (  # (Chinese, English): tr(*WHAT_IS_SENT)
     "AI 解释只在你选中或点开一个模块（或在问答里问到它）时才发送：这个文件的内容（最多约 6 万字符）、它的符号列表、"
     "静态分析没能确定的调用点及候选函数签名。选中一个目录时只发送它的结构、文件名、每个文件 docstring 的第一行和主要符号名，"
     "不发其余源码。"
-    "都通过 agent 后端（{backend}，模型 {model}）发给它的模型服务商，结果按内容缓存，没改过的不会再发。"
+    "都通过 agent 后端（{backend}，模型 {model}）发给它的模型服务商，结果按内容缓存，没改过的不会再发。",
+    "AI explanations are sent only when you select or open a module (or ask about it in Q&A): that file's content "
+    "(up to about 60k characters), its symbol list, and the call sites static analysis could not settle with their "
+    "candidate signatures. Selecting a directory sends only its structure, file names, the first docstring line of "
+    "each file and the main symbol names, no other source. "
+    "Everything goes through the agent backend ({backend}, model {model}) to its model provider; results are cached "
+    "by content, and nothing unchanged is sent again.",
 )
 
 SUMMARIZED_KINDS = ("class", "function", "method", "object")
@@ -179,7 +186,7 @@ class AiLayer:
             "available": self.available(),
             "backend": self.backend.label if self.backend else "",
             "model": self.model(),
-            "what_is_sent": WHAT_IS_SENT.format(backend=self.backend.label if self.backend else "?",
+            "what_is_sent": tr(*WHAT_IS_SENT).format(backend=self.backend.label if self.backend else "?",
                                                 model=self.model()),
             # the first request installs the agent if it isn't there (pi: ~200 MB)
             "runtime_note": runtime_note(self.backend) if self.backend and not self.backend.ready() else "",
@@ -187,7 +194,7 @@ class AiLayer:
         }
 
     def _login_hint(self) -> str:
-        return (self.backend.login_hint() if self.backend else "") or "agent 还没有登录模型服务商"
+        return (self.backend.login_hint() if self.backend else "") or tr("agent 还没有登录模型服务商", "the agent is not signed in to a model provider yet")
 
     # -- what is asked about -------------------------------------------------------
     def _target(self, ident: str) -> tuple[str, str]:
@@ -201,15 +208,16 @@ class AiLayer:
             raise KeyError(ident)
         return (sym["id"] if sym["kind"] == "module" else sym["module"]), "module"
 
-    def _module_key(self, mod: dict) -> tuple[str, str] | None:
-        """(cache key, source) for the module's file as it is now."""
-        try:
-            text = (self.root / mod["file"]).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return None
+    def _module_key(self, mod: dict, lang: str | None = None, text: str | None = None) -> tuple[str, str] | None:
+        """(cache key, source) for the module's file as it is now (``text``: already read)."""
+        if text is None:
+            try:
+                text = (self.root / mod["file"]).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return None
         # keyed by path + content + index schema: a schema bump (new naming rules) re-asks, since
         # the cached symbol ids, picks and links would no longer match; plain re-indexing doesn't
-        return _sha("module", prompts.PROMPT_VERSION, str(SCHEMA_VERSION), prompts.output_language(),
+        return _sha("module", prompts.PROMPT_VERSION, str(SCHEMA_VERSION), prompts.output_language(lang),
                     mod["file"], text), text
 
     def _groups(self) -> dict[str, dict]:
@@ -225,10 +233,10 @@ class AiLayer:
         return groups
 
     @staticmethod
-    def _group_key(groups: dict[str, dict], gid: str) -> str:
+    def _group_key(groups: dict[str, dict], gid: str, lang: str | None = None) -> str:
         # by membership only, so a name doesn't change every time code inside is edited
         g = groups[gid]
-        return _sha("group", prompts.GROUP_PROMPT_VERSION, prompts.output_language(), g["full"],
+        return _sha("group", prompts.GROUP_PROMPT_VERSION, prompts.output_language(lang), g["full"],
                     *sorted(m["file"] for m in g["modules"]), "|",
                     *sorted(groups[c]["full"] for c in g["children"]))
 
@@ -240,7 +248,7 @@ class AiLayer:
         target, kind = self._target(ident)
         out = {"id": ident, "target": target, "kind": kind}
         if not self.available():
-            return {**out, "state": "off", "detail": "AI 解释被环境变量 TRIGPOINT_AI=0 关闭了" if globally_off() else ""}
+            return {**out, "state": "off", "detail": tr("AI 解释被环境变量 TRIGPOINT_AI=0 关闭了", "AI explanations are turned off by TRIGPOINT_AI=0") if globally_off() else ""}
         with self._jobs_lock:
             job = self._jobs.get(target)
         if job is not None and job["state"] == "running":
@@ -313,7 +321,7 @@ class AiLayer:
     def _client(self) -> LLM:
         with self._jobs_lock:
             if self._closed:  # shut down while this request was waiting (e.g. on a re-index)
-                raise LLMError("已停止")
+                raise LLMError(tr("已停止", "Stopped"))
             if self._llm is None:
                 self._llm = LLM(self.backend, self.root, size=CONCURRENCY)
             return self._llm
@@ -368,12 +376,12 @@ class AiLayer:
         if not b.ready():
             b.prepare_async()  # pi: fetch Node + pi the first time (~200 MB, once)
             while not b.ready() and b.preparing() and not self._closed:
-                say("准备 agent 运行环境：" + (b.runtime_snapshot().get("detail") or ""))
+                say(tr("准备 agent 运行环境：", "Preparing the agent runtime: ") + (b.runtime_snapshot().get("detail") or ""))
                 time.sleep(1)
         if self._closed:
-            raise LLMError("已停止")
+            raise LLMError(tr("已停止", "Stopped"))
         if not b.ready():
-            raise LLMError("agent 运行环境不可用：" + (b.runtime_snapshot().get("detail") or ""))
+            raise LLMError(tr("agent 运行环境不可用：", "The agent runtime is unavailable: ") + (b.runtime_snapshot().get("detail") or ""))
         if not b.has_credentials():
             raise AuthError(self._login_hint())
 
@@ -416,7 +424,7 @@ class AiLayer:
         mod = store.symbol(mid)
         got = self._module_key(mod) if mod else None
         if got is None:
-            raise LLMError(f"读不到 {mid} 的文件")
+            raise LLMError(tr(f"读不到 {mid} 的文件", f"Cannot read the file of {mid}"))
         key, source = got
         lines = source.split("\n")  # the index counts "\n" only (not \f, lone \r,  …)
         symbols = store.query("SELECT id, kind, name, line, end_line, loc, signature FROM symbols "
@@ -437,7 +445,7 @@ class AiLayer:
     def _name_group(self, llm: LLM, gid: str) -> tuple[str, dict]:
         groups = self._groups()
         if gid not in groups:
-            raise LLMError(f"目录 {gid} 已经不在了")
+            raise LLMError(tr(f"目录 {gid} 已经不在了", f"Directory {gid} is gone"))
         g = groups[gid]
         names = self.store.ai_notes()
         main: dict[str, list[str]] = {}
@@ -459,7 +467,7 @@ class AiLayer:
             if item.get("id") == gid and name:
                 return self._group_key(groups, gid), {"name": name, "model": llm.model,
                                                       "summary": prompts.clean_text(item.get("summary"), 300)}
-        raise ContentError("模型没有给这个目录起名")
+        raise ContentError(tr("模型没有给这个目录起名", "The model gave this directory no name"))
 
     # -- materialise -------------------------------------------------------------
     def _migrate(self) -> None:
@@ -470,9 +478,14 @@ class AiLayer:
             return  # nothing to do, or no index yet to match against: next refresh
         found: dict[str, str] = {}
         for m in self.store.query("SELECT id, file FROM symbols WHERE kind='module'"):
-            got = self._module_key(m)
-            if got and got[0] in old:
-                found[got[0]] = m["id"]
+            text = None
+            for lang in config.LANGS:  # whatever language Trigpoint speaks now
+                got = self._module_key(m, lang, text)
+                if not got:
+                    break
+                text = got[1]
+                if got[0] in old:
+                    found[got[0]] = m["id"]
         self.cache.file_under(found)
         self.cache.settle_untargeted()
 
@@ -484,22 +497,37 @@ class AiLayer:
                 self.store.replace_ai([], [])
                 return
             self._migrate()
-            # the current key of everything ever explained, then only those rows: old versions stay unread
-            keys: dict[str, tuple[str, str]] = {}  # key -> (kind, target)
+            # the current key of everything ever explained, then only those rows: old versions stay
+            # unread. In Trigpoint's language first; what was only explained in the other one shows
+            # in that one (its picks and links are the same in any language) until it is opened again
+            langs = [config.language(), *(x for x in config.LANGS if x != config.language())]
+            keys: dict[str, tuple[str, str, int]] = {}  # key -> (kind, target, rank of its language)
             for target in self.cache.targets("module"):
                 mod = self.store.symbol(target)
-                got = self._module_key(mod) if mod and mod["kind"] == "module" else None
-                if got:
-                    keys[got[0]] = ("module", target)
+                if not mod or mod["kind"] != "module":
+                    continue
+                text = None  # read once, keyed per language
+                for rank, lang in enumerate(langs):
+                    got = self._module_key(mod, lang, text)
+                    if not got:
+                        break
+                    text = got[1]
+                    keys.setdefault(got[0], ("module", target, rank))
             group_targets = self.cache.targets("group")
             if group_targets:
                 groups = self._groups()
                 for gid in group_targets:
                     if gid in groups:
-                        keys[self._group_key(groups, gid)] = ("group", gid)
+                        for rank, lang in enumerate(langs):
+                            keys.setdefault(self._group_key(groups, gid, lang), ("group", gid, rank))
             hits = self.cache.get_many(list(keys))
-            mod_hits = {keys[k][1]: v for k, v in hits.items() if keys[k][0] == "module"}
-            grp_hits = {keys[k][1]: v for k, v in hits.items() if keys[k][0] == "group"}
+            best: dict[tuple[str, str], tuple[int, dict]] = {}
+            for k, v in hits.items():
+                kind, target, rank = keys[k]
+                if (kind, target) not in best or rank < best[(kind, target)][0]:
+                    best[(kind, target)] = (rank, v)
+            mod_hits = {t: v for (kind, t), (_, v) in best.items() if kind == "module"}
+            grp_hits = {t: v for (kind, t), (_, v) in best.items() if kind == "group"}
             self._materialise(mod_hits, grp_hits)
 
     def _materialise(self, mod_hits: dict[str, dict], grp_hits: dict[str, dict]) -> None:
