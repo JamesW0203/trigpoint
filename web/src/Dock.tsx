@@ -53,7 +53,9 @@ export function useAutoHide(tucked: boolean, reveal?: unknown) {
       onFocus: (e: FocusEvent) => setTyping(holdsFocus(e.target as Element)),
       onBlur: (e: FocusEvent) => {
         const next = e.relatedTarget as Element | null;
-        if (!next || !e.currentTarget.contains(next) || !holdsFocus(next)) setTyping(false);
+        const left = !next || !e.currentTarget.contains(next);
+        if (left || !holdsFocus(next)) setTyping(false);
+        if (left) setRevealed(false); // slid out for a question: done once you click elsewhere
       },
     },
   };

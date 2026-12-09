@@ -360,7 +360,7 @@ export function AskPanel(props: AskProps) {
   );
 }
 
-function Conversation({ status, focus, draft, onDraftUsed, onStatus, onPick, picker }: AskProps & { picker: ReactNode }) {
+function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, onPick, picker }: AskProps & { picker: ReactNode }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [q, setQ] = useState("");
   const [atBottom, setAtBottom] = useState(true);
@@ -375,9 +375,10 @@ function Conversation({ status, focus, draft, onDraftUsed, onStatus, onPick, pic
   }, [draft, onDraftUsed]);
   useEffect(() => {
     // follow the answer while the reader is at the bottom; leave them be once they scroll up
+    // (and once more on coming back from another tab: hidden, the box had no height to follow)
     const el = scrollRef.current;
-    if (el && atBottom) el.scrollTop = el.scrollHeight;
-  }, [turns, atBottom]);
+    if (el && atBottom && !hidden) el.scrollTop = el.scrollHeight;
+  }, [turns, atBottom, hidden]);
   useEffect(() => {
     // the box grows with what is typed, up to a third of the panel
     const box = boxRef.current;

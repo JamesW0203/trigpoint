@@ -111,6 +111,7 @@ class ClaudeSession(Session):
             yield from self._prompt(message, timeout)
         finally:
             self._aborted = False  # an abort is for this prompt (or the one about to start), not later ones
+            self._settled = True  # returned: no turn of ours is in flight (it ended, or its process did)
 
     def _prompt(self, message: str, timeout: float) -> Iterator[dict]:
         if self._aborted:  # stopped before the question went out
@@ -122,7 +123,7 @@ class ClaudeSession(Session):
             self._settled = False
             self._write(proc, {"type": "user", "message": {"role": "user", "content": message}})
             if self._aborted:
-                self.abort()  # stopped while it was being sent: end the process that just got it
+                self.abort()  # stopped while it was being sent: interrupt the turn that just started
         except (OSError, BackendUnavailable) as e:
             yield {"type": "error", "message": tr(f"Claude Code 启动失败：{e}", f"Claude Code failed to start: {e}")}
             yield {"type": "done", "aborted": False}

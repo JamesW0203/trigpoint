@@ -480,8 +480,11 @@ def test_stop_cuts_off_a_claude_code_question(tmp_path, claude_cli):
     assert s.proc is None and not llm._idle
 
 
-def test_stopping_claude_code_interrupts_it_and_keeps_the_conversation(tmp_path, claude_cli):
+def test_stopping_claude_code_interrupts_it_and_keeps_the_conversation(tmp_path, claude_cli, monkeypatch):
     import time
+
+    from trigpoint.backends import claude_code
+    monkeypatch.setattr(claude_code, "KILL_AFTER", 0.5)
 
     s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
     try:
@@ -499,6 +502,13 @@ def test_stopping_claude_code_interrupts_it_and_keeps_the_conversation(tmp_path,
         after = list(s.prompt("go on", timeout=30))
         assert after[-1] == {"type": "done", "aborted": False}
         assert s.proc.pid == pid  # the same Claude Code, so it still knows what was said
+        # the stop's fallback (end the process if it doesn't settle) is for that turn only
+        th = threading.Thread(target=lambda: list(s.prompt("hang again", timeout=30)))
+        th.start()
+        time.sleep(claude_code.KILL_AFTER + 0.5)
+        assert s.proc.pid == pid and s.proc.poll() is None
+        s.abort()
+        th.join(5)
     finally:
         s.close()
     assert len(read_log(claude_cli)) == 1
