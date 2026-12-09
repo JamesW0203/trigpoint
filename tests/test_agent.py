@@ -65,3 +65,25 @@ def test_a_box_selection_is_named_before_the_question():
     assert "2 blocks" in many and "`shop.api`, `shop.models`" in many
     huge = focus_note([f"m{i}" for i in range(100)])
     assert "100 blocks" in huge and "`m29`" in huge and "`m30`" not in huge and "70 more" in huge
+
+
+def test_picking_another_model_mid_answer_stops_it_and_restarts_with_the_pick(project):
+    import threading
+    import time
+
+    config.grant_consent(project.root)
+    events: list[dict] = []
+    t = threading.Thread(target=lambda: events.extend(project.agent.ask("hang until stopped")))
+    t.start()
+    while project.agent._session is None or project.agent._session.proc is None:
+        time.sleep(0.02)
+    old = project.agent._session.proc.proc
+    started = time.time()
+    project.choose_agent("pi", "zai/glm-6", "high")  # what the page's picker does
+    assert time.time() - started < 5  # it doesn't wait for the answer
+    t.join(10)
+    assert not t.is_alive() and events[-1] == {"type": "done", "aborted": True}
+    list(project.agent.ask("hi"))
+    argv = project.agent._session.argv
+    assert argv[argv.index("--model") + 1] == "zai/glm-6" and argv[argv.index("--thinking") + 1] == "high"
+    old.wait(10)  # the old pi was closed

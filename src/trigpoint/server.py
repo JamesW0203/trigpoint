@@ -19,7 +19,7 @@ from fastapi.responses import (
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from trigpoint import __version__, ai, config, graph
+from trigpoint import __version__, ai, backends, config, graph
 from trigpoint import precise
 from trigpoint.adapters.git_cli import GitCli
 from trigpoint.adapters.github_cli import GhPullRequests
@@ -44,12 +44,25 @@ NOT_BUILT = """<!doctype html><meta charset=utf-8><title>Trigpoint</title>
 <body style="font:15px system-ui;padding:40px;max-width:640px">
 <h2>Trigpoint 服务已启动，但前端没有打包</h2>
 <p>你装的是没有前端产物的源码版本。在仓库里运行 <code>cd web && npm install && npm run build</code>
-后重启即可。API 已可用：<a href="/api/status">/api/status</a></p></body>"""
+后重启即可。API 已可用：<a href="/api/status">/api/status</a></p>
+<h2>Trigpoint is running, but its web page was not built</h2>
+<p>This is a source install without the built page. In the repository run <code>cd web && npm install && npm run build</code>,
+then restart. The API works: <a href="/api/status">/api/status</a></p></body>"""
 
 
 class Ask(BaseModel):
     question: str
     focus: list[str] = []  # what is selected on the map: one block, or a box selection
+
+
+class Lang(BaseModel):
+    lang: str
+
+
+class Choose(BaseModel):
+    backend: str
+    model: str | None = None  # None: the agent's own default
+    effort: str | None = None
 
 
 class Explain(BaseModel):
@@ -80,6 +93,23 @@ class Project:
         if config.has_consent(self.root):
             self.agent.backend.prepare_async()  # pi: no-op once Node + pi are installed
         self._reindex_lock = threading.Lock()
+        self._backends = {self.agent.backend.name: self.agent.backend}  # one each: they cache what they probed
+        self._choose_lock = threading.Lock()
+
+    def backend(self, name: str) -> backends.Backend:
+        if name not in self._backends:
+            self._backends[name] = backends.make(name)
+        return self._backends[name]
+
+    def choose_agent(self, name: str, model: str | None, effort: str | None) -> None:
+        """The user picked an agent, model and effort: the Q&A and the AI layer move to it now."""
+        with self._choose_lock:
+            backend = self.backend(name)
+            config.choose_agent(name, model, effort)
+            self.agent.use(backend)  # a new model or effort needs a new session too
+            self.ai.set_backend(backend)
+        if config.has_consent(self.root):
+            backend.prepare_async()
 
     def ensure_index(self, force: bool = False, progress=None) -> bool:
         """Re-index when any source file changed. Returns True if it re-indexed."""
@@ -159,11 +189,22 @@ def create_app(project: Project) -> FastAPI:
     # Only answer to localhost names (guards against DNS rebinding).
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"])
 
+    shown_lang = [config.language()]
+
+    def follow_language() -> None:
+        """After a language change (the page's switch, or `trigpoint --lang` while this runs), the
+        map's AI notes follow it. (Not the agent's sign-in check: re-running it would hold status
+        requests up while pi starts; a message it gave keeps its language until the next check.)"""
+        if config.language() != shown_lang[0]:
+            shown_lang[0] = config.language()
+            project.ai.refresh()
+
     @app.get("/api/status")
     def status():
+        follow_language()
         return {"version": __version__, "root": str(project.root), "name": project.root.name,
                 "summary": project.store.summary(), "agent": project.agent.status(),
-                "precise": project.precise.status(), "ai": project.ai.status()}
+                "precise": project.precise.status(), "ai": project.ai.status(), "lang": config.language()}
 
     @app.post("/api/agent/recheck")
     def agent_recheck(request: Request):
@@ -171,6 +212,26 @@ def create_app(project: Project) -> FastAPI:
         _require_local_header(request)  # it starts pi processes: not for other pages to trigger
         project.agent.forget_auth()
         return {"agent": project.agent.status()}
+
+    @app.get("/api/agent/catalog")
+    def agent_catalog(backend: str, request: Request):
+        """What can be picked for one agent: its models and efforts, and what was picked last."""
+        _require_local_header(request)  # it starts the agent to ask it: not for other pages to trigger
+        if backend not in backends.NAMES:
+            raise HTTPException(404, "unknown agent")
+        b = project.backend(backend)
+        return {"backend": backend, "ready": b.ready(), "detail": b.runtime_snapshot().get("detail") or "",
+                "catalog": b.catalog() if b.ready() else {"models": [], "efforts": list(b.efforts),
+                                                          "default_effort": b.default_effort},
+                "chosen": config.agent_pick(backend)}
+
+    @app.post("/api/agent/choose")
+    def agent_choose(body: Choose, request: Request):
+        _require_local_header(request)
+        if body.backend not in backends.NAMES:
+            raise HTTPException(400, "unknown agent")
+        project.choose_agent(body.backend, (body.model or "").strip() or None, (body.effort or "").strip() or None)
+        return {"agent": project.agent.status(), "ai": project.ai.status()}
 
     @app.get("/api/overview")
     def overview(base: str = ""):
@@ -264,6 +325,16 @@ def create_app(project: Project) -> FastAPI:
             return project.ai.explain(body.id, again=body.again)
         except KeyError:
             raise HTTPException(404, f"unknown id {body.id}") from None
+
+    @app.post("/api/lang")
+    def set_lang(request: Request, body: Lang):
+        """The page's 中/EN switch: one language for the page, the messages, the command line and AI summaries."""
+        _require_local_header(request)
+        if body.lang not in config.LANGS:
+            raise HTTPException(400, f"lang must be one of {', '.join(config.LANGS)}")
+        config.set_language(body.lang)
+        follow_language()
+        return {"lang": config.language()}
 
     @app.post("/api/precise/enable")
     def precise_enable(request: Request):

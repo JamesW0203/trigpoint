@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+from trigpoint.i18n import tr
+
 ChangeStatus = Literal["added", "modified", "deleted"]
 
 
@@ -14,7 +16,7 @@ class WorkspaceError(Exception):
 
 class NotARepository(WorkspaceError):
     def __init__(self) -> None:
-        super().__init__("这个目录不在 git 仓库里，没有分支可切，也没有可对比的版本")
+        super().__init__(tr("这个目录不在 git 仓库里，没有分支可切，也没有可对比的版本", "This folder is not in a git repository: there are no branches to switch to and no versions to compare"))
 
 
 class UncommittedChanges(WorkspaceError):
@@ -22,8 +24,9 @@ class UncommittedChanges(WorkspaceError):
 
     def __init__(self, files: list[str]) -> None:
         self.files = files
-        shown = "、".join(files[:5]) + (f" 等 {len(files)} 个文件" if len(files) > 5 else "")
-        super().__init__(f"有没提交的改动：{shown}。先提交或 stash，再切换分支")
+        more = len(files) > 5
+        shown = tr("、", ", ").join(files[:5]) + (tr(f" 等 {len(files)} 个文件", f" and more, {len(files)} files") if more else "")
+        super().__init__(tr(f"有没提交的改动：{shown}。先提交或 stash，再切换分支", f"Uncommitted changes: {shown}. Commit or stash them before switching branches"))
 
 
 class PullRequestsUnavailable(WorkspaceError):

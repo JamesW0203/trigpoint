@@ -46,11 +46,11 @@ export interface Geo {
 }
 
 /** The levels, far to near. A level shows the blocks of its rank and frames everything above. */
-export const LEVELS = [
-  { name: "目录", sub: "顶层目录和它们之间的依赖" },
-  { name: "文件", sub: "文件之间谁调谁" },
-  { name: "函数", sub: "文件拆成类和函数" },
-  { name: "代码", sub: "每个函数的真实代码" },
+export const LEVELS: { name: [string, string]; sub: [string, string] }[] = [
+  { name: ["目录", "Folders"], sub: ["顶层目录和它们之间的依赖", "Top folders and how they depend"] },
+  { name: ["文件", "Files"], sub: ["文件之间谁调谁", "Which file calls which"] },
+  { name: ["函数", "Functions"], sub: ["文件拆成类和函数", "Files split into classes and functions"] },
+  { name: ["代码", "Code"], sub: ["每个函数的真实代码", "The real code of each function"] },
 ];
 export const MAX_LEVEL = LEVELS.length;
 /** the closest zoom of the map */

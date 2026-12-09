@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type BranchInfo, type ChangeStatus, type ComparisonInfo, type PullRequestInfo, type WorkspaceInfo } from "./api";
-import { ancestors, buildTree, CHANGE_LABEL, treeChanges, type TreeNode } from "./changes";
+import { ancestors, buildTree, changeLabel, treeChanges, type TreeNode } from "./changes";
+import { t } from "./i18n";
 
 const LETTER: Record<ChangeStatus, string> = { added: "A", modified: "M", deleted: "D" };
 
 function ago(unix: number): string {
   const s = Date.now() / 1000 - unix;
-  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} 分钟前`;
-  if (s < 86400) return `${Math.round(s / 3600)} 小时前`;
-  if (s < 86400 * 60) return `${Math.round(s / 86400)} 天前`;
-  return `${Math.round(s / 86400 / 30)} 个月前`;
+  if (s < 3600) { const n = Math.max(1, Math.round(s / 60)); return t(`${n} 分钟前`, `${n} min ago`); }
+  if (s < 86400) { const n = Math.round(s / 3600); return t(`${n} 小时前`, `${n} h ago`); }
+  if (s < 86400 * 60) { const n = Math.round(s / 86400); return t(`${n} 天前`, `${n} days ago`); }
+  const n = Math.round(s / 86400 / 30);
+  return t(`${n} 个月前`, `${n} months ago`);
 }
 
 /* ---- a filterable list in a popover, like VS Code's quick pick ---------------------------- */
@@ -64,9 +66,9 @@ function QuickPick({ placeholder, items, error, onPick, onClose }: {
       {error ? (
         <div className="qp-note error">{error}</div>
       ) : items === null ? (
-        <div className="qp-note muted">加载中…</div>
+        <div className="qp-note muted">{t("加载中…", "Loading…")}</div>
       ) : !shown.length ? (
-        <div className="qp-note muted">没有匹配的</div>
+        <div className="qp-note muted">{t("没有匹配的", "No matches")}</div>
       ) : (
         <ul>
           {shown.map((it, i) => (
@@ -186,15 +188,15 @@ export function Explorer(props: Props) {
       label: b.name,
       detail: `${b.subject} · ${ago(b.updated_at)}`,
       current: !forCompare && !b.remote && b.name === workspace?.branch,
-      group: b.remote ? "远程分支" : "本地分支",
+      group: b.remote ? t("远程分支", "Remote branches") : t("本地分支", "Local branches"),
     }));
   const prItems: PickItem[] | null =
     prs &&
     prs.map((p) => ({
       key: String(p.number),
       label: `#${p.number} ${p.title}`,
-      detail: `${p.head} → ${p.base} · ${p.author}${p.from_fork ? " · 来自 fork" : ""}`,
-      hint: p.draft ? "草稿" : undefined,
+      detail: `${p.head} → ${p.base} · ${p.author}${p.from_fork ? t(" · 来自 fork", " · from a fork") : ""}`,
+      hint: p.draft ? t("草稿", "draft") : undefined,
     }));
 
   const repo = workspace?.repository;
@@ -203,13 +205,16 @@ export function Explorer(props: Props) {
       {repo && (
         <div className="ex-section ex-git">
           <div className="ex-row">
-            <button className="ex-branch" disabled={!!busy} onClick={() => open("branch")} title="切换分支（在你的仓库里执行 git switch）">
+            <button className="ex-branch" disabled={!!busy} onClick={() => open("branch")} title={t("切换分支（在你的仓库里执行 git switch）", "Switch branch (runs git switch in your repository)")}>
               <span className="ex-branch-icon">⎇</span>
-              <span className="ex-branch-name">{workspace.branch ?? `${workspace.commit}（游离 HEAD）`}</span>
+              <span className="ex-branch-name">{workspace.branch ?? `${workspace.commit}${t("（游离 HEAD）", " (detached HEAD)")}`}</span>
               <span className="muted">▾</span>
             </button>
             {workspace.uncommitted.length > 0 && (
-              <span className="ex-dirty" title={`没提交的改动：\n${workspace.uncommitted.join("\n")}\n\n有这些改动时不能切换分支。`}>
+              <span className="ex-dirty" title={t(
+                  `没提交的改动：\n${workspace.uncommitted.join("\n")}\n\n有这些改动时不能切换分支。`,
+                  `Uncommitted changes:\n${workspace.uncommitted.join("\n")}\n\nBranches cannot be switched while they are there.`,
+                )}>
                 ● {workspace.uncommitted.length}
               </span>
             )}
@@ -217,10 +222,13 @@ export function Explorer(props: Props) {
           {comparison ? (
             <div className="ex-compare">
               <div className="ex-compare-head">
-                <span className="ex-compare-label" title={`${compareLabel ?? ""}\n${comparison.head} 对比 ${comparison.base}（从分叉点 ${comparison.merge_base} 算起，含没提交的改动）`}>
+                <span className="ex-compare-label" title={`${compareLabel ?? ""}\n` + t(
+                  `${comparison.head} 对比 ${comparison.base}（从分叉点 ${comparison.merge_base} 算起，含没提交的改动）`,
+                  `${comparison.head} against ${comparison.base} (from the fork point ${comparison.merge_base}, uncommitted changes included)`,
+                )}>
                   {compareLabel}
                 </span>
-                <button className="ex-x" title="结束对比" onClick={props.onStopCompare}>
+                <button className="ex-x" title={t("结束对比", "Stop comparing")} onClick={props.onStopCompare}>
                   ✕
                 </button>
               </div>
@@ -228,27 +236,27 @@ export function Explorer(props: Props) {
                 <span className="chg-text-added">+{counts.added}</span>
                 <span className="chg-text-modified">~{counts.modified}</span>
                 <span className="chg-text-deleted">−{counts.deleted}</span>
-                <span className="muted">个文件 · 对比 {comparison.base}</span>
+                <span className="muted">{t(`个文件 · 对比 ${comparison.base}`, `files · against ${comparison.base}`)}</span>
               </div>
               <label className="ex-only">
                 <input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} />
-                只看改动的文件
+                {t("只看改动的文件", "Only changed files")}
               </label>
             </div>
           ) : (
             <div className="ex-row ex-actions">
-              <button disabled={!!busy} onClick={() => open("compare-pr")} title="列出 GitHub 上打开的 PR（用你本机 gh 的登录）">
-                对比 PR…
+              <button disabled={!!busy} onClick={() => open("compare-pr")} title={t("列出 GitHub 上打开的 PR（用你本机 gh 的登录）", "List the open PRs on GitHub (with your local gh login)")}>
+                {t("对比 PR…", "Compare PR…")}
               </button>
-              <button disabled={!!busy} onClick={() => open("compare-branch")} title="当前代码和另一个分支比">
-                对比分支…
+              <button disabled={!!busy} onClick={() => open("compare-branch")} title={t("当前代码和另一个分支比", "Compare the current code with another branch")}>
+                {t("对比分支…", "Compare branch…")}
               </button>
             </div>
           )}
           {busy && <div className="ex-busy"><i className="spinner" />{busy}</div>}
           {picker === "branch" && (
             <QuickPick
-              placeholder="切换到哪个分支？输入名字筛选"
+              placeholder={t("切换到哪个分支？输入名字筛选", "Switch to which branch? Type to filter")}
               items={branchItems(false)}
               error={pickError}
               onClose={close}
@@ -260,19 +268,19 @@ export function Explorer(props: Props) {
           )}
           {picker === "compare-branch" && (
             <QuickPick
-              placeholder="当前代码和哪个分支比？（合并到的那个，比如 main）"
+              placeholder={t("当前代码和哪个分支比？（合并到的那个，比如 main）", "Compare with which branch? (the one it merges into, e.g. main)")}
               items={branchItems(true)}
               error={pickError}
               onClose={close}
               onPick={(name) => {
                 close();
-                props.onCompare(name, `对比分支 ${name}`);
+                props.onCompare(name, t(`对比分支 ${name}`, `Compare with ${name}`));
               }}
             />
           )}
           {picker === "compare-pr" && (
             <QuickPick
-              placeholder="看哪个 PR？会切换到它的分支"
+              placeholder={t("看哪个 PR？会切换到它的分支", "Which PR? Trigpoint switches to its branch")}
               items={prItems}
               error={pickError}
               onClose={close}
@@ -286,11 +294,11 @@ export function Explorer(props: Props) {
         </div>
       )}
       <div className="ex-title">
-        <span>文件</span>
+        <span>{t("文件", "Files")}</span>
         {workspace && <span className="muted">{workspace.files.length}</span>}
       </div>
       <div className="ex-tree" role="tree">
-        {!workspace && <div className="qp-note muted">加载中…</div>}
+        {!workspace && <div className="qp-note muted">{t("加载中…", "Loading…")}</div>}
         {visible.map(({ node, depth }) => {
           const s = status.get(node.path);
           const from = renamedFrom.get(node.path);
@@ -304,7 +312,7 @@ export function Explorer(props: Props) {
               role="treeitem"
               className={`ex-item ${selected.has(node.path) ? "on" : ""} ${s ? `chg-text-${s}` : ""} ${s === "deleted" && !node.dir ? "ex-gone" : ""}`}
               style={{ paddingLeft: 8 + depth * 12 }}
-              title={[node.path, from && `重命名自 ${from}`, s && CHANGE_LABEL[s]].filter(Boolean).join("\n")}
+              title={[node.path, from && t(`重命名自 ${from}`, `renamed from ${from}`), s && changeLabel(s)].filter(Boolean).join("\n")}
               onClick={() => {
                 if (node.dir && !onlyChanged) toggle(node.path);
                 onOpen(node.path, node.dir);

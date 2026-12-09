@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from trigpoint.adapters.git_cli import GitCli, _unquote
-from trigpoint.adapters.github_cli import NO_GH, GhPullRequests
+from trigpoint.adapters.github_cli import GhPullRequests, no_gh
 from trigpoint.server import Project, create_app
 from trigpoint.workspace.model import (
     Comparison,
@@ -280,7 +280,7 @@ def test_without_gh_pull_requests_say_how_to_get_them(repo, tmp_path, monkeypatc
         GhPullRequests(repo).list()
     _, c = client_for(repo)
     r = c.get("/api/pull-requests")
-    assert r.status_code == 503 and r.json()["detail"] == NO_GH
+    assert r.status_code == 503 and r.json()["detail"] == no_gh()
 
 
 def test_gh_failures_reach_the_page(repo, tmp_path, monkeypatch):

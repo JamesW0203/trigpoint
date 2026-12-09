@@ -24,7 +24,10 @@ trigpoint index [PATH] [--json]   # 只建索引
 trigpoint setup-agent             # 本机没有 pi 时提前装好内置的 Node.js + pi（不装也行，开启问答时会自动装）
 trigpoint precise [PATH]          # 开启 SCIP 精确解析并立即跑一次（之后每次启动自动在后台跑）
 trigpoint doctor                  # 检查环境
+trigpoint --lang en               # 换成英文（zh 换回中文），会记住
 ```
+
+**中英双语。** 页面右上角的“中 / EN”和 `--lang` 是同一个设置：页面、后端提示、命令行输出和 AI 摘要一起换语言，存在 `~/.trigpoint/config.json`，默认中文；环境变量 `TRIGPOINT_LANG` 优先。AI 摘要按语言分别缓存：换语言后，已经解释过的模块先照旧显示原来那种语言的摘要（AI 选定的调用和推断边不受影响），点开时才用新语言重写，切回去不用重写。问答按你提问用的语言回答。
 
 `trig` 是 `trigpoint` 的短别名。
 
@@ -136,26 +139,27 @@ AI 只在你明确要它的时候才工作，一次只做一件事：
   详情面板里每条 AI 推断边下面都列出依据：文件和行号、那一行代码、AI 给的理由、其他候选。静态分析的边、解析率都不会被改动。
 - **选中一个目录**（点目录框）：AI 给它起一个说明用途的昵称，地图上昵称和路径一起显示（例如“订单与支付 payments”），附一句话说明。起名只看目录结构、文件名、每个文件的 docstring 第一行和主要符号名，**不发源码**，所以很快；子目录已经起过名的，父目录会参考。
 
-缩放和切换层级不会触发任何请求，也不做预取。结果按**内容哈希**缓存在 `~/.trigpoint/projects/<仓库>/ai.db`：文件不变就不会再问，改了哪个文件，下次点开时只重问那一个；目录昵称只跟目录里有哪些文件和子目录有关，不会因为改代码而变来变去。重启后看过的内容直接从缓存显示。旧版本全量跑出来的模块解释会在第一次启动时认领回来（读一遍文件，只做一次），不用重新花钱；内容已经改了的也留着，文件改回去（比如切回原来的分支）时直接复用。失败的请求在 AI 栏里显示原因，点“重试”再问。花费和额度完全由你的 agent 管：请求算在 pi 或 Claude Code 自己的登录上（API key、订阅或 coding plan 的额度、服务商的消费上限），Trigpoint 不估价、不设上限。第一次用之前会说明会发送什么，确认一次（和问答共用）。
+缩放和切换层级不会触发任何请求，也不做预取。结果按**内容哈希**缓存在 `~/.trigpoint/projects/<仓库>/ai.db`：文件不变就不会再问，改了哪个文件，下次点开时只重问那一个；目录昵称只跟目录里有哪些文件和子目录有关，不会因为改代码而变来变去。重启后看过的内容直接从缓存显示。旧版本全量跑出来的模块解释会在第一次启动时认领回来（读一遍文件，只做一次），不用重新花钱；内容已经改了的也留着，文件改回去（比如切回原来的分支）时直接复用。失败的请求在 AI 栏里显示原因，点“重试”再问。花费和额度完全由你的 agent 管：请求算在 pi、Claude Code 或 Codex 自己的登录上（API key、订阅或 coding plan 的额度、服务商的消费上限），Trigpoint 不估价、不设上限。第一次用之前会说明会发送什么，确认一次（和问答共用）。
 
-**谁来回答。** AI 解释和问答用同一个 agent 后端（默认 pi，也可以是 Claude Code，见下面的“Agent 后端”），模型和登录都跟问答一致。每个问题是一次全新的对话：agent 只拿到一个“提交”工具（`tp_submit_module` 或 `tp_submit_groups`，参数就是答案的 JSON schema）。工具先按 schema 检查答案：不合格（比如被长度上限截断）就作为工具错误退回给模型重写，连续 3 次不合格就算这次失败；合格就马上结束这次对话，不多花一轮。agent 进程放在一个小进程池里（5 分钟没有新请求就关掉，下次点开时再启动）：一个进程同时只能跑一个对话，所以池子大小就是能同时解释几个模块，默认 4（`TRIGPOINT_AI_CONCURRENCY`），你连着点开好几个模块时它们并行生成；问答另有自己的进程。默认和问答用同一个模型，`TRIGPOINT_AI_MODEL` 或 `config.json` 里的 `ai_model` 可以单独换（用后端自己的写法，pi 是 `provider/model`，Claude Code 是 `claude-sonnet-5-5` 这样的 id）；思考强度默认 low（`TRIGPOINT_AI_THINKING`）。输出语言默认简体中文（`TRIGPOINT_AI_LANG`）。`TRIGPOINT_AI=0` 在所有仓库关闭这个功能。
+**谁来回答。** AI 解释和问答用同一个 agent 后端（默认 pi，也可以是 Claude Code 或 Codex，见下面的“Agent 后端”），模型和登录都跟问答一致。每个问题是一次全新的对话：agent 只拿到一个“提交”工具（`tp_submit_module` 或 `tp_submit_groups`，参数就是答案的 JSON schema）。工具先按 schema 检查答案：不合格（比如被长度上限截断）就作为工具错误退回给模型重写，连续 3 次不合格就算这次失败；合格就马上结束这次对话，不多花一轮。agent 进程放在一个小进程池里（5 分钟没有新请求就关掉，下次点开时再启动）：一个进程同时只能跑一个对话，所以池子大小就是能同时解释几个模块，默认 4（`TRIGPOINT_AI_CONCURRENCY`），你连着点开好几个模块时它们并行生成；问答另有自己的进程。默认和问答用同一个模型，`TRIGPOINT_AI_MODEL` 或 `config.json` 里的 `ai_model` 可以单独换（用后端自己的写法，pi 是 `provider/model`，Claude Code 是 `opus` 或 `claude-sonnet-5-5` 这样的 id，Codex 是它列出的模型 id）；思考强度默认 low（`TRIGPOINT_AI_THINKING`），不跟问答框上选的 effort 走，摘要求快。输出语言跟随 Trigpoint 的语言（中 / EN），`TRIGPOINT_AI_LANG` 可以单独指定。`TRIGPOINT_AI=0` 在所有仓库关闭这个功能。
 
 **发送什么。** 只发你点开的那个模块的文件内容（单个文件最多约 6 万字符）、它的符号列表、没能确定的调用点所在行和候选函数的签名；目录起名只发结构、文件名、docstring 第一行和符号名。整个仓库不会被批量发送。
 
 ## Agent 后端
 
-所有发给模型的东西（问答、AI 解释）都走一个可插拔的 agent 后端，接口在 `src/trigpoint/backends/`。用 `TRIGPOINT_AGENT`（或 `config.json` 里的 `agent_backend`）选：
+所有发给模型的东西（问答、AI 解释）都走一个可插拔的 agent 后端，接口在 `src/trigpoint/backends/`。在页面“问答”页最上面一排选：**agent**（pi / Claude Code / Codex）、**模型**（列出这个 agent 能用的模型，选“默认”就用它自己的默认模型，“其他模型…”可以手填任意 id）和 **effort**（思考强度，只列这个模型支持的档位）。改了立刻生效，问答和 AI 解释一起切过去，当前对话结束重开；选择记在 `~/.trigpoint/config.json` 的 `agent` 里，每个 agent 各记各的模型和 effort，切回来还是上次的选择。
 
 | 后端 | 怎么接 | 模型和登录 |
 |---|---|---|
 | `pi`（默认） | `pi --mode rpc` 子进程；Trigpoint 的工具通过一个 pi 扩展注册进去 | 你自己的 pi：它的配置、登录和默认模型，见下面“问答” |
-| `claude-code` | `claude -p` 的 stream-json 模式常驻进程；Trigpoint 的工具作为一个 MCP 服务（`python -m trigpoint.mcp_server`）接进去 | Claude Code 自己的登录和默认模型；想让 Trigpoint 用别的模型，设 `TRIGPOINT_CLAUDE_MODEL`。`claude` 不在 PATH 上时用 `TRIGPOINT_CLAUDE` 指定 |
+| `claude-code` | `claude -p` 的 stream-json 模式常驻进程；Trigpoint 的工具作为一个 MCP 服务（`python -m trigpoint.mcp_server`）接进去 | Claude Code 自己的登录和默认模型；模型列表是 `opus` / `sonnet` / `haiku`，effort 是 low 到 max。`claude` 不在 PATH 上时用 `TRIGPOINT_CLAUDE` 指定 |
+| `codex` | `codex app-server`（JSON-RPC）常驻进程，每个对话一个临时线程；工具同样走那个 MCP 服务 | Codex 自己的登录（`codex login`）、服务商和默认模型；模型和 effort 列表来自 Codex 按你账号给的 `model/list`。`brew install --cask codex` 或 `npm i -g @openai/codex`；`codex` 不在 PATH 上时用 `TRIGPOINT_CODEX` 指定 |
 
-工具只定义一次（`agent_tools.py`），两个后端拿到的是同一份。两个后端都被锁死在这些工具上：pi 自带的 bash/edit/write/read、扩展、MCP、skills 都关掉；Claude Code 用 `--tools ""` 关掉全部内置工具、`--strict-mcp-config` 只加载 Trigpoint 的 MCP 服务、在一个空目录里运行（被分析仓库的 `CLAUDE.md`、设置、hooks 都不会加载），并关掉你自己的全局 `CLAUDE.md` 和自动记忆，不让它们跟着每个问题发出去。用户级设置仍然读取，所以你给 Claude Code 装的插件和 hooks 仍然生效，Claude Code 也会在系统提示前面加上它自己的一段开头。以后加 OpenCode 之类，只要在 `backends/` 里写一个 `Backend` 和 `Session`。
+工具只定义一次（`agent_tools.py`），各个后端拿到的是同一份。它们都被锁死在这些工具上：pi 自带的 bash/edit/write/read、扩展、MCP、skills 都关掉；Claude Code 用 `--tools ""` 关掉全部内置工具、`--strict-mcp-config` 只加载 Trigpoint 的 MCP 服务、在一个空目录里运行（被分析仓库的 `CLAUDE.md`、设置、hooks 都不会加载），并关掉你自己的全局 `CLAUDE.md` 和自动记忆，不让它们跟着每个问题发出去。用户级设置仍然读取，所以你给 Claude Code 装的插件和 hooks 仍然生效，Claude Code 也会在系统提示前面加上它自己的一段开头。Codex 的每个线程都关掉 shell、看图、计划、目标、网页搜索、应用和插件这些自带工具，关掉 hooks、记忆和 skills 说明，停用你自己配的 MCP 服务，沙箱只读、从不批准任何操作，在空目录里运行（不读被分析仓库的 `AGENTS.md`）；它新近的模型会用“代码模式”，工具在一段 JavaScript 里调用（没有文件、网络和 shell），里面多出来的 `apply_patch` 会被只读沙箱拒绝。Codex 没有开关能不发你自己的全局 `~/.codex/AGENTS.md`，这一份会跟着发出去。以后加 OpenCode 之类，只要在 `backends/` 里写一个 `Backend` 和 `Session`，再在 `config.AGENTS` 里登记名字。
 
 ## 问答（agent）
 
-右侧“问答”页由 agent 后端驱动（默认 [pi](https://pi.dev)）。Trigpoint 在后台为问答常驻一个 agent 进程，同一个对话里可以连续追问，“新对话”会清空上下文。下面讲 pi 的情况；用 Claude Code 时装好 `claude`（`brew install --cask claude-code`）并登录即可。
+右侧“问答”页由 agent 后端驱动（默认 [pi](https://pi.dev)）。Trigpoint 在后台为问答常驻一个 agent 进程，同一个对话里可以连续追问，“新对话”会清空上下文。下面讲 pi 的情况；用 Claude Code 或 Codex 时，装好并登录（`brew install --cask claude-code` / `brew install --cask codex`，再 `codex login`），在问答页最上面切过去即可。
 
 **用你自己的 pi。** 和 Claude Code 一样，电脑上装了 pi，Trigpoint 就直接用它：PATH 上的 `pi`（或 `TRIGPOINT_PI` 指定的，需要 pi ≥ 1.1），连同它自己的配置目录（`~/.pi/agent`，或 `PI_CODING_AGENT_DIR`）、登录（`/login`、`pi auth login`、环境变量里的 key）和默认模型（`settings.json` 里的 `defaultProvider` / `defaultModel`）。Trigpoint 自己不存 key。只用 Homebrew 的话：
 
@@ -174,7 +178,7 @@ pi                             # 第一次运行，输入 /login 登录一个模
 
 这些只在你第一次点“开启问答”时发生（约 200 MB，网络正常时十几秒），之后启动直接可用；不用问答、也不点开 AI 解释，就不会下载任何东西。也可以用 `trigpoint setup-agent` 提前装好。即使本机有 pi，也可以用 `TRIGPOINT_PI=bundled` 强制用内置的这份。地图本身完全不依赖 Node。
 
-**模型和登录。** 默认用 pi 自己的默认模型和登录，Trigpoint 不替你选模型、不存 key。想让 Trigpoint 用别的模型，把 `TRIGPOINT_MODEL` 设成任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`）。pi 还没有能用的模型时，在终端里登录好，再点页面上的“我已经在终端登录好了”。想给 Trigpoint 单独一个 pi 配置目录，设 `TRIGPOINT_PI_AGENT_DIR`。旧版本用 `trigpoint set-key` 存过的 key 不再使用，可以从 `~/.trigpoint/config.json` 里删掉 `anthropic_api_key` 这一行。
+**模型和登录。** 默认用 pi 自己的默认模型和登录，Trigpoint 不替你选模型、不存 key。想换模型，在问答页的模型下拉里选（列的是你的 pi 已经配好的模型），或者在“其他模型…”里填任意 pi 支持的 `provider/model`（例如 `openai/gpt-5`）。pi 还没有能用的模型时，在终端里登录好，再点页面上的“我已经在终端登录好了”。想给 Trigpoint 单独一个 pi 配置目录，设 `TRIGPOINT_PI_AGENT_DIR`。旧版本用 `trigpoint set-key` 存过的 key 不再使用，可以从 `~/.trigpoint/config.json` 里删掉 `anthropic_api_key` 这一行。
 
 **发送什么。** 第一次在某个仓库里使用前，页面会说明会发送什么，确认后才开启。pi 被限制为只能使用 Trigpoint 的只读工具：`tp_search_symbols`、`tp_get_symbol`、`tp_read_file`（只能读仓库内文件，每次最多 400 行）、`tp_grep`、`tp_module_dependencies`。pi 自带的 bash/edit/write/read、扩展、MCP、skills、`AGENTS.md` 等上下文文件，以及被分析仓库里的 `.pi/` 配置都被关闭（你 pi 配置目录里的扩展、MCP 服务和 skills 也不会加载）。系统提示整个由 Trigpoint 提供，你 pi 配置目录里的 `SYSTEM.md` / `APPEND_SYSTEM.md` 不会混进来。这些都在内置的 pi 版本上端到端验证过；用你自己的 pi 时，靠的是它支持同样的开关（pi 1.1 起都有）。每次工具调用都按顺序显示在回答里。
 

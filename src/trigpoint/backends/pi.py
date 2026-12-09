@@ -7,7 +7,7 @@ config inside the analysed repo are switched off.
 Like Claude Code, it runs with the user's own pi setup: their pi binary when
 there is one (see :mod:`trigpoint.runtime`), their config dir (``~/.pi/agent``,
 or ``PI_CODING_AGENT_DIR``), their logins and their default model. Trigpoint only passes a model when
-the user names one (``TRIGPOINT_MODEL``, a ``provider/id`` pattern).
+the user picks one on the page (a ``provider/id`` pattern, from the models pi lists).
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from pathlib import Path
 from trigpoint import agent_tools, config
 from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
 from trigpoint.runtime import Runtime, RuntimeSetupError
+from trigpoint.i18n import tr
 
 PROBE_TIMEOUT = 30.0  # seconds for each of the probe's pi calls
 # Trigpoint's lockdown, shared by sessions and the probe so both resolve the same model.
@@ -34,6 +35,16 @@ PROBE_TIMEOUT = 30.0  # seconds for each of the probe's pi calls
 LOCKDOWN = ["--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes",
             "--no-context-files",
             "--no-approve"]  # ignore any .pi/ config shipped inside the analysed repo
+
+
+def _levels(model: dict) -> list[str]:
+    """The thinking levels a pi Model takes: none without reasoning; "xhigh"/"max" only where its
+    ``thinkingLevelMap`` has them; a level it maps to null is one it can't do."""
+    if not model.get("reasoning"):
+        return ["off"]
+    lmap = model.get("thinkingLevelMap") if isinstance(model.get("thinkingLevelMap"), dict) else {}
+    return [lv for lv in PiBackend.efforts
+            if (lv not in ("xhigh", "max") or lmap.get(lv)) and not (lv in lmap and lmap[lv] is None)]
 
 
 class PiProcess:
@@ -85,10 +96,10 @@ class PiProcess:
         with self._cv:
             while cid not in self.responses:
                 if not self.alive:
-                    raise BackendUnavailable("pi 进程退出了：" + " / ".join(self.stderr_tail[-3:]))
+                    raise BackendUnavailable(tr("pi 进程退出了：", "The pi process exited: ") + " / ".join(self.stderr_tail[-3:]))
                 left = deadline - time.time()
                 if left <= 0:
-                    raise BackendUnavailable(f"pi 没有响应 {cmd['type']}")
+                    raise BackendUnavailable(tr(f"pi 没有响应 {cmd['type']}", f"pi did not answer {cmd['type']}"))
                 self._cv.wait(min(left, 0.5))
             return self.responses.pop(cid)
 
@@ -108,7 +119,7 @@ class PiProcess:
 class PiSession(Session):
     def __init__(self, backend: PiBackend, make_argv: Callable[[], list[str]], cwd: Path, env: dict):
         self.backend = backend
-        # built afresh for every pi start: the user can change TRIGPOINT_MODEL while Trigpoint runs
+        # built afresh for every pi start: what it runs with can change while Trigpoint runs
         self.make_argv, self.cwd, self.env = make_argv, cwd, env
         self.argv: list[str] = []  # what the running process was started with
         self.proc: PiProcess | None = None
@@ -157,7 +168,7 @@ class PiSession(Session):
         if self._stop:
             self.abort()  # stopped while the prompt was on its way: now there is a run to abort
         if not resp.get("success"):
-            yield {"type": "error", "message": resp.get("error", "pi 拒绝了这个请求")}
+            yield {"type": "error", "message": resp.get("error") or tr("pi 拒绝了这个请求", "pi refused this request")}
             yield {"type": "done", "aborted": False}
             return
         if (resp.get("data") or {}).get("disposition") == "handled":
@@ -171,13 +182,13 @@ class PiSession(Session):
             except queue.Empty:
                 if time.time() > deadline:
                     self.abort()
-                    yield {"type": "error", "message": "回答超时，已中止"}
+                    yield {"type": "error", "message": tr("回答超时，已中止", "The answer timed out and was stopped")}
                     yield {"type": "done", "aborted": True}
                     return
                 continue
             t = ev.get("type")
             if t == "_exit":
-                yield {"type": "error", "message": "pi 进程意外退出：" + " / ".join(pi.stderr_tail[-3:])}
+                yield {"type": "error", "message": tr("pi 进程意外退出：", "The pi process quit unexpectedly: ") + " / ".join(pi.stderr_tail[-3:])}
                 yield {"type": "done", "aborted": True}
                 return
             if t == "message_update":
@@ -205,9 +216,10 @@ class PiSession(Session):
                         yield {"type": "usage", "input_tokens": inp, "output_tokens": out,
                                **({"model": answered} if answered else {})}
                     if m.get("stopReason") == "error":
-                        last_error = m.get("errorMessage") or "模型调用出错"
+                        last_error = m.get("errorMessage") or tr("模型调用出错", "The model call failed")
             elif t == "auto_retry_start":
-                yield {"type": "status", "text": f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('maxAttempts')}）"}
+                yield {"type": "status", "text": tr(f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('maxAttempts')}）",
+                                                    f"The model call failed, retrying ({ev.get('attempt')}/{ev.get('maxAttempts')})")}
             elif t == "agent_settled":
                 if last_error:
                     yield {"type": "error", "message": last_error}
@@ -244,6 +256,8 @@ class PiSession(Session):
 class PiBackend(Backend):
     name = "pi"
     label = "pi"
+    # "xhigh" and "max" only on models that have them; pi clamps a level a model lacks
+    efforts = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
     def __init__(self, runtime: Runtime | None = None):
         self.runtime = runtime or Runtime()
@@ -251,6 +265,7 @@ class PiBackend(Backend):
         self._probe_lock = threading.Lock()
         self._auth_gen = 0  # bumped by forget_auth: a probe started before it must not be cached
         self.probe_error = ""  # why the last probe got no answer from pi at all
+        self.models: list[dict] = []  # what pi listed in the last probe (its Model objects)
 
     def ready(self) -> bool:
         return self.runtime.state == "ready"
@@ -287,7 +302,7 @@ class PiBackend(Backend):
         return f"{provider}/{cfg['defaultModel']}" if isinstance(provider, str) and provider else cfg["defaultModel"]
 
     def _probe_key(self) -> tuple:
-        return (config.model(), str(self.agent_dir()), tuple(self._command_or_none()))
+        return (self.chosen_model(), str(self.agent_dir()), tuple(self._command_or_none()))
 
     def _probe(self) -> tuple[str | None, bool]:
         """(the model pi will use, whether it has working credentials for it).
@@ -327,10 +342,11 @@ class PiBackend(Backend):
         error = ""
         try:
             cmd, env = self.runtime.command(), self.base_env()
-            launch = config.model()
+            launch = self.chosen_model()
             r = subprocess.run([*cmd, "--mode", "rpc", "--no-session", *LOCKDOWN,
                                 *(["--model", launch] if launch else [])],
-                               input=b'{"type":"get_state","id":"probe"}\n', capture_output=True,
+                               input=b'{"type":"get_state","id":"probe"}\n{"type":"get_available_models","id":"models"}\n',
+                               capture_output=True,
                                timeout=PROBE_TIMEOUT, env=env, cwd=config.home())
             model, answered = None, False
             for line in r.stdout.splitlines():
@@ -338,6 +354,10 @@ class PiBackend(Backend):
                     rec = json.loads(line)
                 except ValueError:
                     continue
+                if isinstance(rec, dict) and rec.get("id") == "models":
+                    models = (rec.get("data") or {}).get("models")
+                    self.models = [m for m in models if isinstance(m, dict) and m.get("id") and m.get("provider")] \
+                        if isinstance(models, list) else self.models
                 if not isinstance(rec, dict) or rec.get("id") != "probe":
                     continue
                 answered = True
@@ -346,15 +366,15 @@ class PiBackend(Backend):
                     model = f"{m['provider']}/{m['id']}"
             if not answered:  # not pi after all, or it could not start: say why instead of "log in"
                 tail = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
-                error = f"{' '.join(cmd)} 没有按 pi 的方式回应" + (f"：{' / '.join(tail)}" if tail else "")
+                error = tr(f"{' '.join(cmd)} 没有按 pi 的方式回应", f"{' '.join(cmd)} did not answer the way pi does") + (f": {' / '.join(tail)}" if tail else "")
             if model:
                 a = subprocess.run([*cmd, "auth", "check", "--model", model, "--json"], stdin=subprocess.DEVNULL,
                                    capture_output=True, timeout=PROBE_TIMEOUT, env=env, cwd=config.home())
                 result = (model, a.returncode == 0)
         except subprocess.TimeoutExpired:
-            error = f"pi {PROBE_TIMEOUT:g} 秒内没有回应"
+            error = tr(f"pi {PROBE_TIMEOUT:g} 秒内没有回应", f"pi did not answer within {PROBE_TIMEOUT:g} seconds")
         except (OSError, RuntimeSetupError) as e:
-            error = f"pi 启动失败：{e}"
+            error = tr(f"pi 启动失败：{e}", f"pi failed to start: {e}")
         if gen != self._auth_gen:  # "I've logged in" came while this ran: its answer may be stale
             return self._run_probe(key)
         self.probe_error = error
@@ -367,12 +387,21 @@ class PiBackend(Backend):
         except RuntimeSetupError:
             return []
 
-    def model(self) -> str:
-        if self.ready():
+    def default_model(self) -> str | None:
+        """What pi resolves its default to (asked with the login probe), else its settings say."""
+        if self.ready() and not self.chosen_model():
             model, _ = self._probe()
             if model:
                 return model
-        return config.model() or self.pi_default_model() or "pi 默认模型"
+        return self.pi_default_model()
+
+    def catalog(self) -> dict:
+        """The models pi has set up (its ``get_available_models``, asked with the login probe)."""
+        if self.ready():
+            self._probe()
+        models = [{"id": f"{m['provider']}/{m['id']}", "label": f"{m.get('name') or m['id']} ({m['provider']})",
+                   "efforts": _levels(m)} for m in self.models]
+        return {"models": models, "efforts": list(self.efforts), "default_effort": self.default_effort}
 
     def base_env(self) -> dict:
         env = {**os.environ, "PI_SKIP_VERSION_CHECK": "1"}
@@ -392,24 +421,31 @@ class PiBackend(Backend):
 
     def login_hint(self) -> str:
         if self.probe_error:
-            return self.probe_error + "。可以用 TRIGPOINT_PI 指定 pi 的路径，或设 TRIGPOINT_PI=bundled 用内置的 pi。"
+            return self.probe_error + tr("。可以用 TRIGPOINT_PI 指定 pi 的路径，或设 TRIGPOINT_PI=bundled 用内置的 pi。",
+                                          ". Set TRIGPOINT_PI to the path of a pi, or TRIGPOINT_PI=bundled to use the built-in pi.")
         if self.runtime.local:
-            return ("pi 还没有能用的模型：在终端运行 pi，输入 /login 登录一个模型服务商"
-                    "（或运行 pi auth login <服务商>）。")
+            return tr("pi 还没有能用的模型：在终端运行 pi，输入 /login 登录一个模型服务商（或运行 pi auth login <服务商>）。",
+                      "pi has no usable model yet: run pi in a terminal and type /login to sign in to a model provider "
+                      "(or run pi auth login <provider>).")
         # Trigpoint's own copy is not on PATH, but any pi reads the same config dir's logins
         cmd = self._command_or_none() or ["pi"]
         login = subprocess.list2cmdline(cmd) if os.name == "nt" else " ".join(shlex.quote(c) for c in cmd)
         d = self.agent_dir()
         env = f"PI_CODING_AGENT_DIR={shlex.quote(str(d))} " if d and os.name != "nt" else ""
-        return ("pi 还没有能用的模型。Trigpoint 用的是内置的 pi，终端里没有 pi 命令，可以任选一种："
-                f"用 Homebrew 装一个 pi（brew install pi-coding-agent），运行 {env}pi 输入 /login 登录；"
-                f"或者直接运行 {env}{login} auth login <服务商>；"
-                "或者在启动 trigpoint 的终端里设好服务商的 key 环境变量（例如 ANTHROPIC_API_KEY）再启动。"
-                f"登录保存在 {self._config_dir()}，两个 pi 都读这里。")
+        return tr("pi 还没有能用的模型。Trigpoint 用的是内置的 pi，终端里没有 pi 命令，可以任选一种："
+                  f"用 Homebrew 装一个 pi（brew install pi-coding-agent），运行 {env}pi 输入 /login 登录；"
+                  f"或者直接运行 {env}{login} auth login <服务商>；"
+                  "或者在启动 trigpoint 的终端里设好服务商的 key 环境变量（例如 ANTHROPIC_API_KEY）再启动。"
+                  f"登录保存在 {self._config_dir()}，两个 pi 都读这里。",
+                  "pi has no usable model yet. Trigpoint uses its built-in pi, so there is no pi command in your "
+                  "terminal. Pick one: install a pi with Homebrew (brew install pi-coding-agent), run "
+                  f"{env}pi and type /login; or run {env}{login} auth login <provider>; or set the provider's key "
+                  "variable (for example ANTHROPIC_API_KEY) in the terminal that starts trigpoint. "
+                  f"Sign-ins are kept in {self._config_dir()}, which both pis read.")
 
     def argv(self, *, system_file: Path, tools: list[str], thinking: str, model: str | None) -> list[str]:
         ext = Path(str(resources.files("trigpoint").joinpath("pi_ext/trigpoint_tools.js")))
-        model = model or config.model()
+        model = model or self.chosen_model()
         return [
             *self.runtime.command(),
             "--mode", "rpc", "--no-session",
@@ -422,10 +458,11 @@ class PiBackend(Backend):
             "--system-prompt", str(system_file), "--append-system-prompt", "",
         ]
 
-    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str = "medium",
+    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str | None = None,
                      model: str | None = None, callback: tuple[str, str] | None = None) -> PiSession:
         if not self.ready():
-            raise BackendUnavailable(f"pi 运行环境还没准备好：{self.runtime.detail or self.runtime.state}")
+            raise BackendUnavailable(tr(f"pi 运行环境还没准备好：{self.runtime.detail or self.runtime.state}",
+                                        f"The pi runtime is not ready yet: {self.runtime.detail or self.runtime.state}"))
         d = session_dir()
         system_file = d / "system.md"
         system_file.write_text(system, encoding="utf-8")
@@ -434,4 +471,4 @@ class PiBackend(Backend):
         if callback:
             env["TRIGPOINT_URL"], env["TRIGPOINT_TOKEN"] = callback
         return remove_with(PiSession(self, lambda: self.argv(system_file=system_file, tools=tools,
-                                                             thinking=thinking, model=model), cwd, env), d)
+                                                             thinking=thinking or self.effort(), model=model), cwd, env), d)

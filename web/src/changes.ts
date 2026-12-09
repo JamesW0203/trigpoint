@@ -3,8 +3,10 @@
 // an id on the map name the same thing.
 import type { ChangeStatus, ComparisonInfo, Overview } from "./api";
 import type { Geo } from "./geo";
+import { t } from "./i18n";
 
-export const CHANGE_LABEL: Record<ChangeStatus, string> = { added: "新增", modified: "修改", deleted: "删除" };
+export const changeLabel = (s: ChangeStatus) =>
+  ({ added: t("新增", "Added"), modified: t("修改", "Modified"), deleted: t("删除", "Deleted") })[s];
 
 /** id prefix of a file the comparison deleted, put back on the map (trigpoint/graph.py DELETED) */
 export const DELETED = "deleted:";

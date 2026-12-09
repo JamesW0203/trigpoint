@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from trigpoint.adapters.plain_directory import read_inside
+from trigpoint.i18n import tr
 from trigpoint.workspace.model import (
     Branch,
     ChangeStatus,
@@ -52,10 +53,11 @@ class GitCli:
             proc = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=self.root, env=_env(),
                                   capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired as e:
-            raise WorkspaceError(f"git {args[0]} 超时") from e
+            raise WorkspaceError(tr(f"git {args[0]} 超时", f"git {args[0]} timed out")) from e
         if proc.returncode != 0:
             lines = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-            raise WorkspaceError(f"git {args[0]} 失败：{lines[-1] if lines else f'退出码 {proc.returncode}'}")
+            why = lines[-1] if lines else tr(f"退出码 {proc.returncode}", f"exit code {proc.returncode}")
+            raise WorkspaceError(tr(f"git {args[0]} 失败：{why}", f"git {args[0]} failed: {why}"))
         return proc.stdout
 
     def _text(self, *args: str, timeout: int = TIMEOUT) -> str:
@@ -72,7 +74,7 @@ class GitCli:
     def _check_ref(ref: str) -> None:
         # a ref is passed to git as an argument: one that starts with "-" would be read as an option
         if not ref or ref.startswith("-") or any(c.isspace() or ord(c) < 32 for c in ref):
-            raise WorkspaceError(f"不是合法的分支名或提交：{ref!r}")
+            raise WorkspaceError(tr(f"不是合法的分支名或提交：{ref!r}", f"Not a valid branch name or commit: {ref!r}"))
 
     # -- files -------------------------------------------------------------------
     def list(self) -> list[str]:
@@ -143,11 +145,11 @@ class GitCli:
     def compare(self, base: str) -> Comparison:
         self._check_ref(base)
         if not self._succeeds("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"):
-            raise WorkspaceError(f"找不到分支或提交 {base}")
+            raise WorkspaceError(tr(f"找不到分支或提交 {base}", f"No branch or commit named {base}"))
         try:
             merge_base = self._text("merge-base", base, "HEAD").strip()
         except WorkspaceError as e:
-            raise WorkspaceError(f"{base} 和当前代码没有共同的祖先提交，没法对比") from e
+            raise WorkspaceError(tr(f"{base} 和当前代码没有共同的祖先提交，没法对比", f"{base} shares no ancestor commit with the current code, so it cannot be compared")) from e
         state = self.state()
         diff = ("diff", "--relative", "-M", "--no-ext-diff", "--no-color")
         changes = _name_status(self._text(*diff, "--name-status", "-z", merge_base))

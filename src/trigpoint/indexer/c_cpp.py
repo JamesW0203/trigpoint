@@ -34,6 +34,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from trigpoint.i18n import tr
 from trigpoint.indexer.c_macros import Macros
 from trigpoint.indexer.model import (
     CallSite,
@@ -769,5 +770,6 @@ def _syntax_error(root, size: int) -> str:
             stack.extend(n.children)
     if first is None or err_bytes < max(1, size) * 0.25:
         return ""
-    return f"第 {first} 行附近有大量语法错误（可能是宏，其余部分已容错解析）"
+    return tr(f"第 {first} 行附近有大量语法错误（可能是宏，其余部分已容错解析）",
+              f"Many syntax errors near line {first} (macros, perhaps); the rest was parsed around them")
 

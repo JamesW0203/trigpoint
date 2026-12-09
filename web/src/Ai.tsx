@@ -1,27 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type AgentStatus, type AiEvidence, type AiNoteRow, type AiResult, type AiStatus } from "./api";
+import { t } from "./i18n";
 
 /* AI output is always labelled as such: a purple "AI" tag, the model that wrote it, and for
    inferred edges the exact line of code it rests on, so it can be checked. */
 
-export function AiNote({ text, model, label = "AI 摘要" }: { text?: string; model?: string; label?: string }) {
+export function AiNote({ text, model, label }: { text?: string; model?: string; label?: string }) {
   if (!text) return null;
   return (
-    <div className="ai-note" title={model ? `由 ${model} 生成，可能有误` : "AI 生成，可能有误"}>
-      <span className="ai-tag">{label}</span>
+    <div className="ai-note" title={model ? t(`由 ${model} 生成，可能有误`, `Written by ${model}; may be wrong`) : t("AI 生成，可能有误", "Written by AI; may be wrong")}>
+      <span className="ai-tag">{label ?? t("AI 摘要", "AI summary")}</span>
       {text}
     </div>
   );
 }
 
-const LINK_KIND: Record<string, string> = {
-  callback: "回调",
-  dispatch: "动态分派",
-  event: "事件",
-  registry: "注册表",
-  http: "HTTP",
-  other: "其他",
-};
+const linkKind = (kind: string) =>
+  ({
+    callback: t("回调", "callback"),
+    dispatch: t("动态分派", "dynamic dispatch"),
+    event: t("事件", "event"),
+    registry: t("注册表", "registry"),
+    http: "HTTP",
+    other: t("其他", "other"),
+  })[kind] ?? kind;
 
 export function Evidence({ items, onPick }: { items: AiEvidence[]; onPick: (id: string) => void }) {
   return (
@@ -37,17 +39,20 @@ export function Evidence({ items, onPick }: { items: AiEvidence[]; onPick: (id: 
           <div className="small">
             {e.type === "pick" ? (
               <>
-                静态分析按名字找到 {e.candidates?.length ?? 0} 个候选，AI 选了这个
-                {e.confidence === "medium" && "（把握一般）"}
+                {t(
+                  `静态分析按名字找到 ${e.candidates?.length ?? 0} 个候选，AI 选了这个`,
+                  `Static analysis found ${e.candidates?.length ?? 0} candidates by name; AI picked this one`,
+                )}
+                {e.confidence === "medium" && t("（把握一般）", " (fairly sure)")}
               </>
             ) : (
-              <>没有直接调用，AI 认为这里有{LINK_KIND[e.kind ?? "other"] ?? e.kind}依赖</>
+              <>{t(`没有直接调用，AI 认为这里有${linkKind(e.kind ?? "other")}依赖`, `No direct call; AI sees a ${linkKind(e.kind ?? "other")} dependency here`)}</>
             )}
-            {e.reason && <>：{e.reason}</>}
+            {e.reason && <>{t("：", ": ")}{e.reason}</>}
           </div>
           {e.type === "pick" && (e.candidates?.length ?? 0) > 1 && (
             <div className="small muted">
-              其他候选：
+              {t("其他候选：", "Other candidates: ")}
               {e.candidates!.map((c) => (
                 <button key={c} className="link small" onClick={() => onPick(c)}>
                   {c}
@@ -127,7 +132,7 @@ export function AiBox({
       <div className="ai-box pending">
         <span className="ai-tag">AI</span>
         <i className="spinner" />
-        {r?.detail || (group ? "正在起名…" : "正在读这段代码…")}
+        {r?.detail || (group ? t("正在起名…", "Naming it…") : t("正在读这段代码…", "Reading this code…"))}
       </div>
     );
   }
@@ -136,9 +141,14 @@ export function AiBox({
       <div className="ai-box">
         <p className="small">{ai.what_is_sent}</p>
         {ai.runtime_note && <p className="muted small">{ai.runtime_note}</p>}
-        <p className="muted small">和问答共用一个确认，只针对当前仓库；花费和额度算在 {ai.backend || "agent"} 自己的账号或套餐上。</p>
+        <p className="muted small">
+          {t(
+            `和问答共用一个确认，只针对当前仓库；花费和额度算在 ${ai.backend || "agent"} 自己的账号或套餐上。`,
+            `One consent with Q&A, for this repository only; cost and quota go to ${ai.backend || "the agent"}'s own account or plan.`,
+          )}
+        </p>
         <button className="primary" onClick={() => api.consent().then(onAgent)}>
-          允许发送，开始解释
+          {t("允许发送，开始解释", "Allow sending and explain")}
         </button>
       </div>
     );
@@ -147,7 +157,9 @@ export function AiBox({
     return (
       <div className="ai-box">
         <p className={r.state === "error" ? "error small" : "small"}>
-          {r.state === "error" ? `AI 解释失败：${r.detail}` : r.detail || `先登录 ${ai.backend || "agent"}（和问答共用同一个登录）`}
+          {r.state === "error"
+            ? t(`AI 解释失败：${r.detail}`, `AI explanation failed: ${r.detail}`)
+            : r.detail || t(`先登录 ${ai.backend || "agent"}（和问答共用同一个登录）`, `Sign in to ${ai.backend || "the agent"} first (the same sign-in as Q&A)`)}
         </p>
         {r.state === "no_login" ? (
           <button
@@ -159,11 +171,11 @@ export function AiBox({
               })
             }
           >
-            我已经在终端登录好了
+            {t("我已经在终端登录好了", "I have signed in")}
           </button>
         ) : (
           <button className="link small" onClick={() => setRetry((n) => n + 1)}>
-            重试
+            {t("重试", "Retry")}
           </button>
         )}
       </div>
@@ -172,9 +184,9 @@ export function AiBox({
   const note = r.notes?.[id];
   if (group) {
     return note?.title ? (
-      <AiNote label="AI 昵称" model={note.model} text={note.summary ? `${note.title}：${note.summary}` : note.title} />
+      <AiNote label={t("AI 昵称", "AI name")} model={note.model} text={note.summary ? `${note.title}${t("：", ": ")}${note.summary}` : note.title} />
     ) : (
-      <div className="ai-box muted small">AI 没有给这个目录起名。</div>
+      <div className="ai-box muted small">{t("AI 没有给这个目录起名。", "AI gave this folder no name.")}</div>
     );
   }
   return (
@@ -183,11 +195,18 @@ export function AiBox({
         <AiNote text={note.summary} model={note.model} />
       ) : (
         <div className="ai-box muted small">
-          {id === r.target ? "AI 没有写出这个模块的摘要。" : "这个符号太短，AI 没有单独写摘要；模块的摘要在模块详情里。"}
+          {id === r.target
+            ? t("AI 没有写出这个模块的摘要。", "AI wrote no summary for this module.")
+            : t("这个符号太短，AI 没有单独写摘要；模块的摘要在模块详情里。", "This symbol is too short for its own summary; the module's summary is in the module's details.")}
         </div>
       )}
       {id === r.target && (r.edges ?? 0) > 0 && (
-        <p className="small inferred-word">AI 在这个模块里补了 {r.edges} 条推断边（紫色点线），放大到函数级，鼠标移到块上或选中它就能看到。</p>
+        <p className="small inferred-word">
+          {t(
+            `AI 在这个模块里补了 ${r.edges} 条推断边（紫色点线），放大到函数级，鼠标移到块上或选中它就能看到。`,
+            `AI added ${r.edges} inferred edges (dotted purple) in this module: zoom to the function level and hover or select a block to see them.`,
+          )}
+        </p>
       )}
     </>
   );

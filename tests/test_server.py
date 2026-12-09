@@ -52,6 +52,18 @@ def test_module_symbol_search(sample_root):
     assert c.get("/api/source/nope.py").status_code == 404
 
 
+def test_language_switch(sample_root):
+    c = client_for(sample_root)
+    assert c.get("/api/status").json()["lang"] == "zh"
+    assert c.post("/api/lang", json={"lang": "en"}).status_code == 403  # the page's header is required
+    h = {"X-Trigpoint": "1"}
+    assert c.post("/api/lang", json={"lang": "fr"}, headers=h).status_code == 400
+    assert c.post("/api/lang", json={"lang": "en"}, headers=h).json() == {"lang": "en"}
+    assert c.get("/api/status").json()["lang"] == "en"
+    from trigpoint.ai import prompts
+    assert prompts.output_language() == "English"  # AI summaries follow (and are cached per language)
+
+
 def test_posts_need_header_and_agent_needs_key(sample_root):
     c = client_for(sample_root)
     assert c.post("/api/agent/consent").status_code == 403
@@ -121,3 +133,55 @@ def test_top_level_code_is_a_block(tmp_path):
     ov = client_for(tmp_path).get("/api/overview").json()
     # script.py has no classes or functions: the map draws it as one block, and its calls start there
     assert any(e["source"] == "script#<top>" and e["target"] == "lib.helper" for e in ov["symbol_edges"])
+
+
+def test_a_language_set_on_the_command_line_reaches_a_running_server(sample_root, monkeypatch):
+    from trigpoint import config
+    project = Project(sample_root)
+    project.ensure_index()
+    refreshed = []
+    monkeypatch.setattr(project.ai, "refresh", lambda: refreshed.append(config.language()))
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    assert c.get("/api/status").json()["lang"] == "zh" and refreshed == []
+    config.set_language("en")  # what `trigpoint --lang en` does while the server runs
+    assert c.get("/api/status").json()["lang"] == "en" and refreshed == ["en"]  # the AI notes follow
+    c.get("/api/status")
+    assert refreshed == ["en"]  # once
+
+
+LOCAL = {"X-Trigpoint": "1"}  # the header only the page sends
+
+
+def test_picking_an_agent_switches_the_qa_and_the_ai_layer_at_once(sample_root, tmp_path, monkeypatch):
+    claude = tmp_path / "claude"
+    claude.write_text("#!/bin/sh\nexit 0\n")
+    claude.chmod(0o755)
+    monkeypatch.setenv("TRIGPOINT_CLAUDE", str(claude))
+    project = Project(sample_root)
+    project.ensure_index()
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    s = c.get("/api/status").json()["agent"]
+    assert [b["name"] for b in s["backends"]] == ["pi", "claude-code", "codex"]
+    assert s["chosen_model"] is None and s["chosen_effort"] is None
+
+    assert c.get("/api/agent/catalog", params={"backend": "claude-code"}).status_code == 403  # page header
+    cat = c.get("/api/agent/catalog", params={"backend": "claude-code"}, headers=LOCAL).json()
+    assert cat["ready"] and [m["id"] for m in cat["catalog"]["models"]] == ["opus", "sonnet", "haiku"]
+    assert "max" in cat["catalog"]["efforts"] and cat["chosen"] == {"model": None, "effort": None}
+    assert c.get("/api/agent/catalog", params={"backend": "nope"}, headers=LOCAL).status_code == 404
+
+    assert c.post("/api/agent/choose", json={"backend": "claude-code", "model": "opus"}).status_code == 403  # page header
+    r = c.post("/api/agent/choose", json={"backend": "claude-code", "model": "opus", "effort": "high"},
+               headers={"X-Trigpoint": "1"}).json()
+    assert r["agent"]["backend"] == "claude-code" and r["agent"]["model"] == "opus"
+    assert r["agent"]["chosen_effort"] == "high" and r["ai"]["backend"] == "Claude Code"
+    assert project.agent.backend is project.ai.backend and project.agent.backend.name == "claude-code"
+    assert c.get("/api/agent/catalog", params={"backend": "claude-code"}, headers=LOCAL).json()["chosen"] == {"model": "opus", "effort": "high"}
+
+    # codex isn't installed here: it can still be picked, and says what is missing
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    cat = c.get("/api/agent/catalog", params={"backend": "codex"}, headers=LOCAL).json()
+    assert cat["ready"] is False and cat["detail"]
+    r = c.post("/api/agent/choose", json={"backend": "pi", "model": None, "effort": None}, headers={"X-Trigpoint": "1"}).json()
+    assert r["agent"]["backend"] == "pi"
+    assert Project(sample_root).agent.backend.name == "pi"  # remembered for the next start

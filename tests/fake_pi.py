@@ -91,6 +91,11 @@ for raw in sys.stdin.buffer:
     else:
         provider, _, mid = MODEL.partition("/")
         data = {"model": {"provider": provider, "id": mid}} if t == "get_state" else {}
+        if t == "get_available_models":  # what the user's pi has set up
+            data = {"models": [{"provider": "zai", "id": "glm-5.4", "name": "GLM-5.4", "reasoning": True},
+                               {"provider": "openai", "id": "gpt-6", "name": "GPT-6", "reasoning": True,
+                                "thinkingLevelMap": {"xhigh": "xhigh", "off": None}},
+                               {"provider": "local", "id": "tiny", "name": "Tiny", "reasoning": False}]}
         emit({"id": cid, "type": "response", "command": t, "success": True, "data": data})
         if t == "abort":
             emit({"type": "agent_settled", "aborted": True})

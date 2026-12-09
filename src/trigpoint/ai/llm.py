@@ -23,6 +23,7 @@ from pathlib import Path
 
 from trigpoint import agent_tools, config
 from trigpoint.backends import Backend, BackendUnavailable, Session
+from trigpoint.i18n import tr
 
 DEFAULT_THINKING = "low"  # short, factual summaries; raise with TRIGPOINT_AI_THINKING
 REQUEST_TIMEOUT = 10 * 60
@@ -118,7 +119,7 @@ class LLM:
             old = None
             with self._lock:
                 if self._closed:
-                    raise LLMError("已停止")
+                    raise LLMError(tr("已停止", "Stopped"))
                 for i, (key, s) in enumerate(self._idle):
                     if key == setup:
                         del self._idle[i]
@@ -160,7 +161,7 @@ class LLM:
             raise LLMError(str(e)) from e
         try:
             if self._closed:
-                raise LLMError("已停止")
+                raise LLMError(tr("已停止", "Stopped"))
             got: dict | None = None
             err: str | None = None
             calls: dict = {}  # tool call id -> the arguments the model sent
@@ -178,7 +179,10 @@ class LLM:
                         # the plugin will accept it too, and holds its reply so no other turn starts:
                         # stop at the next event, which brings the message's final token count
                         got = ev.get("input")
-                        stop_next = True
+                        if self.backend.usage_right_after_tool_call:
+                            stop_next = True
+                        else:
+                            session.abort()
                         continue
                 elif t == "tool_end" and ev.get("name") == tool and got is None:
                     # only a call the tool accepted: pi and the MCP server check the schema first and
@@ -197,16 +201,17 @@ class LLM:
                     if ev.get("model"):
                         self.model = ev["model"]  # what answered, e.g. Claude Code's own default
                 elif t == "error":
-                    err = ev.get("message") or "模型调用出错"
+                    err = ev.get("message") or tr("模型调用出错", "The model call failed")
             if self._closed:
-                raise LLMError("已停止")
+                raise LLMError(tr("已停止", "Stopped"))
             if got is not None:
                 return got
             if err:
                 raise classify(err)
             if rejected:
-                raise ContentError(f"{tool} 的答案不符合格式（{len(rejected)} 次）：{rejected[-1]}")
-            raise ContentError(f"模型没有调用 {tool} 提交结果")
+                raise ContentError(tr(f"{tool} 的答案不符合格式（{len(rejected)} 次）：{rejected[-1]}",
+                                   f"{tool} answers did not fit the format ({len(rejected)} times): {rejected[-1]}"))
+            raise ContentError(tr(f"模型没有调用 {tool} 提交结果", f"The model did not call {tool} to submit its result"))
         finally:
             self._release(setup, session)
 

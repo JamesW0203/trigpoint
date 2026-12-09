@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from trigpoint.i18n import tr
 from trigpoint.workspace.model import (
     Branch,
     ChangeStatus,
@@ -48,7 +49,7 @@ class Workspace:
         """A file for the side panel. Without a ref only files the tree lists can be read, so
         ignored files (.env and the like) are never served."""
         if ref is None and path not in set(self._files.list()):
-            raise WorkspaceError(f"仓库里没有 {path}（或者它被 .gitignore 忽略了）")
+            raise WorkspaceError(tr(f"仓库里没有 {path}（或者它被 .gitignore 忽略了）", f"The repository has no {path} (or .gitignore ignores it)"))
         if ref is not None and self._vcs is None:
             raise NotARepository()
         data = (self._vcs or self._files).read(path, ref)
@@ -69,7 +70,7 @@ class Workspace:
         vcs = self._require_vcs()
         branch = next((b for b in vcs.branches() if b.name == name), None)
         if branch is None:
-            raise WorkspaceError(f"没有叫 {name} 的分支")
+            raise WorkspaceError(tr(f"没有叫 {name} 的分支", f"No branch named {name}"))
         self._refuse_uncommitted(vcs)
         vcs.switch(branch)
 
@@ -112,5 +113,5 @@ class Workspace:
         if self._vcs is None:
             raise NotARepository()
         if self._pull_requests is None:
-            raise PullRequestsUnavailable("没有配置 PR 来源")
+            raise PullRequestsUnavailable(tr("没有配置 PR 来源", "No PR source is configured"))
         return self._pull_requests

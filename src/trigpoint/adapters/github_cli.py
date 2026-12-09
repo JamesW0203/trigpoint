@@ -7,10 +7,15 @@ import os
 import subprocess
 from pathlib import Path
 
+from trigpoint.i18n import tr
 from trigpoint.workspace.model import PullRequest, PullRequestsUnavailable, WorkspaceError
 
 FIELDS = "number,title,author,headRefName,baseRefName,isDraft,isCrossRepository,url,updatedAt"
-NO_GH = "没有找到 gh 命令。装上 GitHub CLI 并运行 gh auth login 之后才能列出 PR；手选分支对比不受影响"
+def no_gh() -> str:
+    return tr(
+        "没有找到 gh 命令。装上 GitHub CLI 并运行 gh auth login 之后才能列出 PR；手选分支对比不受影响",
+        "The gh command was not found. Install the GitHub CLI and run gh auth login to list PRs; comparing with a branch works without it",
+    )
 
 
 class GhPullRequests:
@@ -23,12 +28,15 @@ class GhPullRequests:
                                   env={**os.environ, "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0"},
                                   timeout=timeout)
         except FileNotFoundError as e:
-            raise PullRequestsUnavailable(NO_GH) from e
+            raise PullRequestsUnavailable(no_gh()) from e
         except subprocess.TimeoutExpired as e:
-            raise failure(f"gh {' '.join(args[:2])} 超时，检查一下网络") from e
+            cmd = ' '.join(args[:2])
+            raise failure(tr(f"gh {cmd} 超时，检查一下网络", f"gh {cmd} timed out; check the network")) from e
         if proc.returncode != 0:
             lines = (proc.stderr or proc.stdout).strip().splitlines()
-            raise failure(f"gh {' '.join(args[:2])} 失败：{lines[-1] if lines else f'退出码 {proc.returncode}'}")
+            cmd = ' '.join(args[:2])
+            why = lines[-1] if lines else tr(f"退出码 {proc.returncode}", f"exit code {proc.returncode}")
+            raise failure(tr(f"gh {cmd} 失败：{why}", f"gh {cmd} failed: {why}"))
         return proc.stdout
 
     def list(self) -> list[PullRequest]:

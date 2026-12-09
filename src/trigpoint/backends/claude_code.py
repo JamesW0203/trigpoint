@@ -5,7 +5,7 @@ trigpoint.mcp_server``), and only those: built-in tools are switched off
 (``--tools ""``), other MCP servers are ignored (``--strict-mcp-config``), and
 the process runs in an empty directory so no CLAUDE.md, settings or hooks from
 the analysed repo load. Login and model are Claude Code's own; Trigpoint only
-passes a model when the user names one (``TRIGPOINT_CLAUDE_MODEL``).
+passes a model or effort when the user picks one on the page.
 """
 from __future__ import annotations
 
@@ -21,8 +21,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import trigpoint
-from trigpoint import agent_tools, config
+from trigpoint import agent_tools
 from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
+from trigpoint.i18n import tr
 
 MCP_NAME = "trigpoint"
 PREFIX = f"mcp__{MCP_NAME}__"
@@ -31,7 +32,9 @@ PREFIX = f"mcp__{MCP_NAME}__"
 # analysed repo's CLAUDE.md out).
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 KILL_AFTER = 5.0  # seconds between an abort's SIGTERM and SIGKILL
-EFFORT = {"off": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"}
+LIGHTEST = {"off": "low", "minimal": "low", "none": "low"}  # other agents' lighter levels: Claude Code's lightest
+# the model aliases Claude Code resolves to the current version of each family (any full model id works too)
+MODELS = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
 
 
 def _end(proc: subprocess.Popen, force: bool = False) -> None:
@@ -115,7 +118,7 @@ class ClaudeSession(Session):
             if self._aborted:
                 self.abort()  # stopped while it was being sent: end the process that just got it
         except (OSError, BackendUnavailable) as e:
-            yield {"type": "error", "message": f"Claude Code 启动失败：{e}"}
+            yield {"type": "error", "message": tr(f"Claude Code 启动失败：{e}", f"Claude Code failed to start: {e}")}
             yield {"type": "done", "aborted": False}
             return
         self._dirty = True
@@ -132,7 +135,7 @@ class ClaudeSession(Session):
             except queue.Empty:
                 if time.time() > deadline:
                     self.abort()
-                    yield {"type": "error", "message": "回答超时，已中止"}
+                    yield {"type": "error", "message": tr("回答超时，已中止", "The answer timed out and was stopped")}
                     yield {"type": "done", "aborted": True}
                     return
                 continue
@@ -143,7 +146,7 @@ class ClaudeSession(Session):
                     yield self._usage_event(model, rest)
                 if not self._aborted:
                     tail = " / ".join(self.stderr_tail[-3:])
-                    yield {"type": "error", "message": "Claude Code 意外退出" + (f"：{tail}" if tail else "")}
+                    yield {"type": "error", "message": tr("Claude Code 意外退出", "Claude Code quit unexpectedly") + (f": {tail}" if tail else "")}
                 yield {"type": "done", "aborted": self._aborted}
                 return
             if t == "stream_event":
@@ -181,7 +184,8 @@ class ClaudeSession(Session):
                         yield {"type": "tool_end", "id": tid, "name": names.get(tid, ""),
                                "ok": not block.get("is_error"), "answer": None}
             elif t == "system" and ev.get("subtype") == "api_retry":
-                yield {"type": "status", "text": f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）"}
+                yield {"type": "status", "text": tr(f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）",
+                                                    f"The model call failed, retrying ({ev.get('attempt')}/{ev.get('max_retries')})")}
             elif t == "result":
                 if reported:  # usage went out per message: add what is left
                     rest = {k: v for k, v in usage.items() if k not in reported}
@@ -192,7 +196,7 @@ class ClaudeSession(Session):
                 if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                     errs = ev.get("errors") or []
                     yield {"type": "error", "message": str(ev.get("result") or "; ".join(map(str, errs))
-                                                            or ev.get("subtype") or "模型调用出错")}
+                                                            or ev.get("subtype") or tr("模型调用出错", "The model call failed"))}
                 yield {"type": "done", "aborted": False}
                 return
 
@@ -242,6 +246,7 @@ class ClaudeCodeBackend(Backend):
     name = "claude-code"
     label = "Claude Code"
     submit_checked_like_trigpoint = True  # mcp_server.py checks with agent_tools.validate
+    efforts = ("low", "medium", "high", "xhigh", "max")  # claude --effort
 
     def ready(self) -> bool:
         return claude_path() is not None
@@ -249,20 +254,14 @@ class ClaudeCodeBackend(Backend):
     def runtime_snapshot(self) -> dict:
         path = claude_path()
         return {"state": "ready" if path else "error", "node": None, "pi": None, "claude": path,
-                "detail": "" if path else "没找到 claude 命令：先安装 Claude Code（brew install --cask claude-code，"
-                                           "或 npm i -g @anthropic-ai/claude-code），"
-                                           "或用 TRIGPOINT_CLAUDE 指定路径"}
+                "detail": "" if path else tr("没找到 claude 命令：先安装 Claude Code（brew install --cask claude-code，"
+                                              "或 npm i -g @anthropic-ai/claude-code），或用 TRIGPOINT_CLAUDE 指定路径",
+                                              "No claude command: install Claude Code (brew install --cask claude-code, "
+                                              "or npm i -g @anthropic-ai/claude-code), or set its path in TRIGPOINT_CLAUDE")}
 
     def has_credentials(self) -> bool:
         # Claude Code signs in by itself (its login or a key); a missing login shows up as an error on use.
         return self.ready()
-
-    def chosen_model(self) -> str | None:
-        """The model the user named for Claude Code, if any; otherwise it uses its own default."""
-        return os.environ.get("TRIGPOINT_CLAUDE_MODEL") or config.load_config().get("claude_model") or None
-
-    def model(self) -> str:
-        return self.chosen_model() or "Claude Code 默认模型"
 
     def argv(self, *, system_file: Path, mcp_config: Path, thinking: str, model: str | None) -> list[str]:
         return [
@@ -270,7 +269,8 @@ class ClaudeCodeBackend(Backend):
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--no-session-persistence",
             *(["--model", m] if (m := model or self.chosen_model()) else []),
-            "--effort", EFFORT.get(thinking, "medium"),
+            "--effort", LIGHTEST.get(thinking, thinking) if LIGHTEST.get(thinking, thinking) in self.efforts
+            else self.default_effort,
             "--system-prompt-file", str(system_file),
             "--tools", "",  # no built-in tools: no shell, no file edits
             "--strict-mcp-config", "--mcp-config", str(mcp_config),
@@ -280,7 +280,11 @@ class ClaudeCodeBackend(Backend):
             "--disable-slash-commands",
         ]
 
-    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str = "medium",
+    def catalog(self) -> dict:
+        return {"models": [{"id": i, "label": label} for i, label in MODELS], "efforts": list(self.efforts),
+                "default_effort": self.default_effort}
+
+    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str | None = None,
                      model: str | None = None, callback: tuple[str, str] | None = None) -> ClaudeSession:
         if not self.ready():
             raise BackendUnavailable(self.runtime_snapshot()["detail"])
@@ -302,4 +306,4 @@ class ClaudeCodeBackend(Backend):
         mcp_file.write_text(json.dumps(mcp), encoding="utf-8")
         env = {**os.environ, **QUIET_ENV}
         return remove_with(ClaudeSession(self, self.argv(system_file=system_file, mcp_config=mcp_file,
-                                                         thinking=thinking, model=model), env, d / "cwd"), d)
+                                                         thinking=thinking or self.effort(), model=model), env, d / "cwd"), d)
