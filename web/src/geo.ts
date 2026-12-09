@@ -59,8 +59,7 @@ export const MAX_ZOOM = 2.5;
 const ITEM_PX = [0, 0, 120, 110, 0];
 /** The smallest a solid block may be on screen, in pixels, at the zoom where its level starts
  * (index: rank): room for its name and the line under it. The width is a floor for every block of
- * that rank, not only short ones: in a repo of long functions it widens all narrow cards (wide
- * cards keep their ratio to them). */
+ * that rank, not only short ones; a card is widened at most to a wide card's width. */
 export const MIN_PX: [number, number][] = [[0, 0], [210, 120], [190, 110], [170, 68]];
 /** the map pane the directory level is fitted into, in pixels (a typical one; it only sets the
  * directory level's minimum) */
@@ -276,8 +275,9 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
       if (n.kind === "block") {
         const wide = (n.sym?.kind === "class" || n.sym?.kind === "object") && n.loc > 30;
         const [w, h] = cardSize(n.loc, wide || n.loc > 120);
-        // a narrow card is widened to the minimum, and a wide one with it: wide stays wide
-        n.w = w * Math.max(1, mw / cardSize(1, false)[0]);
+        // a narrow card is widened to the minimum, but never past a wide card: in a repo of long
+        // functions the minimum can be several card widths, and the code level would be mostly blank
+        n.w = Math.max(w, Math.min(mw, cardSize(1, true)[0]));
         n.h = Math.max(h, mh);
         return;
       }
@@ -345,14 +345,14 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
   };
   layout(minOf(0));
   // growing the small entries makes the whole map, and so its fit, a little smaller: once more
-  // if that took a visible bite (a repo with very many top entries cannot fit them all, and stops here)
+  // if that took a visible but small bite. A big drop means the small entries now set the map's
+  // size (very many top entries cannot all fit the window); growing them again would only shrink
+  // the fit again, so the map stays as it is.
   const fit = () => fitZoom(roots.map((id) => abs.get(id)!));
-  for (let i = 0, k1 = fit(); i < 2; i++) {
-    layout(minOf(k1));
-    const k = fit();
-    if (k > k1 * 0.97) break;
-    k1 = k;
-  }
+  const k1 = fit();
+  layout(minOf(k1));
+  const k = fit();
+  if (k < k1 * 0.97 && k > k1 * 0.85) layout(minOf(k));
 
   const blockOf = (sid: string): string | null => {
     if (nodes.has(sid)) return sid;

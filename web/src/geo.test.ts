@@ -95,10 +95,12 @@ describe("buildGeo", () => {
     expect(tiny.h * k1).toBeGreaterThanOrEqual(MIN_PX[1][1] * 0.95);
   });
 
-  it("keeps wide cards wider than narrow ones when the minimum widens them", () => {
+  it("widens a narrow card for the minimum at most to a wide card's width", () => {
     const cls = geo.nodes.get("app.models.Order")!;
     const fn = geo.nodes.get("app.api.views.index")!;
-    expect(cls.w / fn.w).toBeCloseTo(780 / 380, 5);
+    expect(fn.w).toBeGreaterThan(380);
+    expect(fn.w).toBeLessThanOrEqual(cls.w);
+    expect(fn.w).toBeLessThanOrEqual(780);
   });
 
   it("sizes blocks by their lines of code", () => {
