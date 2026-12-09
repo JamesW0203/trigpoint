@@ -1,7 +1,21 @@
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import { AgentPicker } from "./AgentPicker";
 import { Evidence } from "./Ai";
-import { api, type AgentEvent, type AgentStatus, type Group, type ModuleNode, type Neighbor, type Overview, type SymbolDetail, type Tier } from "./api";
+import {
+  api,
+  type AgentEvent,
+  type AgentStatus,
+  type ComparisonInfo,
+  type FileChangeInfo,
+  type FileText,
+  type Group,
+  type ModuleNode,
+  type Neighbor,
+  type Overview,
+  type SymbolDetail,
+  type Tier,
+} from "./api";
+import { changeLabel } from "./changes";
 import { t } from "./i18n";
 
 export const tierLabel = (tier: Tier) =>
@@ -48,13 +62,83 @@ export function RuleGist({ doc, main }: { doc: string; main?: string[] }) {
   return null;
 }
 
-export function ModuleSummary({ mod, onOpen, ai }: { mod: ModuleNode; onOpen: () => void; ai: ReactNode }) {
+/** What the comparison did to a file, in one line. */
+function ChangeNote({ change, base }: { change: FileChangeInfo; base: string }) {
+  const lines = change.status === "deleted" ? `${change.deleted}` : `+${change.added} −${change.deleted}`;
+  return (
+    <p className={`change-note chg-text-${change.status}`}>
+      {t(`和 ${base} 相比：`, `Against ${base}: `)}
+      {change.old_path ? t(`重命名自 ${change.old_path}，`, `renamed from ${change.old_path}, `) : ""}
+      {changeLabel(change.status)}
+      {t(`（${lines} 行）`, ` (${lines} lines)`)}
+    </p>
+  );
+}
+
+const MAX_FILE_LINES = 3000;
+
+/** A file of the tree that isn't a block on the map (README, config…), or one the comparison
+ * deleted (shown as it was in the base). */
+export function FilePanel({ path, change, comparison }: { path: string; change?: FileChangeInfo; comparison?: ComparisonInfo }) {
+  const base = comparison?.base;
+  const [file, setFile] = useState<FileText | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  // a deleted file as it was where the comparison starts (the fork point), not at the tip of the base
+  const ref = change?.status === "deleted" ? comparison?.merge_base : undefined;
+  useEffect(() => {
+    let live = true;
+    setFile(null);
+    setErr(null);
+    api.file(path, ref).then(
+      (f) => live && setFile(f),
+      (e) => live && setErr(String(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [path, ref]);
+  const lines = file?.text?.split("\n") ?? [];
+  return (
+    <div className="detail">
+      <div className="kind">{t("文件", "File")}</div>
+      <h3>{path.split("/").pop()}</h3>
+      <div className="muted mono">{path}</div>
+      {change && base && <ChangeNote change={change} base={base} />}
+      {ref && <p className="muted small">{t(`下面是它在分叉点 ${ref.slice(0, 7)} 的内容。`, `Below is what it held at the fork point ${ref.slice(0, 7)}.`)}</p>}
+      {err && <p className="error">{err}</p>}
+      {!err && !file && <p className="muted">{t("加载中…", "Loading…")}</p>}
+      {file && file.text === null && <p className="muted">{file.reason}</p>}
+      {file?.text != null && (
+        <pre className="code">
+          {lines.slice(0, MAX_FILE_LINES).map((l, i) => (
+            <Fragment key={i}>
+              <span className="ln">{i + 1}</span>
+              {l}
+              {"\n"}
+            </Fragment>
+          ))}
+          {lines.length > MAX_FILE_LINES && <span className="muted">{t(`… 还有 ${lines.length - MAX_FILE_LINES} 行没显示`, `… ${lines.length - MAX_FILE_LINES} more lines not shown`)}</span>}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+export function ModuleSummary({ mod, onOpen, ai, change, base }: {
+  mod: ModuleNode;
+  onOpen: () => void;
+  ai: ReactNode;
+  /** when comparing and this file changed */
+  change?: FileChangeInfo;
+  base?: string;
+}) {
   const cs = mod.call_sites;
   return (
     <div className="detail">
       <div className="kind">{t("模块", "Module")}</div>
       <h3>{mod.id}</h3>
       <div className="muted mono">{mod.file}</div>
+      {change && base && <ChangeNote change={change} base={base} />}
       <RuleGist doc={mod.doc} main={mod.main} />
       {ai}
       {mod.parse_error && <p className="error">{t("解析失败：", "Parse failed: ")}{mod.parse_error}</p>}

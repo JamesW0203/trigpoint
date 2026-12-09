@@ -177,6 +177,8 @@ export interface ModuleNode {
   lang: string;
   ai_summary?: string;
   ai_picked?: number;
+  /** a file the comparison deleted, put back on the map where it was (id: "deleted:<path>") */
+  deleted?: boolean;
 }
 
 export interface OverviewEdge {
@@ -196,6 +198,67 @@ export interface Overview {
   symbols: SymbolRow[];
   symbol_edges: BlockEdge[];
   summary: Summary;
+  /** when the map was asked for with a base to compare against */
+  comparison?: ComparisonInfo;
+}
+
+export type ChangeStatus = "added" | "modified" | "deleted";
+
+export interface FileChangeInfo {
+  path: string;
+  /** a renamed file is "modified", with old_path */
+  status: ChangeStatus;
+  old_path: string | null;
+  added: number;
+  deleted: number;
+}
+
+/** The current code (with uncommitted edits) against `base`, from where the two diverged. */
+export interface ComparisonInfo {
+  base: string;
+  head: string;
+  merge_base: string;
+  files: FileChangeInfo[];
+  /** the classes and functions of the current code that changed, by symbol id */
+  symbols: Record<string, ChangeStatus>;
+}
+
+export interface WorkspaceInfo {
+  /** false: a folder outside git (files only, no branches) */
+  repository: boolean;
+  /** null when HEAD is detached */
+  branch: string | null;
+  commit: string;
+  uncommitted: string[];
+  files: string[];
+}
+
+export interface BranchInfo {
+  /** "main", or "origin/feature" for a remote branch */
+  name: string;
+  remote: boolean;
+  upstream: string | null;
+  updated_at: number;
+  subject: string;
+}
+
+export interface PullRequestInfo {
+  number: number;
+  title: string;
+  author: string;
+  head: string;
+  base: string;
+  url: string;
+  draft: boolean;
+  from_fork: boolean;
+  updated_at: string;
+}
+
+export interface FileText {
+  path: string;
+  /** null for a binary or very large file; reason says which */
+  text: string | null;
+  reason: string;
 }
 
 /** A class or function: a block of the map (top-level ones), or a member listed inside one. */
@@ -299,7 +362,18 @@ export const api = {
   status: () => get<Status>("/api/status"),
   /** ask the agent backend again whether it has a login, instead of its cached answer */
   recheckAgent: () => post<{ agent: AgentStatus }>("/api/agent/recheck"),
-  overview: () => get<Overview>("/api/overview"),
+  /** the map; with a base, also what the current code changes against it */
+  overview: (base?: string) => get<Overview>(base ? `/api/overview?base=${enc(base)}` : "/api/overview"),
+  workspace: () => get<WorkspaceInfo>("/api/workspace"),
+  /** any file of the tree; with a ref, as it is there (a file the comparison deleted) */
+  file: (path: string, ref?: string) => get<FileText>(`/api/file?path=${enc(path)}${ref ? `&ref=${enc(ref)}` : ""}`),
+  branches: () => get<{ branches: BranchInfo[] }>("/api/branches"),
+  /** checks the branch out in the user's working tree; the server re-indexes before answering */
+  switchBranch: (name: string) => post<{ workspace: WorkspaceInfo; summary: Summary }>("/api/branches/switch", { name }),
+  pullRequests: () => get<{ pull_requests: PullRequestInfo[] }>("/api/pull-requests", true),
+  /** checks out the PR's branch; compare against the returned base */
+  openPullRequest: (n: number) =>
+    post<{ pull_request: PullRequestInfo; base: string; workspace: WorkspaceInfo; summary: Summary }>(`/api/pull-requests/${n}/open`),
   /** a whole file's text, for the code level of the map */
   source: (file: string) => get<{ file: string; text: string }>(`/api/source/${file.split("/").map(enc).join("/")}`),
   symbol: (id: string) => get<SymbolDetail>(`/api/symbol/${enc(id)}`),

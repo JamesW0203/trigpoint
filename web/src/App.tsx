@@ -1,10 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
-import { api, type AiNoteRow, type AiResult, type Overview, type PreciseStatus, type SearchHit, type Status } from "./api";
+import {
+  api,
+  type AiNoteRow,
+  type AiResult,
+  type Overview,
+  type PreciseStatus,
+  type PullRequestInfo,
+  type SearchHit,
+  type Status,
+  type WorkspaceInfo,
+} from "./api";
 import { isTestModule, MapView } from "./MapView";
-import { AskPanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
+import { AskPanel, FilePanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
 import { AiBox } from "./Ai";
 import { setLang, t, useLang, type Lang } from "./i18n";
+import { Explorer } from "./Explorer";
+import { mapIdsForPath, pathForMapId } from "./changes";
+
+/** What the map is compared against: a branch, or a pull request's base. */
+interface Compare {
+  base: string;
+  label: string;
+  /** set when comparing a pull request: switching to another branch ends it */
+  pr?: number;
+}
+
+const detail = (e: unknown) => String(e).replace(/^Error: \d+ /, "");
 
 type Tab = "detail" | "ask";
 
@@ -41,11 +63,19 @@ export function App() {
   const [aiNotes, setAiNotes] = useState<Record<string, AiNoteRow>>({});
   const [symRev, setSymRev] = useState(0); // some module did: refetch the selected symbol's neighbours
   const landedAt = useRef<Record<string, number>>({});
+  // the explorer: the repository's files and branch, what the map is compared against, and a file
+  // opened in the tree that has no block on the map (README, config…)
+  const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
+  const [compare, setCompare] = useState<Compare | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [treeOnly, setTreeOnly] = useState<{ path: string; dir: boolean } | null>(null);
 
   const setAgentStatus = useCallback((a: Status["agent"]) => {
     setStatus((st) => (st ? { ...st, agent: a } : st));
   }, []);
 
+  const base = compare?.base;
+  const loadSeq = useRef(0); // only the latest map request may land (a comparison can start and stop meanwhile)
   const load = useCallback(() => {
     api.status().then((st) => {
       // once, when the page opens: the server's setting (the command line may have changed it);
@@ -55,17 +85,28 @@ export function App() {
       setStatus(st);
     }, (e) => setError(String(e)));
     const sent = Date.now();
-    api.overview().then(
+    const seq = ++loadSeq.current;
+    api.overview(base).then(
       (ov) => {
+        if (seq !== loadSeq.current) return;
         setOverview(ov);
         // the fresh overview carries every AI note that still matches the code, except ones that
         // landed while it was on its way
         setAiNotes((n) => Object.fromEntries(Object.entries(n).filter(([id]) => (landedAt.current[id] ?? 0) > sent)));
       },
-      (e) => setError(String(e)),
+      (e) => {
+        if (seq !== loadSeq.current) return;
+        if (!base) return setError(String(e));
+        setError(t(`没法和 ${base} 对比：`, `Cannot compare with ${base}: `) + detail(e));
+        setCompare(null); // back to the plain map
+      },
     );
-  }, []);
+  }, [base]);
   useEffect(load, [load]);
+  const loadWorkspace = useCallback(() => {
+    api.workspace().then(setWorkspace, (e) => setError(String(e)));
+  }, []);
+  useEffect(loadWorkspace, [loadWorkspace]);
 
   // While the SCIP pass runs, poll; when it finishes, reload the map with the upgraded edges.
   const preciseState = status?.precise?.state;
@@ -126,15 +167,87 @@ export function App() {
       <AiBox key={id} id={id} ai={status.ai} agent={status.agent} onAgent={setAgentStatus} onDone={aiDone} known={knownNote(id)} />
     ) : null;
 
-  // Pick up edits: re-index when the tab regains focus and files changed.
+  // Pick up edits: re-index when the tab regains focus and files changed. The file tree, the branch
+  // (switched in a terminal?) and a comparison can change without any source file changing.
   useEffect(() => {
-    const onFocus = () =>
+    const onFocus = () => {
+      loadWorkspace();
       api.reindex().then((r) => {
-        if (r.reindexed) load();
+        if (r.reindexed || base) load();
       }, () => undefined);
+    };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [load]);
+  }, [load, loadWorkspace, base]);
+
+  // ---- the explorer ------------------------------------------------------------------------
+  /** Switch branch (or check out a PR) in the user's repository; the server re-indexes, then the map reloads. */
+  const checkout = useCallback(
+    async (message: string, run: () => Promise<{ workspace: WorkspaceInfo }>): Promise<boolean> => {
+      setBusy(message);
+      setError(null);
+      try {
+        setWorkspace((await run()).workspace);
+        return true;
+      } catch (e) {
+        setError(detail(e));
+        return false;
+      } finally {
+        setBusy(null);
+      }
+    },
+    [],
+  );
+  const switchBranch = useCallback(
+    async (name: string) => {
+      if (!(await checkout(`正在切换到 ${name} 并重建地图…`, () => api.switchBranch(name)))) return;
+      if (compare?.pr) setCompare(null); // left the pull request's branch: its comparison no longer applies
+      else load();
+    },
+    [checkout, load, compare],
+  );
+  const openPullRequest = useCallback(
+    async (pr: PullRequestInfo) => {
+      let prBase = "";
+      const ok = await checkout(`正在检出 PR #${pr.number} 的分支 ${pr.head}…`, async () => {
+        const r = await api.openPullRequest(pr.number);
+        prBase = r.base;
+        return r;
+      });
+      if (!ok) return;
+      if (prBase === base) load(); // same base, new code: the comparison must be computed again
+      setCompare({ base: prBase, label: `PR #${pr.number} ${pr.title}`, pr: pr.number });
+    },
+    [checkout, load, base],
+  );
+  const stopCompare = useCallback(() => setCompare(null), []);
+
+  /** A file or folder clicked in the tree: select it on the map when it is there. */
+  const openPath = useCallback(
+    (path: string, dir: boolean) => {
+      const ids = overview ? mapIdsForPath(path, dir, overview) : [];
+      setTab("detail");
+      if (ids.length) {
+        setTreeOnly(null);
+        setSelection(ids);
+        fly(ids[0]);
+      } else {
+        setSelection([]);
+        setTreeOnly({ path, dir });
+      }
+    },
+    [overview, fly],
+  );
+  // selecting on the map takes over from a file opened in the tree
+  useEffect(() => {
+    if (selection.length) setTreeOnly(null);
+  }, [selection]);
+  const selectedPaths = useMemo(() => {
+    if (treeOnly) return [treeOnly.path];
+    if (!overview) return [];
+    return selection.map((id) => pathForMapId(id, overview)?.path).filter((p): p is string => !!p);
+  }, [selection, overview, treeOnly]);
+  const fileChange = useMemo(() => new Map((overview?.comparison?.files ?? []).map((f) => [f.path, f])), [overview]);
 
   useEffect(() => {
     if (!query.trim()) {
@@ -261,8 +374,28 @@ export function App() {
       </header>
 
       <main>
+        <Explorer
+          workspace={workspace}
+          comparison={overview?.comparison}
+          compareLabel={compare?.label ?? null}
+          busy={busy}
+          selectedPaths={selectedPaths}
+          onOpen={openPath}
+          onSwitchBranch={switchBranch}
+          onCompare={(b, label) => setCompare({ base: b, label })}
+          onOpenPullRequest={openPullRequest}
+          onStopCompare={stopCompare}
+        />
         <div className="map">
-          {error && <div className="banner error">{error}</div>}
+          {error && (
+            <div className="banner error">
+              {error}
+              <button className="banner-x" title={t("关闭", "Close")} onClick={() => setError(null)}>
+                ✕
+              </button>
+            </div>
+          )}
+          {busy && <div className="banner">{busy}</div>}
           <ReactFlowProvider>
             <MapView
               overview={overview}
@@ -314,10 +447,30 @@ export function App() {
                 <SelectionPanel ids={selection} onPick={pick} onAsk={() => ask(selection)} />
               ) : selectedGroup && overview ? (
                 <GroupPanel group={selectedGroup} overview={overview} onPick={pick} ai={aiBox(selectedGroup.id)} />
+              ) : selectedModule?.deleted ? (
+                <FilePanel path={selectedModule.file} change={fileChange.get(selectedModule.file)} comparison={overview?.comparison} />
               ) : selectedModule ? (
-                <ModuleSummary mod={selectedModule} ai={aiBox(selectedModule.id)} onOpen={() => fly(selectedModule.id)} />
+                <ModuleSummary
+                  mod={selectedModule}
+                  ai={aiBox(selectedModule.id)}
+                  onOpen={() => fly(selectedModule.id)}
+                  change={fileChange.get(selectedModule.file)}
+                  base={overview?.comparison?.base}
+                />
               ) : selected ? (
                 <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={symRev} />
+              ) : treeOnly && !treeOnly.dir ? (
+                <FilePanel path={treeOnly.path} change={fileChange.get(treeOnly.path)} comparison={overview?.comparison} />
+              ) : treeOnly ? (
+                <div className="detail muted">
+                  <p>
+                    <span className="mono">{treeOnly.path}</span>
+                    {t(
+                      " 里没有地图能显示的源码（Python、TS/JS、C/C++），所以地图上没有它。",
+                      " holds no source the map can show (Python, TS/JS, C/C++), so it is not on the map.",
+                    )}
+                  </p>
+                </div>
               ) : (
                 <div className="detail muted">
                   <p>

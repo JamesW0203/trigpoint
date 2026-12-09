@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 
@@ -19,9 +22,22 @@ from starlette.concurrency import run_in_threadpool
 
 from trigpoint import __version__, ai, backends, config, graph
 from trigpoint import precise
+from trigpoint.adapters.git_cli import GitCli
+from trigpoint.adapters.github_cli import GhPullRequests
+from trigpoint.adapters.plain_directory import PlainDirectory
 from trigpoint.agent import Agent, AgentUnavailable
-from trigpoint.indexer import IndexStore, file_signature, index_repository
+from trigpoint.indexer import IndexStore, file_signature, index_repository, python_ast
 from trigpoint.precise import Precise
+from trigpoint.workspace.model import (
+    ChangeStatus,
+    Comparison,
+    NotARepository,
+    PullRequestsUnavailable,
+    SymbolSpan,
+    UncommittedChanges,
+    WorkspaceError,
+)
+from trigpoint.workspace.use_cases import Workspace
 
 WEB_DIST = Path(str(resources.files("trigpoint"))) / "web" / "dist"
 
@@ -55,11 +71,18 @@ class Explain(BaseModel):
     again: bool = False  # retry after a failure
 
 
+class SwitchBranch(BaseModel):
+    name: str  # as the branch list names it: "main", or "origin/feature" for a remote branch
+
+
 class Project:
-    """One analysed repository: its index and the agent over it."""
+    """One analysed repository: its index, the agent over it, and its files and branches."""
 
     def __init__(self, root: Path):
         self.root = root.resolve()
+        git = GitCli.open(self.root)
+        self.workspace = Workspace(files=git or PlainDirectory(self.root), vcs=git,
+                                   pull_requests=GhPullRequests(self.root) if git else None)
         self.store = IndexStore(config.project_dir(self.root) / "index.db")
         self.agent = Agent(self.store, self.root)
         self.precise = Precise(self.root, self.store, config.project_dir(self.root))
@@ -107,6 +130,67 @@ class Project:
         """Run the SCIP pass in the background if the user turned it on."""
         if precise.enabled():
             self.precise.start()
+
+    def symbol_spans(self, files: list[str]) -> list[SymbolSpan]:
+        """Where the indexed classes and functions of these files are."""
+        spans = []
+        for i in range(0, len(files), 500):  # SQLite caps the number of parameters
+            chunk = files[i:i + 500]
+            rows = self.store.query("SELECT id, file, line, end_line FROM symbols WHERE kind != 'module' "
+                                    f"AND file IN ({','.join('?' * len(chunk))})", tuple(chunk))
+            spans += [SymbolSpan(r["id"], r["file"], r["line"], r["end_line"]) for r in rows]
+        texts: dict[str, list[str]] = {}
+        starts: dict[str, dict[int, int]] = {}
+        for f in {sp.file for sp in spans}:
+            try:
+                text = (self.root / f).read_text("utf-8", errors="replace")
+            except OSError:
+                continue
+            texts[f] = text.split("\n")  # not splitlines(): a form feed in code is not a line break
+            if f.endswith((".py", ".pyi")):  # a Python definition starts at its first decorator (the index keeps the def line)
+                starts[f] = python_ast.decorated_starts(text)
+
+        def placed(sp: SymbolSpan) -> SymbolSpan:
+            lines = texts.get(sp.file)
+            if lines is None:
+                return sp
+            first = lines[sp.line - 1] if 0 < sp.line <= len(lines) else ""
+            return replace(sp, line=starts.get(sp.file, {}).get(sp.line, sp.line), indent=len(first) - len(first.lstrip()))
+        return [placed(sp) for sp in spans]
+
+    def workspace_payload(self) -> dict:
+        state = self.workspace.state()
+        return {
+            "repository": self.workspace.is_repository,
+            "branch": state.branch if state else None,
+            "commit": state.commit if state else "",
+            "uncommitted": state.uncommitted if state else [],
+            "files": self.workspace.files(),
+        }
+
+
+@contextmanager
+def _workspace_errors() -> Iterator[None]:
+    """Version-control failures as HTTP errors whose detail the page shows as it is."""
+    try:
+        yield
+    except UncommittedChanges as e:
+        raise HTTPException(409, str(e)) from e
+    except PullRequestsUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+    except (NotARepository, WorkspaceError) as e:
+        raise HTTPException(400, str(e)) from e
+
+
+def _comparison_payload(comparison: Comparison, symbols: dict[str, ChangeStatus]) -> dict:
+    return {
+        "base": comparison.base,
+        "head": comparison.head,
+        "merge_base": comparison.merge_base,
+        "files": [{"path": c.path, "status": c.status, "old_path": c.old_path,
+                   "added": c.added_lines, "deleted": c.deleted_lines} for c in comparison.files],
+        "symbols": symbols,
+    }
 
 
 def _require_local_header(request: Request) -> None:
@@ -168,8 +252,59 @@ def create_app(project: Project) -> FastAPI:
         return {"agent": project.agent.status(), "ai": project.ai.status()}
 
     @app.get("/api/overview")
-    def overview():
-        return graph.overview(project.store)
+    def overview(base: str = ""):
+        """The map; with ``base``, also what the current code changes against it (and the source
+        files it deleted, put back on the map)."""
+        if not base:
+            return graph.overview(project.store)
+        with _workspace_errors():
+            comparison, symbols = project.workspace.compare(base, project.symbol_spans)
+        deleted = [(c.path, c.deleted_lines) for c in comparison.files if c.status == "deleted"]
+        return {**graph.overview(project.store, deleted), "comparison": _comparison_payload(comparison, symbols)}
+
+    # -- files, branches and pull requests (the explorer) -------------------------
+    @app.get("/api/workspace")
+    def workspace():
+        with _workspace_errors():
+            return project.workspace_payload()
+
+    @app.get("/api/file")
+    def file(path: str, ref: str = ""):
+        """Any file of the tree, for the side panel; with ``ref``, as it was there (a deleted file)."""
+        with _workspace_errors():
+            text = project.workspace.read_file(path, ref or None)
+        return {"path": text.path, "text": text.text, "reason": text.reason}
+
+    @app.get("/api/branches")
+    def branches():
+        with _workspace_errors():
+            return {"branches": [vars(b) for b in project.workspace.branches()]}
+
+    @app.post("/api/branches/switch")
+    def switch_branch(body: SwitchBranch, request: Request):
+        _require_local_header(request)  # it changes the user's working tree
+        with _workspace_errors():
+            project.workspace.switch_branch(body.name)
+        project.ensure_index()
+        project.start_precise()
+        return {"workspace": project.workspace_payload(), "summary": project.store.summary()}
+
+    @app.get("/api/pull-requests")
+    def pull_requests(request: Request):
+        _require_local_header(request)  # it runs gh against GitHub: not for other pages to trigger
+        with _workspace_errors():
+            return {"pull_requests": [vars(p) for p in project.workspace.pull_requests()]}
+
+    @app.post("/api/pull-requests/{number}/open")
+    def open_pull_request(number: int, request: Request):
+        """Check out the pull request's branch; the page then compares it with ``base``."""
+        _require_local_header(request)
+        with _workspace_errors():
+            pr, base = project.workspace.open_pull_request(number)
+        project.ensure_index()
+        project.start_precise()
+        return {"pull_request": vars(pr), "base": base, "workspace": project.workspace_payload(),
+                "summary": project.store.summary()}
 
     @app.get("/api/source/{file:path}")
     def source(file: str):
