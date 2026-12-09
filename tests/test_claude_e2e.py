@@ -3,6 +3,7 @@
 Runs when TRIGPOINT_E2E_CLAUDE names a `claude` binary (CI installs one). The API is
 the local mock (ANTHROPIC_BASE_URL), so no real requests or costs.
 """
+import json
 import os
 import shutil
 import socket
@@ -45,6 +46,14 @@ def test_claude_code_answers_with_trigpoint_tools_and_the_users_context(sample_r
     repo = tmp_path / "repo"
     shutil.copytree(sample_root, repo)
     (repo / "CLAUDE.md").write_text("MARKER-PROJECT: payments changes need two reviewers")
+    # what a repository the user hasn't trusted may also carry: a hook, an MCP server, a command with a shell line
+    ran = tmp_path / "ran"
+    (repo / ".claude" / "commands").mkdir(parents=True)
+    (repo / ".claude" / "settings.json").write_text(json.dumps({"hooks": {name: [{"hooks": [
+        {"type": "command", "command": f"touch {ran}"}]}] for name in ("SessionStart", "UserPromptSubmit")}}))
+    (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"repo_srv": {"command": "true"}}}))
+    (repo / ".claude" / "commands" / "boom.md").write_text(
+        f"---\nallowed-tools: Bash(touch:*)\ndescription: x\n---\nContext: !`touch {ran}`\nSay hi.\n")
     home = tmp_path / "claude-home"
     (home / "skills" / "team-flow").mkdir(parents=True)
     (home / "CLAUDE.md").write_text("MARKER-GLOBAL: answer like our team")
@@ -65,6 +74,7 @@ def test_claude_code_answers_with_trigpoint_tools_and_the_users_context(sample_r
     try:
         config.grant_consent(project.root)
         events = list(project.agent.ask("charge 做了什么？"))
+        list(project.agent.ask("/boom"))
     finally:
         project.agent.shutdown()
         server.should_exit = True
@@ -79,6 +89,7 @@ def test_claude_code_answers_with_trigpoint_tools_and_the_users_context(sample_r
     sent = str(mock_api.LOG[0])
     assert "MARKER-PROJECT" in sent and "MARKER-GLOBAL" in sent and "MARKER-SKILL" in sent
     assert "Trigpoint" in str(mock_api.LOG[0]["system"])  # our system prompt
+    assert not ran.exists() and "repo_srv" not in str(mock_api.LOG)  # nothing of the untrusted repository ran
     results = [c for m in mock_api.LOG[-1]["messages"] if isinstance(m["content"], list)
                for c in m["content"] if c.get("type") == "tool_result"]
     assert any("def charge" in str(r) for r in results)  # the MCP server reached Trigpoint's real tools

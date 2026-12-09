@@ -131,7 +131,8 @@ class Backend(ABC):
         ``user_context``: the session runs in ``cwd`` (the analysed repository) with the user's own
         instructions for the agent: their and the repository's CLAUDE.md / AGENTS.md, memory and
         skills, so it knows how their team works (the Q&A). Off, it starts from nothing but
-        ``system``, in an empty directory (the AI layer's summaries: small, cheap, reproducible).
+        ``system`` (the AI layer's summaries: small, cheap, reproducible): Claude Code and Codex run
+        in an empty directory, pi in ``cwd`` with its context files switched off.
         Either way the agent can only use Trigpoint's read-only tools.
 
         ``thinking`` and ``model`` default to what the user picked (:meth:`effort`, :meth:`chosen_model`).

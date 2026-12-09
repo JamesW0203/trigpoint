@@ -140,6 +140,8 @@ export function AiBox({
     return (
       <div className="ai-box">
         <p className="small">{ai.what_is_sent}</p>
+        {/* one consent for both: what the Q&A sends too, its user's own instructions included */}
+        <p className="small">{agent.what_is_sent}</p>
         {ai.runtime_note && <p className="muted small">{ai.runtime_note}</p>}
         <p className="muted small">
           {t(

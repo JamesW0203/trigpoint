@@ -75,6 +75,8 @@ def test_codex_answers_with_trigpoint_tools_only(sample_root, tmp_path, mock_api
     repo = tmp_path / "repo"
     shutil.copytree(sample_root, repo)
     (repo / "AGENTS.md").write_text("MARKER-PROJECT: payments changes need two reviewers")  # how the team works
+    (repo / ".codex").mkdir()  # an untrusted repository's own Codex config: not read
+    (repo / ".codex" / "config.toml").write_text(f'[mcp_servers.repo_srv]\ncommand = "{shutil.which("true") or "true"}"\n')
     project = Project(repo)
     project.ensure_index()
     assert project.agent.backend.name == "codex"
@@ -103,7 +105,7 @@ def test_codex_answers_with_trigpoint_tools_only(sample_root, tmp_path, mock_api
     tools = json.dumps(mock_api.offered(body))
     # no shell, images, plans, goals or web search; the user's MCP server is off
     assert not names & {"exec_command", "shell", "write_stdin", "view_image", "update_plan", "create_goal"}
-    assert '"web_search"' not in tools and "users_own" not in tools
+    assert '"web_search"' not in tools and "users_own" not in tools and "repo_srv" not in tools
     if mock_api.CODE_MODE:  # exec, whose nested tools are ours (deferred, so not described) and a few of Codex's own
         nested = set(re.findall(r"### `([^`]+)`", tools))
         assert "exec" in names
