@@ -100,6 +100,7 @@ def test_claude_code_answers_with_trigpoint_tools_and_the_users_context(sample_r
     assert "MARKER-PROJECT" in sent and "MARKER-GLOBAL" in sent and "MARKER-SKILL" in sent
     assert "Trigpoint" in str(mock_api.LOG[0]["system"])  # our system prompt
     assert not ran.exists() and "repo_srv" not in sent and "MARKER-REPO-SKILL" not in sent
+    assert "Say hi." not in str(mock_api.LOG)  # the repository's /boom command isn't loaded at all
     results = [c for m in mock_api.LOG[-1]["messages"] if isinstance(m["content"], list)
                for c in m["content"] if c.get("type") == "tool_result"]
     assert any("def charge" in str(r) for r in results)  # the MCP server reached Trigpoint's real tools

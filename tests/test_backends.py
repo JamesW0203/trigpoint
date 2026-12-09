@@ -491,6 +491,20 @@ def test_the_pool_does_not_mix_up_setups(tmp_path):
         llm.close()
 
 
+# -- Codex -------------------------------------------------------------------------
+
+def test_codex_lets_the_users_context_in_only_for_the_qa():
+    from trigpoint.backends.codex import LOCKDOWN, lockdown
+
+    before = json.dumps(LOCKDOWN, sort_keys=True)
+    assert lockdown(False) is LOCKDOWN and LOCKDOWN["project_doc_max_bytes"] == 0
+    asking = lockdown(True)
+    assert "project_doc_max_bytes" not in asking and "memories" not in asking["features"]  # AGENTS.md, memories
+    assert not any(asking["features"][k] for k in ("hooks", "shell_tool", "plugins", "apps"))
+    assert asking["skills"] == {"include_instructions": False} and asking["web_search"] == "disabled"
+    assert json.dumps(LOCKDOWN, sort_keys=True) == before
+
+
 # -- Claude Code -------------------------------------------------------------------
 
 def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
@@ -515,7 +529,8 @@ def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
     assert run["env"].get("CLAUDE_CODE_DISABLE_CLAUDE_MDS") == "1"
 
 
-def test_claude_code_asks_in_the_repository_with_the_users_context(tmp_path, claude_cli):
+def test_claude_code_asks_in_the_repository_with_the_users_context(tmp_path, claude_cli, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_CLAUDE_MDS", raising=False)  # whatever the developer's shell has
     s = ClaudeCodeBackend().open_session(system="sys", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path,
                                          user_context=True)
     try:

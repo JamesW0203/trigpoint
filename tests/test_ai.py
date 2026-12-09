@@ -78,6 +78,8 @@ def test_a_module_is_explained_when_asked_and_only_that_module(sample_root, clau
     assert c.post("/api/ai/explain", json={"id": "pkg:nope"}, headers=H).status_code == 404
     req = claude.LOG[0]
     assert req["model"] == "claude-opus-5-5" and req["tools"] == ["tp_submit_module"]
+    # summaries come from the code alone: never with the user's CLAUDE.md / AGENTS.md, memory or skills
+    assert p.ai.backend.sessions and not any(s.user_context for s in p.ai.backend.sessions)
 
     ov = c.get("/api/overview").json()
     api_node = next(n for n in ov["nodes"] if n["id"] == "shop.api")
