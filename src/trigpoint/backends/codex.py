@@ -229,6 +229,10 @@ class CodexSession(Session):
         try:
             server = self._ensure()
             events = server.events
+            while not events.empty():  # leftovers of a turn that was stopped or left unread
+                if events.get_nowait().get("method") == "_exit":
+                    events.put({"method": "_exit"})
+                    break
             params = {"threadId": self.thread, "input": [{"type": "text", "text": message}]}
             if self.thinking:
                 params["effort"] = self.thinking
@@ -260,8 +264,9 @@ class CodexSession(Session):
                     yield {"type": "error", "message": tr("Codex 意外退出", "Codex quit unexpectedly") + (f": {tail}" if tail else "")}
                 yield {"type": "done", "aborted": self._aborted}
                 return
-            if p.get("threadId") not in (None, self.thread):
-                continue  # an earlier conversation's leftovers
+            turn_id = p.get("turnId") or (p.get("turn") or {}).get("id")
+            if p.get("threadId") not in (None, self.thread) or turn_id not in (None, self.turn):
+                continue  # an earlier conversation's or turn's leftovers (one stopped while it ran)
             if method == "item/agentMessage/delta":
                 yield {"type": "text_delta", "delta": p.get("delta", "")}
             elif method in ("item/started", "item/completed"):

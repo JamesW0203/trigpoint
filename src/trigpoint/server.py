@@ -148,8 +148,9 @@ def create_app(project: Project) -> FastAPI:
         return {"agent": project.agent.status()}
 
     @app.get("/api/agent/catalog")
-    def agent_catalog(backend: str):
+    def agent_catalog(backend: str, request: Request):
         """What can be picked for one agent: its models and efforts, and what was picked last."""
+        _require_local_header(request)  # it starts the agent to ask it: not for other pages to trigger
         if backend not in backends.NAMES:
             raise HTTPException(404, "unknown agent")
         b = project.backend(backend)

@@ -149,6 +149,9 @@ def test_a_language_set_on_the_command_line_reaches_a_running_server(sample_root
     assert refreshed == ["en"]  # once
 
 
+LOCAL = {"X-Trigpoint": "1"}  # the header only the page sends
+
+
 def test_picking_an_agent_switches_the_qa_and_the_ai_layer_at_once(sample_root, tmp_path, monkeypatch):
     claude = tmp_path / "claude"
     claude.write_text("#!/bin/sh\nexit 0\n")
@@ -161,10 +164,11 @@ def test_picking_an_agent_switches_the_qa_and_the_ai_layer_at_once(sample_root, 
     assert [b["name"] for b in s["backends"]] == ["pi", "claude-code", "codex"]
     assert s["chosen_model"] is None and s["chosen_effort"] is None
 
-    cat = c.get("/api/agent/catalog", params={"backend": "claude-code"}).json()
+    assert c.get("/api/agent/catalog", params={"backend": "claude-code"}).status_code == 403  # page header
+    cat = c.get("/api/agent/catalog", params={"backend": "claude-code"}, headers=LOCAL).json()
     assert cat["ready"] and [m["id"] for m in cat["catalog"]["models"]] == ["opus", "sonnet", "haiku"]
     assert "max" in cat["catalog"]["efforts"] and cat["chosen"] == {"model": None, "effort": None}
-    assert c.get("/api/agent/catalog", params={"backend": "nope"}).status_code == 404
+    assert c.get("/api/agent/catalog", params={"backend": "nope"}, headers=LOCAL).status_code == 404
 
     assert c.post("/api/agent/choose", json={"backend": "claude-code", "model": "opus"}).status_code == 403  # page header
     r = c.post("/api/agent/choose", json={"backend": "claude-code", "model": "opus", "effort": "high"},
@@ -172,11 +176,11 @@ def test_picking_an_agent_switches_the_qa_and_the_ai_layer_at_once(sample_root, 
     assert r["agent"]["backend"] == "claude-code" and r["agent"]["model"] == "opus"
     assert r["agent"]["chosen_effort"] == "high" and r["ai"]["backend"] == "Claude Code"
     assert project.agent.backend is project.ai.backend and project.agent.backend.name == "claude-code"
-    assert c.get("/api/agent/catalog", params={"backend": "claude-code"}).json()["chosen"] == {"model": "opus", "effort": "high"}
+    assert c.get("/api/agent/catalog", params={"backend": "claude-code"}, headers=LOCAL).json()["chosen"] == {"model": "opus", "effort": "high"}
 
     # codex isn't installed here: it can still be picked, and says what is missing
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    cat = c.get("/api/agent/catalog", params={"backend": "codex"}).json()
+    cat = c.get("/api/agent/catalog", params={"backend": "codex"}, headers=LOCAL).json()
     assert cat["ready"] is False and cat["detail"]
     r = c.post("/api/agent/choose", json={"backend": "pi", "model": None, "effort": None}, headers={"X-Trigpoint": "1"}).json()
     assert r["agent"]["backend"] == "pi"

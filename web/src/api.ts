@@ -276,8 +276,9 @@ async function fail(r: Response): Promise<never> {
   throw new Error(`${r.status} ${msg}`);
 }
 
-async function get<T>(url: string): Promise<T> {
-  const r = await fetch(url);
+async function get<T>(url: string, local = false): Promise<T> {
+  // `local`: the request starts something (an agent), so it carries the header other pages can't send
+  const r = await fetch(url, local ? { headers: { "X-Trigpoint": "1" } } : undefined);
   if (!r.ok) return fail(r);
   return r.json() as Promise<T>;
 }
@@ -308,7 +309,7 @@ export const api = {
   enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
   setLang: (lang: "zh" | "en") => post<{ lang: "zh" | "en" }>("/api/lang", { lang }),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
-  agentCatalog: (backend: string) => get<AgentCatalogReply>(`/api/agent/catalog?backend=${enc(backend)}`),
+  agentCatalog: (backend: string) => get<AgentCatalogReply>(`/api/agent/catalog?backend=${enc(backend)}`, true),
   /** switch the Q&A and AI explanations to this agent, model and effort (null: its default) */
   chooseAgent: (backend: string, model: string | null, effort: string | null) =>
     post<{ agent: AgentStatus; ai: AiStatus }>("/api/agent/choose", { backend, model, effort }),

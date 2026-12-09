@@ -167,3 +167,19 @@ def test_codex_lists_its_models_for_the_picker(mock_api):
     cat = b.catalog()
     assert cat["models"] and all(m["id"] and isinstance(m["efforts"], list) for m in cat["models"])
     assert b.model() == "Codex 默认模型" or b.model() in {m["id"] for m in cat["models"]}
+
+
+def test_a_stopped_turn_does_not_leak_into_the_next_question(tmp_path, mock_api):
+    from trigpoint.backends.codex import CodexBackend
+
+    s = CodexBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        for ev in s.prompt("first", timeout=60):
+            if ev["type"] == "tool":
+                s.abort()  # e.g. the page was closed mid-answer, or it timed out
+        time.sleep(1)  # the stopped turn's last events come in meanwhile
+        again = list(s.prompt("second", timeout=60))
+    finally:
+        s.close()
+    assert again[-1] == {"type": "done", "aborted": False}, again
+    assert "".join(e.get("delta", "") for e in again)  # its own answer, not the old turn's end
