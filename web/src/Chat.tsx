@@ -155,6 +155,15 @@ function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => vo
         </div>
       );
     },
+    img({ src, alt }) {
+      // never loaded: an answer can carry text from the repository, and an outside image would
+      // tell whoever wrote it that the page was opened. Shown as a link to open by hand.
+      return (
+        <a href={src} target="_blank" rel="noreferrer noopener" title={src}>
+          {alt || t("图片", "image")}
+        </a>
+      );
+    },
     a({ href, children }) {
       return (
         <a href={href} target="_blank" rel="noreferrer noopener">
@@ -360,7 +369,7 @@ function Conversation({ status, focus, draft, onDraftUsed, onStatus, onPick, pic
   useEffect(() => {
     if (!draft) return;
     setQ(draft);
-    boxRef.current?.focus();
+    boxRef.current?.focus({ preventScroll: true }); // the panel may still be sliding out
     boxRef.current?.select();
     onDraftUsed();
   }, [draft, onDraftUsed]);
