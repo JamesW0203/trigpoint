@@ -20,6 +20,7 @@ from trigpoint.workspace.model import (
     PullRequestsUnavailable,
     SymbolSpan,
     UncommittedChanges,
+    WorkspaceError,
     symbol_changes,
 )
 from trigpoint.workspace.use_cases import Workspace
@@ -182,6 +183,24 @@ def test_uncommitted_edits_count_too(repo):
     assert symbols["shop.models.Order.total"] == "modified"
 
 
+def test_a_changed_decorator_changes_what_it_decorates(repo):
+    write(repo, "shop/routes.py", "def route(p):\n    return lambda f: f\n\n\n@route(\n    '/a',\n)\ndef page():\n    return 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "routes")
+    git(repo, "switch", "-qc", "retarget")
+    write(repo, "shop/routes.py", "def route(p):\n    return lambda f: f\n\n\n@route(\n    '/b',\n)\ndef page():\n    return 1\n")
+    _, c = client_for(repo)
+    symbols = c.get("/api/overview", params={"base": "feature"}).json()["comparison"]["symbols"]
+    assert symbols == {"shop.routes.page": "modified"}
+
+
+def test_git_failures_name_the_files(repo):
+    write(repo, "shop/old.py", "untracked here, tracked on main\n")
+    with pytest.raises(WorkspaceError) as e:
+        Workspace(GitCli(repo), GitCli(repo)).switch_branch("main")
+    assert "shop/old.py" in str(e.value) and str(e.value).count("\n") >= 1
+
+
 def test_a_folder_inside_the_repository(repo):
     _, c = client_for(repo / "shop")
     files = c.get("/api/workspace").json()["files"]
@@ -279,13 +298,14 @@ def test_without_gh_pull_requests_say_how_to_get_them(repo, tmp_path, monkeypatc
     with pytest.raises(PullRequestsUnavailable, match="gh"):
         GhPullRequests(repo).list()
     _, c = client_for(repo)
-    r = c.get("/api/pull-requests")
+    assert c.get("/api/pull-requests").status_code == 403  # runs gh: needs the page's header
+    r = c.get("/api/pull-requests", headers={"X-Trigpoint": "1"})
     assert r.status_code == 503 and r.json()["detail"] == no_gh()
 
 
 def test_gh_failures_reach_the_page(repo, tmp_path, monkeypatch):
     fake_gh(tmp_path, monkeypatch, "sys.stderr.write('To get started with GitHub CLI, please run:  gh auth login\\n'); sys.exit(4)")
     _, c = client_for(repo)
-    r = c.get("/api/pull-requests")
+    r = c.get("/api/pull-requests", headers={"X-Trigpoint": "1"})
     assert r.status_code == 503 and "gh auth login" in r.json()["detail"]
     assert json.loads(json.dumps(r.json()))  # well-formed for the page

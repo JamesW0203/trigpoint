@@ -5,6 +5,7 @@ import json
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from trigpoint.adapters.git_cli import GitCli
 from trigpoint.adapters.github_cli import GhPullRequests
 from trigpoint.adapters.plain_directory import PlainDirectory
 from trigpoint.agent import Agent, AgentUnavailable
-from trigpoint.indexer import IndexStore, file_signature, index_repository
+from trigpoint.indexer import IndexStore, file_signature, index_repository, python_ast
 from trigpoint.precise import Precise
 from trigpoint.workspace.model import (
     ChangeStatus,
@@ -138,7 +139,14 @@ class Project:
             rows = self.store.query("SELECT id, file, line, end_line FROM symbols WHERE kind != 'module' "
                                     f"AND file IN ({','.join('?' * len(chunk))})", tuple(chunk))
             spans += [SymbolSpan(r["id"], r["file"], r["line"], r["end_line"]) for r in rows]
-        return spans
+        # a Python definition starts at its first decorator (the index keeps the def line)
+        starts: dict[str, dict[int, int]] = {}
+        for f in {sp.file for sp in spans if sp.file.endswith((".py", ".pyi"))}:
+            try:
+                starts[f] = python_ast.decorated_starts((self.root / f).read_text("utf-8", errors="replace"))
+            except OSError:
+                pass
+        return [replace(sp, line=starts[sp.file].get(sp.line, sp.line)) if sp.file in starts else sp for sp in spans]
 
     def workspace_payload(self) -> dict:
         state = self.workspace.state()
@@ -272,7 +280,8 @@ def create_app(project: Project) -> FastAPI:
         return {"workspace": project.workspace_payload(), "summary": project.store.summary()}
 
     @app.get("/api/pull-requests")
-    def pull_requests():
+    def pull_requests(request: Request):
+        _require_local_header(request)  # it runs gh against GitHub: not for other pages to trigger
         with _workspace_errors():
             return {"pull_requests": [vars(p) for p in project.workspace.pull_requests()]}
 

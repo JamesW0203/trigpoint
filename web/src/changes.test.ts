@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ComparisonInfo, ModuleNode, Overview, SymbolRow } from "./api";
-import { ancestors, buildTree, combine, DELETED, mapChanges, mapIdForPath, pathForMapId, treeChanges } from "./changes";
+import { ancestors, buildTree, combine, DELETED, mapChanges, mapIdsForPath, pathForMapId, treeChanges } from "./changes";
 import { buildGeo, TOP } from "./geo";
 
 const mod = (id: string, file: string, group: string | null, extra: Partial<ModuleNode> = {}): ModuleNode => ({
@@ -112,12 +112,12 @@ describe("the map's changes", () => {
 describe("tree paths and map ids", () => {
   const ov = overview(comparison);
   it("finds the map's block for a file or folder", () => {
-    expect(mapIdForPath("src/app/models.py", false, ov)).toBe("app.models");
-    expect(mapIdForPath("lib/old.py", false, ov)).toBe(`${DELETED}lib/old.py`);
-    expect(mapIdForPath("lib", true, ov)).toBe("pkg:lib");
-    expect(mapIdForPath("src", true, ov)).toBe("pkg:src/app"); // folded into its only subfolder
-    expect(mapIdForPath("README.md", false, ov)).toBeNull(); // not source: not on the map
-    expect(mapIdForPath("docs", true, ov)).toBeNull();
+    expect(mapIdsForPath("src/app/models.py", false, ov)).toEqual(["app.models"]);
+    expect(mapIdsForPath("lib/old.py", false, ov)).toEqual([`${DELETED}lib/old.py`]);
+    expect(mapIdsForPath("lib", true, ov)).toEqual(["pkg:lib"]);
+    expect(mapIdsForPath("src", true, ov)).toEqual(["pkg:src/app"]); // folded into its only subfolder
+    expect(mapIdsForPath("README.md", false, ov)).toEqual([]); // not source: not on the map
+    expect(mapIdsForPath("docs", true, ov)).toEqual([]);
   });
 
   it("finds the tree path of a folder, file, or class", () => {

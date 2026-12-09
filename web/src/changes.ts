@@ -109,14 +109,14 @@ export function mapChanges(geo: Geo, comparison: ComparisonInfo | undefined): Ma
   return out;
 }
 
-/** The map id that stands for a tree path: a file's module, or the folder's group. A folder that
- * holds nothing but one subfolder is drawn as that subfolder ("src/app"). null: not on the map. */
-export function mapIdForPath(path: string, dir: boolean, overview: Overview): string | null {
-  if (!dir) return overview.nodes.find((n) => n.file === path)?.id ?? null;
-  if (overview.groups.some((g) => g.id === `pkg:${path}`)) return `pkg:${path}`;
+/** The map ids that stand for a tree path: a file's module, or the folder's group. A folder the
+ * map does not draw as one block stands for its outermost subfolders on the map ("src" holding
+ * only "src/app" is drawn as "src/app"). Empty: not on the map. */
+export function mapIdsForPath(path: string, dir: boolean, overview: Overview): string[] {
+  if (!dir) return overview.nodes.filter((n) => n.file === path).map((n) => n.id);
+  if (overview.groups.some((g) => g.id === `pkg:${path}`)) return [`pkg:${path}`];
   const inside = overview.groups.filter((g) => g.full.startsWith(`${path}/`));
-  const outer = inside.filter((g) => !inside.some((o) => o.id === g.parent));
-  return outer.length === 1 ? outer[0].id : null;
+  return inside.filter((g) => !inside.some((o) => o.id === g.parent)).map((g) => g.id);
 }
 
 /** The tree path of a map id: a folder, a file, or the file a class or function is in. */

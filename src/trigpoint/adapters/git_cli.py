@@ -33,6 +33,17 @@ def _env() -> dict[str, str]:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
 
 
+
+def _reason(stderr: str) -> str:
+    """Why git failed: from its first ``error:``/``fatal:`` line on (the files it names follow it,
+    the last line is often just "Aborting"); else its last line."""
+    lines = [line.rstrip() for line in stderr.strip().splitlines() if line.strip()]
+    first = next((i for i, line in enumerate(lines) if line.startswith(("error:", "fatal:"))), None)
+    if first is None:
+        return lines[-1] if lines else ""
+    shown = lines[first:first + 12]
+    return "\n".join(shown) + ("\n…" if len(lines) > first + 12 else "")
+
 class GitCli:
     def __init__(self, root: Path):
         self.root = root
@@ -55,8 +66,7 @@ class GitCli:
         except subprocess.TimeoutExpired as e:
             raise WorkspaceError(tr(f"git {args[0]} 超时", f"git {args[0]} timed out")) from e
         if proc.returncode != 0:
-            lines = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-            why = lines[-1] if lines else tr(f"退出码 {proc.returncode}", f"exit code {proc.returncode}")
+            why = _reason(proc.stderr.decode("utf-8", "replace")) or tr(f"退出码 {proc.returncode}", f"exit code {proc.returncode}")
             raise WorkspaceError(tr(f"git {args[0]} 失败：{why}", f"git {args[0]} failed: {why}"))
         return proc.stdout
 

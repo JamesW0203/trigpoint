@@ -370,7 +370,7 @@ export const api = {
   branches: () => get<{ branches: BranchInfo[] }>("/api/branches"),
   /** checks the branch out in the user's working tree; the server re-indexes before answering */
   switchBranch: (name: string) => post<{ workspace: WorkspaceInfo; summary: Summary }>("/api/branches/switch", { name }),
-  pullRequests: () => get<{ pull_requests: PullRequestInfo[] }>("/api/pull-requests"),
+  pullRequests: () => get<{ pull_requests: PullRequestInfo[] }>("/api/pull-requests", true),
   /** checks out the PR's branch; compare against the returned base */
   openPullRequest: (n: number) =>
     post<{ pull_request: PullRequestInfo; base: string; workspace: WorkspaceInfo; summary: Summary }>(`/api/pull-requests/${n}/open`),

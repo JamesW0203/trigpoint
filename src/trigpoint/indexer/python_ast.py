@@ -92,6 +92,19 @@ class ModuleInfo:
     import_lines: list[tuple[str, int]] = field(default_factory=list)  # (dotted target, line)
 
 
+def decorated_starts(source: str) -> dict[int, int]:
+    """The line of each decorated ``def``/``class`` -> the line of its first decorator: a change
+    to a decorator (a route, a fixture, ``@property``) is a change to what it decorates."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return {}
+    return {n.lineno: min(d.lineno for d in n.decorator_list) for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.decorator_list}
+
+
 def _first_doc_line(node) -> str:
     doc = ast.get_docstring(node, clean=True) or ""
     return doc.strip().splitlines()[0][:200] if doc.strip() else ""

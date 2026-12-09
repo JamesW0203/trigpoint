@@ -16,7 +16,7 @@ import { AskPanel, FilePanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolP
 import { AiBox } from "./Ai";
 import { setLang, t, useLang, type Lang } from "./i18n";
 import { Explorer } from "./Explorer";
-import { mapIdForPath, pathForMapId } from "./changes";
+import { mapIdsForPath, pathForMapId } from "./changes";
 
 /** What the map is compared against: a branch, or a pull request's base. */
 interface Compare {
@@ -225,12 +225,12 @@ export function App() {
   /** A file or folder clicked in the tree: select it on the map when it is there. */
   const openPath = useCallback(
     (path: string, dir: boolean) => {
-      const id = overview ? mapIdForPath(path, dir, overview) : null;
+      const ids = overview ? mapIdsForPath(path, dir, overview) : [];
       setTab("detail");
-      if (id) {
+      if (ids.length) {
         setTreeOnly(null);
-        setSelection([id]);
-        fly(id);
+        setSelection(ids);
+        fly(ids[0]);
       } else {
         setSelection([]);
         setTreeOnly({ path, dir });
@@ -448,7 +448,7 @@ export function App() {
               ) : selectedGroup && overview ? (
                 <GroupPanel group={selectedGroup} overview={overview} onPick={pick} ai={aiBox(selectedGroup.id)} />
               ) : selectedModule?.deleted ? (
-                <FilePanel path={selectedModule.file} change={fileChange.get(selectedModule.file)} base={overview?.comparison?.base} />
+                <FilePanel path={selectedModule.file} change={fileChange.get(selectedModule.file)} comparison={overview?.comparison} />
               ) : selectedModule ? (
                 <ModuleSummary
                   mod={selectedModule}
@@ -460,7 +460,7 @@ export function App() {
               ) : selected ? (
                 <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={symRev} />
               ) : treeOnly && !treeOnly.dir ? (
-                <FilePanel path={treeOnly.path} change={fileChange.get(treeOnly.path)} base={overview?.comparison?.base} />
+                <FilePanel path={treeOnly.path} change={fileChange.get(treeOnly.path)} comparison={overview?.comparison} />
               ) : treeOnly ? (
                 <div className="detail muted">
                   <p>

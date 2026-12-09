@@ -5,6 +5,7 @@ import {
   api,
   type AgentEvent,
   type AgentStatus,
+  type ComparisonInfo,
   type FileChangeInfo,
   type FileText,
   type Group,
@@ -78,10 +79,12 @@ const MAX_FILE_LINES = 3000;
 
 /** A file of the tree that isn't a block on the map (README, config…), or one the comparison
  * deleted (shown as it was in the base). */
-export function FilePanel({ path, change, base }: { path: string; change?: FileChangeInfo; base?: string }) {
+export function FilePanel({ path, change, comparison }: { path: string; change?: FileChangeInfo; comparison?: ComparisonInfo }) {
+  const base = comparison?.base;
   const [file, setFile] = useState<FileText | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const ref = change?.status === "deleted" ? base : undefined;
+  // a deleted file as it was where the comparison starts (the fork point), not at the tip of the base
+  const ref = change?.status === "deleted" ? comparison?.merge_base : undefined;
   useEffect(() => {
     let live = true;
     setFile(null);
@@ -101,7 +104,7 @@ export function FilePanel({ path, change, base }: { path: string; change?: FileC
       <h3>{path.split("/").pop()}</h3>
       <div className="muted mono">{path}</div>
       {change && base && <ChangeNote change={change} base={base} />}
-      {ref && <p className="muted small">{t(`下面是它在 ${ref} 里的内容。`, `Below is what it held in ${ref}.`)}</p>}
+      {ref && <p className="muted small">{t(`下面是它在分叉点 ${ref.slice(0, 7)} 的内容。`, `Below is what it held at the fork point ${ref.slice(0, 7)}.`)}</p>}
       {err && <p className="error">{err}</p>}
       {!err && !file && <p className="muted">{t("加载中…", "Loading…")}</p>}
       {file && file.text === null && <p className="muted">{file.reason}</p>}

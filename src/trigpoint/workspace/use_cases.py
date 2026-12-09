@@ -54,9 +54,9 @@ class Workspace:
             raise NotARepository()
         data = (self._vcs or self._files).read(path, ref)
         if len(data) > MAX_SHOWN_BYTES:
-            return FileText(path, None, f"文件太大（{len(data) // 1024} KB），这里不显示")
+            return FileText(path, None, tr(f"文件太大（{len(data) // 1024} KB），这里不显示", f"Too large to show ({len(data) // 1024} KB)"))
         if b"\0" in data[:8000]:
-            return FileText(path, None, "二进制文件，不显示内容")
+            return FileText(path, None, tr("二进制文件，不显示内容", "Binary file, not shown"))
         return FileText(path, data.decode("utf-8", errors="replace"))
 
     # -- branches --------------------------------------------------------------
