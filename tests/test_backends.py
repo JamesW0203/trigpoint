@@ -1,4 +1,4 @@
-"""The agent backends (pi, Claude Code) behind one interface, with scripted stand-ins."""
+"""The agent backends (pi, Claude Code, Codex) behind one interface, with scripted stand-ins."""
 import json
 import os
 import sys
@@ -42,15 +42,22 @@ def read_log(path: Path) -> list[dict]:
 
 # -- choosing a backend ----------------------------------------------------------
 
-def test_pi_is_the_default_and_claude_code_is_one_setting_away(monkeypatch):
-    assert backends.make().name == "pi"
-    monkeypatch.setenv("TRIGPOINT_AGENT", "claude-code")
+def test_pi_is_the_default_and_the_pick_is_remembered_per_agent():
+    assert backends.make().name == "pi" and config.agent_choice() == {"backend": "pi", "model": None, "effort": None}
+    config.choose_agent("claude-code", "opus", "high")
     assert backends.make().name == "claude-code"
-    monkeypatch.delenv("TRIGPOINT_AGENT")
-    config.save_config({**config.load_config(), "agent_backend": "claude"})
-    assert backends.make().name == "claude-code"
+    config.choose_agent("codex", None, None)
+    assert backends.make().name == "codex"
+    config.choose_agent("claude-code", *config.agent_pick("claude-code").values())  # switching back
+    assert config.agent_choice() == {"backend": "claude-code", "model": "opus", "effort": "high"}
+    b = backends.make()
+    assert b.chosen_model() == "opus" and b.effort() == "high"
+    config.choose_agent("claude-code", "opus", "turbo")  # not an effort Claude Code has
+    assert b.effort() == "medium"
     with pytest.raises(backends.BackendUnavailable):
         backends.make("opencode")
+    with pytest.raises(ValueError):
+        config.choose_agent("opencode", None, None)
 
 
 # -- pi ----------------------------------------------------------------------------
@@ -109,8 +116,21 @@ def test_trigpoint_passes_a_model_only_when_the_user_names_one(local_pi, monkeyp
     assert "--model" not in argv()  # pi's own default, whatever it is
     pi_settings(defaultProvider="openai", defaultModel="gpt-5")
     assert "--model" not in argv() and PiBackend().model() == "openai/gpt-5"
-    monkeypatch.setenv("TRIGPOINT_MODEL", "zai/glm-5.4")
+    config.choose_agent("pi", "zai/glm-5.4", None)
     assert argv()[argv().index("--model") + 1] == "zai/glm-5.4"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh script")
+def test_the_picker_offers_the_models_pi_has_set_up(local_pi, monkeypatch):
+    monkeypatch.setenv("FAKE_PI_AUTH", "1")
+    monkeypatch.setenv("FAKE_PI_MODEL", "zai/glm-5.4")
+    cat = PiBackend().catalog()
+    assert [(m["id"], m["efforts"]) for m in cat["models"]] == [
+        ("zai/glm-5.4", ["off", "minimal", "low", "medium", "high"]),
+        ("openai/gpt-6", ["minimal", "low", "medium", "high", "xhigh"]),  # no "off", and xhigh but not max
+        ("local/tiny", ["off"]),
+    ]
+    assert cat["default_effort"] == "medium"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sh script")
@@ -119,7 +139,7 @@ def test_a_running_session_follows_a_changed_model(local_pi, tmp_path, monkeypat
     s = b.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
     try:
         list(s.prompt("hi", timeout=30))
-        monkeypatch.setenv("TRIGPOINT_MODEL", "zai/glm-5.4")
+        config.choose_agent("pi", "zai/glm-5.4", None)
         list(s.prompt("hi again", timeout=30))
         list(s.prompt("and again", timeout=30))  # nothing changed: same process
     finally:
@@ -489,12 +509,14 @@ def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
     assert Path(run["cwd"]).resolve() != tmp_path.resolve() and not any(Path(run["cwd"]).iterdir())
 
 
-def test_claude_code_gets_a_model_only_when_the_user_names_one(monkeypatch):
+def test_claude_code_gets_a_model_only_when_the_user_picks_one():
     b = ClaudeCodeBackend()
-    argv = lambda: b.argv(system_file=Path("s.md"), mcp_config=Path("m.json"), thinking="low", model=None)  # noqa: E731
+    argv = lambda: b.argv(system_file=Path("s.md"), mcp_config=Path("m.json"), thinking="max", model=None)  # noqa: E731
     assert "--model" not in argv() and b.model() == "Claude Code 默认模型"
-    monkeypatch.setenv("TRIGPOINT_CLAUDE_MODEL", "claude-sonnet-5-5")
+    assert argv()[argv().index("--effort") + 1] == "max"
+    config.choose_agent("claude-code", "claude-sonnet-5-5", None)
     assert argv()[argv().index("--model") + 1] == "claude-sonnet-5-5" == b.model()
+    assert [m["id"] for m in b.catalog()["models"]] == ["opus", "sonnet", "haiku"]
 
 
 def test_claude_code_answers_questions(tmp_path, claude_cli):

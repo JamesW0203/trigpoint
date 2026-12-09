@@ -11,6 +11,8 @@ import time
 
 import pytest
 
+from trigpoint import config
+
 CLAUDE = os.environ.get("TRIGPOINT_E2E_CLAUDE")
 CLAUDE = shutil.which(CLAUDE) or CLAUDE if CLAUDE else None
 pytestmark = pytest.mark.skipif(not CLAUDE, reason="set TRIGPOINT_E2E_CLAUDE to a claude binary")
@@ -22,7 +24,7 @@ def mock_api(monkeypatch):
 
     mock = mock_anthropic.serve()
     monkeypatch.setenv("TRIGPOINT_CLAUDE", CLAUDE)
-    monkeypatch.setenv("TRIGPOINT_AGENT", "claude-code")
+    config.choose_agent("claude-code", None, None)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{mock.server_port}")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")

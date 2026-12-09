@@ -17,7 +17,7 @@ from fastapi.responses import (
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from trigpoint import __version__, ai, config, graph
+from trigpoint import __version__, ai, backends, config, graph
 from trigpoint import precise
 from trigpoint.agent import Agent, AgentUnavailable
 from trigpoint.indexer import IndexStore, file_signature, index_repository
@@ -44,6 +44,12 @@ class Lang(BaseModel):
     lang: str
 
 
+class Choose(BaseModel):
+    backend: str
+    model: str | None = None  # None: the agent's own default
+    effort: str | None = None
+
+
 class Explain(BaseModel):
     id: str
     again: bool = False  # retry after a failure
@@ -65,6 +71,23 @@ class Project:
         if config.has_consent(self.root):
             self.agent.backend.prepare_async()  # pi: no-op once Node + pi are installed
         self._reindex_lock = threading.Lock()
+        self._backends = {self.agent.backend.name: self.agent.backend}  # one each: they cache what they probed
+        self._choose_lock = threading.Lock()
+
+    def backend(self, name: str) -> backends.Backend:
+        if name not in self._backends:
+            self._backends[name] = backends.make(name)
+        return self._backends[name]
+
+    def choose_agent(self, name: str, model: str | None, effort: str | None) -> None:
+        """The user picked an agent, model and effort: the Q&A and the AI layer move to it now."""
+        with self._choose_lock:
+            backend = self.backend(name)
+            config.choose_agent(name, model, effort)
+            self.agent.use(backend)  # a new model or effort needs a new session too
+            self.ai.set_backend(backend)
+        if config.has_consent(self.root):
+            backend.prepare_async()
 
     def ensure_index(self, force: bool = False, progress=None) -> bool:
         """Re-index when any source file changed. Returns True if it re-indexed."""
@@ -123,6 +146,25 @@ def create_app(project: Project) -> FastAPI:
         _require_local_header(request)  # it starts pi processes: not for other pages to trigger
         project.agent.forget_auth()
         return {"agent": project.agent.status()}
+
+    @app.get("/api/agent/catalog")
+    def agent_catalog(backend: str):
+        """What can be picked for one agent: its models and efforts, and what was picked last."""
+        if backend not in backends.NAMES:
+            raise HTTPException(404, "unknown agent")
+        b = project.backend(backend)
+        return {"backend": backend, "ready": b.ready(), "detail": b.runtime_snapshot().get("detail") or "",
+                "catalog": b.catalog() if b.ready() else {"models": [], "efforts": list(b.efforts),
+                                                          "default_effort": b.default_effort},
+                "chosen": config.agent_pick(backend)}
+
+    @app.post("/api/agent/choose")
+    def agent_choose(body: Choose, request: Request):
+        _require_local_header(request)
+        if body.backend not in backends.NAMES:
+            raise HTTPException(400, "unknown agent")
+        project.choose_agent(body.backend, (body.model or "").strip() or None, (body.effort or "").strip() or None)
+        return {"agent": project.agent.status(), "ai": project.ai.status()}
 
     @app.get("/api/overview")
     def overview():

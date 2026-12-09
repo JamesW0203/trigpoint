@@ -313,8 +313,8 @@ def cmd_doctor(args) -> int:
         names = tr("、", ", ").join(backends.NAMES)
         problem = "" if b_ok or b.name == "pi" else ": " + detail
         print(f"  {ok if b_ok or b.name == 'pi' else bad} "
-              + tr(f"agent 后端 {b.label}（TRIGPOINT_AGENT 可改：{names}），模型 {b.model()}",
-                   f"Agent backend {b.label} (TRIGPOINT_AGENT can choose: {names}), model {b.model()}") + problem)
+              + tr(f"agent 后端 {b.label}，模型 {b.model()}（在页面问答框上方切换：{names}）",
+                   f"Agent backend {b.label}, model {b.model()} (switch above the Q&A box on the page: {names})") + problem)
         if b_ok and not b.has_credentials():
             print(f"  {bad} " + (b.login_hint() or tr(f"{b.label} 还没有登录", f"{b.label} is not signed in yet")))
     except backends.BackendUnavailable as e:
@@ -434,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
                 "setup-agent": cmd_setup_agent, "precise": cmd_precise}[cmd](args)
     except KeyboardInterrupt:
         return 130
-    except BackendUnavailable as e:  # e.g. TRIGPOINT_AGENT names a backend we don't have
+    except BackendUnavailable as e:
         print(f"trigpoint: {e}", file=sys.stderr)
         return 1
 

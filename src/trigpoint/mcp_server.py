@@ -62,7 +62,9 @@ def handle(req: dict, specs: dict[str, dict]) -> dict | None:
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": [{"name": s["name"], "description": s["description"], "inputSchema": s["parameters"]}
+        result = {"tools": [{"name": s["name"], "description": s["description"], "inputSchema": s["parameters"],
+                            # nothing they do changes anything: Codex runs read-only tools without asking
+                            "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}}
                             for s in specs.values()]}
     elif method == "tools/call":
         params = req.get("params") or {}

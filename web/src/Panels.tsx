@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { AgentPicker } from "./AgentPicker";
 import { Evidence } from "./Ai";
 import { api, type AgentEvent, type AgentStatus, type Group, type ModuleNode, type Neighbor, type Overview, type SymbolDetail, type Tier } from "./api";
 import { t } from "./i18n";
@@ -284,7 +285,7 @@ function RuntimeGate({ status, onStatus }: { status: AgentStatus; onStatus: (s: 
                 "可以点重试，或在终端运行 trigpoint setup-agent 查看详细输出。也可以自己装 pi（brew install pi-coding-agent），Trigpoint 会直接用它；已经装了 Node ≥ 22.19 的话，也可以用环境变量 TRIGPOINT_NODE 指定它。",
                 "Click Retry, or run trigpoint setup-agent in a terminal for the full output. You can also install pi yourself (brew install pi-coding-agent) and Trigpoint will use it; if you have Node ≥ 22.19, you can name it in TRIGPOINT_NODE.",
               )
-            : t("装好之后点重试。也可以用环境变量 TRIGPOINT_AGENT=pi 换回默认的 pi。", "Click Retry once it is installed. TRIGPOINT_AGENT=pi switches back to the default, pi.")}
+            : t("装好之后点重试，或者在上面换一个 agent。", "Click Retry once it is installed, or pick another agent above.")}
         </p>
         <button className="primary" onClick={() => api.consent().then(onStatus)}>
           {t("重试", "Retry")}
@@ -309,7 +310,31 @@ const focusLabel = (ids: string[]) =>
 
 const AUTH_ERROR = /401|403|authenticat|api[ _-]?key|x-api-key|unauthori[sz]ed|permission/i;
 
-export function AskPanel({
+type AskProps = {
+  status: AgentStatus;
+  /** what is selected on the map: sent with the question */
+  focus: string[];
+  /** a question the map put here ("ask AI" on a selection) */
+  draft: string | null;
+  /** the draft is in the box: drop it, so coming back to this tab doesn't put it there again */
+  onDraftUsed: () => void;
+  onStatus: (s: AgentStatus) => void;
+  onPick: (id: string) => void;
+};
+
+/** The Q&A tab: which agent answers, then the conversation with it. */
+export function AskPanel(props: AskProps) {
+  // a new agent, model or effort ends the conversation: start the panel over with it
+  const [round, setRound] = useState(0);
+  return (
+    <div className="ask-tab">
+      <AgentPicker status={props.status} onStatus={props.onStatus} onSwitched={() => setRound((r) => r + 1)} />
+      <Conversation key={round} {...props} />
+    </div>
+  );
+}
+
+function Conversation({
   status,
   focus,
   draft,

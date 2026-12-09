@@ -1,6 +1,6 @@
 """The code-reading agent behind the Q&A panel, on the configured agent backend.
 
-The backend (pi by default, or Claude Code; see :mod:`trigpoint.backends`) gets
+The backend (pi by default, Claude Code or Codex, picked on the page; see :mod:`trigpoint.backends`) gets
 *only* Trigpoint's read-only tools (search, symbol source, file ranges inside
 the repo, grep, module dependencies), plugged in as a pi extension or an MCP
 server that calls back into this server. The agent's own tools (shell, edits,
@@ -219,7 +219,10 @@ class Agent:
         return {
             "backend": self.backend.name,
             "backend_label": self.backend.label,
-            "backends": backends.NAMES,
+            "backends": [{"name": n, "label": backends.LABELS[n]} for n in backends.NAMES],
+            "chosen_model": self.backend.chosen_model(),
+            "default_model": self.backend.default_model(),
+            "chosen_effort": config.agent_pick(self.backend.name)["effort"],
             "consented": config.has_consent(self.root),
             "runtime": self.backend.runtime_snapshot(),
             "logged_in": self.has_credentials(),
@@ -239,9 +242,21 @@ class Agent:
         if self._session is None:
             system = SYSTEM.format(overview=self.tools.overview_text())
             callback = (self.base_url, self.token) if self.base_url else None
+            # model and effort: what the user picked for this backend
             self._session = self.backend.open_session(system=system, tools=agent_tools.READ_TOOL_NAMES,
-                                                      cwd=self.root, thinking="medium", callback=callback)
+                                                      cwd=self.root, callback=callback)
         return self._session
+
+    def use(self, backend: Backend) -> None:
+        """Switch to ``backend`` (or restart on the same one with a new model/effort): the current
+        conversation ends; one still being answered is stopped."""
+        session = self._session
+        if session is not None:
+            session.abort()
+        with self._run_lock:
+            self.backend, self._session = backend, None
+        if session is not None:  # in the background: an agent can take seconds to quit
+            threading.Thread(target=session.close, daemon=True, name="trigpoint-close-session").start()
 
     def new_conversation(self) -> None:
         with self._run_lock:
