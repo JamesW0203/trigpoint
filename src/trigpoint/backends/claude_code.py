@@ -5,9 +5,9 @@ trigpoint.mcp_server``), and only those: built-in tools are switched off
 (``--tools``), other MCP servers are ignored (``--strict-mcp-config``).
 
 The Q&A runs with the user's context (``user_context``): in the analysed repo, with their and the
-repo's CLAUDE.md, auto-memory, settings and skills (the Skill tool is the one built-in tool left on),
-so it answers the way their team works; hooks are off, since headless Claude Code would run an
-untrusted repo's hooks too. The AI layer's sessions run in an empty directory with none
+repo's CLAUDE.md, their auto-memory, settings and skills (the Skill tool is the one built-in tool
+left on), so it answers the way their team works. The repo's own settings and skills stay out:
+headless Claude Code skips the workspace trust check, and they can run commands. The AI layer's sessions run in an empty directory with none
 of that: no CLAUDE.md, memory, project settings or skills. Login and model are Claude Code's own; Trigpoint only
 passes a model or effort when the user picks one on the page.
 """
@@ -34,6 +34,7 @@ PREFIX = f"mcp__{MCP_NAME}__"
 # Without the user's context (the AI layer), keep their global CLAUDE.md and auto-memory out too:
 # they would otherwise be sent with every summary (the empty cwd keeps the repo's out).
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+REPO_CLAUDE_MD_ENV = {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}  # the Q&A: see argv
 KILL_AFTER = 5.0  # seconds between an abort's SIGTERM and SIGKILL
 LIGHTEST = {"off": "low", "minimal": "low", "none": "low"}  # other agents' lighter levels: Claude Code's lightest
 # the model aliases Claude Code resolves to the current version of each family (any full model id works too)
@@ -267,9 +268,10 @@ class ClaudeCodeBackend(Backend):
         return self.ready()
 
     def argv(self, *, system_file: Path, mcp_config: Path, thinking: str, model: str | None,
-             user_context: bool = False) -> list[str]:
+             repo: Path | None = None) -> list[str]:
+        """``repo``: the Q&A, with the user's context in that repository (see :meth:`open_session`)."""
         # with the user's context: their skills too, through Claude Code's Skill tool (it only reads them)
-        tools = ["Skill"] if user_context else []
+        tools = ["Skill"] if repo else []
         return [
             claude_path() or "claude", "-p",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -282,11 +284,13 @@ class ClaudeCodeBackend(Backend):
             "--strict-mcp-config", "--mcp-config", str(mcp_config),  # no other MCP servers either
             "--allowedTools", ",".join([f"mcp__{MCP_NAME}", *tools]),
             "--permission-mode", "dontAsk",
-            # the repository's CLAUDE.md and skills come with its settings source. Its hooks would come
-            # too, and `claude -p` skips the workspace trust check, so a repository the user only
-            # cloned to read could run commands: no hooks in the Q&A, the user's own included
-            *(["--setting-sources", "user,project,local", "--settings", json.dumps({"disableAllHooks": True})]
-              if user_context else ["--setting-sources", "user", "--disable-slash-commands"]),
+            # only the user's own settings, never the repository's (project or local): `claude -p` skips
+            # the workspace trust check, and a repository cloned just to read it could otherwise run
+            # commands (hooks, apiKeyHelper) or send the request and its key elsewhere (env)
+            "--setting-sources", "user",
+            # the repository's CLAUDE.md all the same: as an added directory, which loads its
+            # CLAUDE.md (CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD) and none of its settings
+            *(["--add-dir", str(repo)] if repo else ["--disable-slash-commands"]),
         ]
 
     def catalog(self) -> dict:
@@ -316,7 +320,7 @@ class ClaudeCodeBackend(Backend):
         mcp_file = d / "mcp.json"
         mcp_file.touch(mode=0o600)
         mcp_file.write_text(json.dumps(mcp), encoding="utf-8")
-        env = {**os.environ} if user_context else {**os.environ, **QUIET_ENV}
+        env = {**os.environ, **REPO_CLAUDE_MD_ENV} if user_context else {**os.environ, **QUIET_ENV}
         argv = self.argv(system_file=system_file, mcp_config=mcp_file, thinking=thinking or self.effort(),
-                         model=model, user_context=user_context)
+                         model=model, repo=cwd if user_context else None)
         return remove_with(ClaudeSession(self, argv, env, cwd), d)

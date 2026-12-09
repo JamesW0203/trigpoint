@@ -524,11 +524,13 @@ def test_claude_code_asks_in_the_repository_with_the_users_context(tmp_path, cla
         s.close()
     [run] = read_log(claude_cli)
     argv = run["argv"]
-    assert Path(run["cwd"]).resolve() == tmp_path.resolve()  # the repository: its CLAUDE.md, settings, skills
-    assert argv[argv.index("--tools") + 1] == "Skill"  # still no shell, no file edits
+    assert Path(run["cwd"]).resolve() == tmp_path.resolve()  # in the repository
+    assert argv[argv.index("--tools") + 1] == "Skill"  # the user's skills; still no shell, no file edits
     assert argv[argv.index("--allowedTools") + 1] == "mcp__trigpoint,Skill"
-    assert argv[argv.index("--setting-sources") + 1] == "user,project,local"
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"disableAllHooks": True}  # nor the repo's hooks
+    # the user's settings only, never the repository's; its CLAUDE.md through the added directory
+    assert argv[argv.index("--setting-sources") + 1] == "user"
+    assert argv[argv.index("--add-dir") + 1] == str(tmp_path)
+    assert run["env"].get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD") == "1"
     assert "--strict-mcp-config" in argv and "--disable-slash-commands" not in argv
     assert "CLAUDE_CODE_DISABLE_CLAUDE_MDS" not in run["env"]
 
