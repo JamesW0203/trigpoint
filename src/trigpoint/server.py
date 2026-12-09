@@ -429,6 +429,8 @@ def create_app(project: Project) -> FastAPI:
         candidate = (WEB_DIST / path).resolve()
         if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
             return FileResponse(candidate)
-        return FileResponse(index)
+        # always asked again: a page from an older trigpoint (on the same port) would load old assets;
+        # the assets themselves have hashed names and can be cached
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     return app

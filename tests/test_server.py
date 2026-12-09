@@ -1,3 +1,4 @@
+import pytest
 import json
 
 from fastapi.testclient import TestClient
@@ -196,3 +197,15 @@ def test_picking_an_agent_switches_the_qa_and_the_ai_layer_at_once(sample_root, 
     r = c.post("/api/agent/choose", json={"backend": "pi", "model": None, "effort": None}, headers={"X-Trigpoint": "1"}).json()
     assert r["agent"]["backend"] == "pi"
     assert Project(sample_root).agent.backend.name == "pi"  # remembered for the next start
+
+
+def test_the_page_is_never_taken_from_the_browser_cache(sample_root):
+    # a page cached from an older trigpoint on the same port would load that version's assets
+    from trigpoint import server
+
+    if not (server.WEB_DIST / "index.html").exists():
+        pytest.skip("web UI not built")
+    c = client_for(sample_root)
+    for path in ("/", "/some/client/route"):
+        r = c.get(path)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
