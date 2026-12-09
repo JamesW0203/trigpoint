@@ -11,6 +11,9 @@ class RepositoryFiles(Protocol):
     def list(self) -> list[str]:
         """Every file a person sees in the repository (not ignored ones), as paths relative to it."""
 
+    def size(self, path: str, ref: str | None = None) -> int:
+        """A file's size in bytes, as it is now, or at ``ref``."""
+
     def read(self, path: str, ref: str | None = None) -> bytes:
         """A file's bytes, as it is now, or at ``ref`` (a branch or commit)."""
 

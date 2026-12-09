@@ -146,7 +146,7 @@ class Project:
                 text = (self.root / f).read_text("utf-8", errors="replace")
             except OSError:
                 continue
-            texts[f] = text.splitlines()
+            texts[f] = text.split("\n")  # not splitlines(): a form feed in code is not a line break
             if f.endswith((".py", ".pyi")):  # a Python definition starts at its first decorator (the index keeps the def line)
                 starts[f] = python_ast.decorated_starts(text)
 

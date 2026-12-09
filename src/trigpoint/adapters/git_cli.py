@@ -10,7 +10,7 @@ import re
 import subprocess
 from pathlib import Path, PurePosixPath
 
-from trigpoint.adapters.plain_directory import read_inside
+from trigpoint.adapters.plain_directory import read_inside, size_inside
 from trigpoint.i18n import tr
 from trigpoint.workspace.model import (
     Branch,
@@ -104,17 +104,26 @@ class GitCli:
         # tracked files deleted in the working tree are still in the index; submodules are folders
         return sorted(p for p in set(out.split("\0")) if p and (self.root / p).is_file())
 
+    def size(self, path: str, ref: str | None = None) -> int:
+        if ref is None:
+            return size_inside(self.root, path)
+        return int(self._text("cat-file", "-s", self._object_at(ref, path)).strip())
+
     def read(self, path: str, ref: str | None = None) -> bytes:
         if ref is None:
             return read_inside(self.root, path)
+        return self._run("show", self._object_at(ref, path))
+
+    def _object_at(self, ref: str, path: str) -> str:
+        """``ref:./path`` for a file git tracked there, inside the root: never ../ out of it, never
+        an ignored file. (./ : relative to the root, not the repository's top.)"""
         self._check_ref(ref)
-        # only a file git tracked there, inside the root: never ../ out of it, never an ignored file
         parts = PurePosixPath(path).parts
         tracked = bool(parts) and not path.startswith("/") and ".." not in parts and \
             self._text("ls-tree", "--name-only", ref, "--", f"./{path}").strip() != ""
         if not tracked:
             raise WorkspaceError(tr(f"{ref} 里没有 {path}", f"{ref} has no {path}"))
-        return self._run("show", f"{ref}:./{path}")  # ./ : relative to the root, not the repository's top
+        return f"{ref}:./{path}"
 
     # -- branches ----------------------------------------------------------------
     def state(self) -> RepositoryState:
@@ -240,7 +249,7 @@ def _hunks(patch: str) -> dict[str, list[Hunk]]:
                                      tuple(hunk["added"]), tuple(hunk["removed"])))
         hunk = None
 
-    for line in patch.splitlines():
+    for line in patch.split("\n"):  # not splitlines(): a form feed in code is not a line break
         if line.startswith("diff --git "):
             close()
             in_header, current = True, None

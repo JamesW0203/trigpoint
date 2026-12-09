@@ -138,10 +138,12 @@ def _span_status(s: SymbolSpan, hunks: list[Hunk]) -> ChangeStatus | None:
     for h in hunks:
         if h.new_count == 0:
             # lines removed between two of its lines; or right after its last line, when they were
-            # its own (indented deeper than its first line: a Python body has no closing line)
+            # its own (indented deeper than its first line: a Python body has no closing line);
             first_removed = next((r for r in h.removed if r.strip()), None)
+            # or a decorator removed right above its first line
             touched |= s.line <= h.new_start < s.end_line or (
-                h.new_start == s.end_line and first_removed is not None and _indent(first_removed) > s.indent)
+                h.new_start == s.end_line and first_removed is not None and _indent(first_removed) > s.indent
+            ) or (h.new_start == s.line - 1 and first_removed is not None and first_removed.lstrip().startswith("@"))
             continue
         last = h.new_start + h.new_count - 1
         overlap = min(last, s.end_line) - max(h.new_start, s.line) + 1

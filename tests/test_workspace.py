@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from trigpoint.adapters.git_cli import GitCli, _unquote
+from trigpoint.adapters.git_cli import GitCli, _hunks, _unquote
 from trigpoint.adapters.github_cli import GhPullRequests, no_gh
 from trigpoint.server import Project, create_app
 from trigpoint.workspace.model import (
@@ -23,7 +23,7 @@ from trigpoint.workspace.model import (
     WorkspaceError,
     symbol_changes,
 )
-from trigpoint.workspace.use_cases import Workspace
+from trigpoint.workspace.use_cases import MAX_SHOWN_BYTES, Workspace
 
 GIT_ENV = {
     **os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
@@ -111,6 +111,13 @@ def test_lines_removed_at_the_end_of_a_python_body_belong_to_it():
     assert symbol_changes(comparison, spans) == {"m.A": "modified", "m.A.run": "modified"}
 
 
+def test_removing_a_decorator_changes_what_it_decorated():
+    gone = Hunk(new_start=7, new_count=0, old_count=1, removed=("@app.route('/a')",))
+    comparison = Comparison("main", "feature", "abc", [FileChange("m.py", "modified", hunks=[gone])])
+    spans = [SymbolSpan("m.before", "m.py", 1, 5, 0), SymbolSpan("m.page", "m.py", 8, 9, 0)]
+    assert symbol_changes(comparison, spans) == {"m.page": "modified"}
+
+
 def test_a_new_function_next_to_an_edit_is_still_new():
     span = lambda sid, a, b: SymbolSpan(sid, "m.py", a, b)  # noqa: E731
     # the diff joins "return 2 -> return 22" and the new function below it into one hunk
@@ -129,6 +136,19 @@ def test_unquotes_git_paths():
 
 
 # -- files and branches ----------------------------------------------------------------------------
+def test_reads_hunks_whose_lines_look_like_headers():
+    patch = "\n".join([
+        "diff --git a/notes.md b/notes.md", "index 1..2 100644", "--- a/notes.md", "+++ b/notes.md",
+        "@@ -3 +3,2 @@ title",
+        "---- a rule", "+++ b/looks like a header", "+@@ -1 +1 @@ too", "\\ No newline at end of file",
+        "diff --git a/x.py b/x.py", "--- a/x.py", "+++ b/x.py",
+        "@@ -5,2 +4,0 @@", "-a = 1\f", "-b = 2", "",
+    ])
+    hunks = _hunks(patch)
+    assert hunks["notes.md"] == [Hunk(3, 2, 1, ("++ b/looks like a header", "@@ -1 +1 @@ too"), ("--- a rule",))]
+    assert hunks["x.py"] == [Hunk(4, 0, 2, (), ("a = 1\f", "b = 2"))]
+
+
 def test_files_are_what_git_shows(repo):
     files = GitCli(repo).list()
     assert {"README.md", ".gitignore", "shop/models.py", "shop/new.py", "shop/renamed.py"} <= set(files)
@@ -248,6 +268,8 @@ def test_reading_files_for_the_side_panel(repo):
     assert c.get("/api/file", params={"path": "README.md"}).json()["text"] == "# shop\n"
     assert c.get("/api/file", params={"path": "secret.env"}).status_code == 400  # ignored: never served
     assert c.get("/api/file", params={"path": "../outside"}).status_code == 400
+    write(repo, "big.bin", "x" * (MAX_SHOWN_BYTES + 1))  # too big: its size is checked, it is never read
+    assert c.get("/api/file", params={"path": "big.bin"}).json()["text"] is None
     for path in ("secret.env", "../outside", "shop/../README.md", "/etc/passwd"):  # with a ref: tracked files only
         assert c.get("/api/file", params={"path": path, "ref": "main"}).status_code == 400
     assert "def gone" in c.get("/api/file", params={"path": "shop/old.py", "ref": "main"}).json()["text"]

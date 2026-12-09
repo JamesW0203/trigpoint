@@ -52,9 +52,11 @@ class Workspace:
             raise WorkspaceError(tr(f"仓库里没有 {path}（或者它被 .gitignore 忽略了）", f"The repository has no {path} (or .gitignore ignores it)"))
         if ref is not None and self._vcs is None:
             raise NotARepository()
-        data = (self._vcs or self._files).read(path, ref)
-        if len(data) > MAX_SHOWN_BYTES:
-            return FileText(path, None, tr(f"文件太大（{len(data) // 1024} KB），这里不显示", f"Too large to show ({len(data) // 1024} KB)"))
+        source = self._vcs or self._files
+        size = source.size(path, ref)  # before reading: a big file is never loaded whole
+        if size > MAX_SHOWN_BYTES:
+            return FileText(path, None, tr(f"文件太大（{size // 1024} KB），这里不显示", f"Too large to show ({size // 1024} KB)"))
+        data = source.read(path, ref)
         if b"\0" in data[:8000]:
             return FileText(path, None, tr("二进制文件，不显示内容", "Binary file, not shown"))
         return FileText(path, data.decode("utf-8", errors="replace"))
