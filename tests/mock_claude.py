@@ -97,8 +97,10 @@ class FakeBackend(Backend):
     def model(self):
         return "claude-opus-5-5"
 
-    def open_session(self, *, system, tools, cwd: Path, thinking="medium", model=None, callback=None):
+    def open_session(self, *, system, tools, cwd: Path, thinking="medium", model=None, callback=None,
+                     user_context=False):
         s = FakeSession(self, system, tools, model or self.model())
+        s.user_context = user_context
         with self._lock:
             self.sessions.append(s)
         return s

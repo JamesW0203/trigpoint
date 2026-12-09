@@ -4,8 +4,9 @@ Trigpoint's tools reach Codex as an MCP server (``python -m trigpoint.mcp_server
 Claude Code uses), and only those: Codex's shell, image, planning, multi-agent, goal, web-search,
 app and plugin tools are switched off for each thread, the user's own MCP servers are disabled,
 skills and hooks don't load, the sandbox is read-only and nothing is ever approved. Threads are
-ephemeral and run in an empty directory, so no AGENTS.md or config of the analysed repo loads.
-(Codex still sends the user's global ``~/.codex/AGENTS.md``: no setting turns that off.)
+ephemeral. The Q&A's (``user_context``) run in the analysed repo, with its AGENTS.md and the user's
+memories; the AI layer's run in an empty directory with neither. (Codex sends the user's global
+``~/.codex/AGENTS.md`` either way: no setting turns that off.)
 
 Login, model provider and default model are Codex's own (``codex login``); Trigpoint only passes a
 model or effort when the user picks one on the page, from the models Codex lists for their account.
@@ -43,6 +44,16 @@ LOCKDOWN = {
     "web_search": "disabled",
     "project_doc_max_bytes": 0,
 }
+
+
+def lockdown(user_context: bool) -> dict:
+    """The thread's config. With the user's context (the Q&A), the repository's AGENTS.md and the
+    user's memories stay as they set them; skills stay off all the same, since reading one takes a
+    file tool these threads don't have."""
+    if not user_context:
+        return LOCKDOWN
+    features = {k: v for k, v in LOCKDOWN["features"].items() if k != "memories"}
+    return {**{k: v for k, v in LOCKDOWN.items() if k != "project_doc_max_bytes"}, "features": features}
 
 
 def codex_path() -> str | None:
@@ -183,8 +194,9 @@ class CodexSession(Session):
     thread, not the process."""
 
     def __init__(self, backend: CodexBackend, *, system: str, mcp: dict, cwd: Path, thinking: str | None,
-                 model: str | None):
+                 model: str | None, user_context: bool = False):
         self.backend, self.system, self.mcp, self.cwd = backend, system, mcp, cwd
+        self.user_context = user_context
         # pi's names for "no reasoning" (e.g. TRIGPOINT_AI_THINKING=off) in Codex's words
         self.thinking, self.model = {"off": "none"}.get(thinking or "", thinking), model
         self.server: AppServer | None = None
@@ -201,11 +213,13 @@ class CodexSession(Session):
             self.server = AppServer(self.backend.argv(), self.cwd, self.backend.env())
         if self.thread is None:
             # the user's own MCP servers stay off: only Trigpoint's tools are offered
-            user = self.server.request("config/read", {}).get("config") or {}
+            # (as seen from the repository, whose own Codex config may add some)
+            user = self.server.request("config/read", {"cwd": str(self.cwd)}).get("config") or {}
             servers = {name: {"enabled": False} for name in (user.get("mcp_servers") or {}) if name != MCP_NAME}
             servers[MCP_NAME] = self.mcp
             params = {"cwd": str(self.cwd), "baseInstructions": self.system, "sandbox": "read-only",
-                      "approvalPolicy": "never", "ephemeral": True, "config": {**LOCKDOWN, "mcp_servers": servers}}
+                      "approvalPolicy": "never", "ephemeral": True,
+                      "config": {**lockdown(self.user_context), "mcp_servers": servers}}
             if self.model:
                 params["model"] = self.model
             started = self.server.request("thread/start", params)
@@ -418,16 +432,19 @@ class CodexBackend(Backend):
         return {"models": models, "efforts": list(self.efforts), "default_effort": ""}
 
     def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str | None = None,
-                     model: str | None = None, callback: tuple[str, str] | None = None) -> CodexSession:
+                     model: str | None = None, callback: tuple[str, str] | None = None,
+                     user_context: bool = False) -> CodexSession:
         if not self.ready():
             raise BackendUnavailable(self.runtime_snapshot()["detail"])
         d = session_dir()
-        (d / "cwd").mkdir()  # an empty working dir: nothing of the analysed repo's auto-loads
+        if not user_context:
+            cwd = d / "cwd"
+            cwd.mkdir()  # an empty working dir: nothing of the analysed repo's auto-loads
         server_env = {"TRIGPOINT_TOOL_SPECS": str(agent_tools.write_specs(tools, d)),
                       # just trigpoint's: sys.path may hold the analysed repo (see claude_code.py)
                       "PYTHONPATH": str(Path(trigpoint.__file__).resolve().parent.parent)}
         if callback:
             server_env["TRIGPOINT_URL"], server_env["TRIGPOINT_TOKEN"] = callback
         mcp = {"command": sys.executable, "args": ["-m", "trigpoint.mcp_server"], "env": server_env}
-        return remove_with(CodexSession(self, system=system, mcp=mcp, cwd=d / "cwd",
-                                        thinking=thinking or self.effort(), model=model or self.chosen_model()), d)
+        return remove_with(CodexSession(self, system=system, mcp=mcp, cwd=cwd, thinking=thinking or self.effort(),
+                                        model=model or self.chosen_model(), user_context=user_context), d)

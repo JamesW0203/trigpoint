@@ -79,15 +79,25 @@ def choose_agent(backend: str, model: str | None, effort: str | None) -> None:
     save_config(cfg)
 
 
+# Bumped whenever what Q&A sends changes, so that each repository asks again with the new text.
+# 2: the agent's own instructions (CLAUDE.md / AGENTS.md, memory, skills, settings) go along.
+CONSENT_VERSION = 2
+
+
+def _consents(cfg: dict) -> dict[str, int]:
+    saved = cfg.get("agent_consent")
+    return dict(saved) if isinstance(saved, dict) else {}  # an older list: given for what was sent then
+
+
 def has_consent(root: Path) -> bool:
-    return str(root.resolve()) in load_config().get("agent_consent", [])
+    return _consents(load_config()).get(str(root.resolve())) == CONSENT_VERSION
 
 
 def grant_consent(root: Path) -> None:
     cfg = load_config()
-    consents = set(cfg.get("agent_consent", []))
-    consents.add(str(root.resolve()))
-    cfg["agent_consent"] = sorted(consents)
+    consents = _consents(cfg)
+    consents[str(root.resolve())] = CONSENT_VERSION
+    cfg["agent_consent"] = dict(sorted(consents.items()))
     save_config(cfg)
 
 

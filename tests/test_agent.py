@@ -37,6 +37,9 @@ def test_streams_tools_and_text(project):
     assert events[-1]["type"] == "done"
     # same pi process is reused for the follow-up (conversation keeps context)
     pid = project.agent._session.proc.proc.pid
+    # asked in the repository, with the user's AGENTS.md / CLAUDE.md like pi used directly; tools still read-only
+    args = project.agent._session.proc.proc.args
+    assert "--no-context-files" not in args and "--no-extensions" in args
     list(project.agent.ask("再说说"))
     assert project.agent._session.proc.proc.pid == pid
     project.agent.new_conversation()

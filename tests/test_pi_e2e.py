@@ -16,6 +16,8 @@ pytestmark = pytest.mark.skipif(not E2E_HOME, reason="set TRIGPOINT_E2E_HOME to 
 
 
 def test_pi_answers_with_codemap_tools(sample_root, tmp_path, monkeypatch):
+    import shutil
+
     import uvicorn
 
     from tests import mock_anthropic
@@ -35,8 +37,13 @@ def test_pi_answers_with_codemap_tools(sample_root, tmp_path, monkeypatch):
     monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(agent_dir))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("PI_OFFLINE", "1")
+    # how the user's team works: their own AGENTS.md and the repository's
+    (agent_dir / "AGENTS.md").write_text("MARKER-GLOBAL: answer like our team")
+    repo = tmp_path / "repo"
+    shutil.copytree(sample_root, repo)
+    (repo / "AGENTS.md").write_text("MARKER-PROJECT: payments changes need two reviewers")
 
-    project = Project(sample_root)
+    project = Project(repo)
     project.ensure_index()
     assert project.agent.runtime.state == "ready", project.agent.runtime.snapshot()
     with socket.socket() as s:
@@ -62,6 +69,8 @@ def test_pi_answers_with_codemap_tools(sample_root, tmp_path, monkeypatch):
     declared = {t["name"] for t in mock_anthropic.LOG[0]["tools"]}
     assert {"tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep"} <= declared
     assert not declared & {"bash", "edit", "write", "read"}
+    system = json.dumps(mock_anthropic.LOG[0]["system"])
+    assert "MARKER-GLOBAL" in system and "MARKER-PROJECT" in system
     results = [c for m in mock_anthropic.LOG[-1]["messages"] if isinstance(m["content"], list)
                for c in m["content"] if c.get("type") == "tool_result"]
     assert any("def charge" in json.dumps(r) for r in results)
@@ -88,6 +97,7 @@ def test_pi_explains_through_the_submit_tool(tmp_path, monkeypatch):
     mock_anthropic.SUBMIT.clear()
     mock_anthropic.SUBMIT[agent_tools.SUBMIT_MODULE] = answer
     mock_anthropic.LOG.clear()
+    (agent_dir / "AGENTS.md").write_text("MARKER-GLOBAL")  # the user's own: not for summaries
     backend = PiBackend()
     assert backend.ready(), backend.runtime_snapshot()
     llm = LLM(backend, tmp_path, size=1)
@@ -104,6 +114,7 @@ def test_pi_explains_through_the_submit_tool(tmp_path, monkeypatch):
     # each question is its own conversation: the second request carries no trace of the first
     assert [sum(m["role"] == "user" for m in b["messages"]) for b in mock_anthropic.LOG] == [1, 1]
     assert llm.usage.calls == 2
+    assert "MARKER-GLOBAL" not in json.dumps(mock_anthropic.LOG)  # summaries come from the code alone
 
 
 def test_pi_sends_an_invalid_answer_back_to_the_model(tmp_path, monkeypatch):

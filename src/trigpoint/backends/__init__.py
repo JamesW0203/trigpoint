@@ -124,8 +124,16 @@ class Backend(ABC):
 
     @abstractmethod
     def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str | None = None,
-                     model: str | None = None, callback: tuple[str, str] | None = None) -> Session:
+                     model: str | None = None, callback: tuple[str, str] | None = None,
+                     user_context: bool = False) -> Session:
         """A new session with ``system`` as its system prompt and only ``tools`` (agent_tools names).
+
+        ``user_context``: the session runs in ``cwd`` (the analysed repository) with the user's own
+        instructions for the agent: their and the repository's CLAUDE.md / AGENTS.md, memory and
+        skills, so it knows how their team works (the Q&A). Off, it starts from nothing but
+        ``system`` (the AI layer's summaries: small, cheap, reproducible): Claude Code and Codex run
+        in an empty directory, pi in ``cwd`` with its context files switched off.
+        Either way the agent can only use Trigpoint's read-only tools.
 
         ``thinking`` and ``model`` default to what the user picked (:meth:`effort`, :meth:`chosen_model`).
         ``callback`` is the Trigpoint server's (url, token) that read tools forward to."""
