@@ -383,6 +383,8 @@ export const api = {
   enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
   setLang: (lang: "zh" | "en") => post<{ lang: "zh" | "en" }>("/api/lang", { lang }),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
+  /** stop the answer being given; the conversation goes on */
+  stopAnswer: () => post<{ ok: boolean }>("/api/agent/stop"),
   agentCatalog: (backend: string) => get<AgentCatalogReply>(`/api/agent/catalog?backend=${enc(backend)}`, true),
   /** switch the Q&A and AI explanations to this agent, model and effort (null: its default) */
   chooseAgent: (backend: string, model: string | null, effort: string | null) =>

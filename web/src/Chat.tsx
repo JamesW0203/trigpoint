@@ -1,0 +1,543 @@
+/** The Q&A tab: a conversation with the coding agent, laid out like a coding-agent chat (T3 Code):
+ * your questions as bubbles on the right, the agent's reading as a compact work log, its answer as
+ * Markdown, and one composer card at the bottom with the agent picker, send and stop. */
+import { Children, isValidElement, type ReactNode, useEffect, useRef, useState } from "react";
+import Markdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { AgentPicker } from "./AgentPicker";
+import { api, type AgentEvent, type AgentStatus } from "./api";
+import { t } from "./i18n";
+import { ArrowDown, ArrowUp, Check, Chevron, Copy, Plus, StopSquare, ToolDot } from "./Icons";
+
+export type Segment =
+  | { kind: "tool"; name: string; input: Record<string, unknown> }
+  | { kind: "text"; text: string }
+  | { kind: "status"; text: string }
+  | { kind: "error"; text: string };
+
+export interface Turn {
+  question: string;
+  focus: string[];
+  segments: Segment[];
+  running: boolean;
+  /** stopped before the agent finished */
+  stopped: boolean;
+  started: number;
+  ended: number | null;
+}
+
+/** What one turn shows, in order: runs of tool calls become one work log entry. */
+export type Item =
+  | { kind: "work"; tools: Extract<Segment, { kind: "tool" }>[] }
+  | Exclude<Segment, { kind: "tool" }>;
+
+export function applyEvent(segs: Segment[], e: AgentEvent): Segment[] {
+  const last = segs[segs.length - 1];
+  const settled = segs.filter((x) => x.kind !== "status"); // a status line lasts until something happens
+  switch (e.type) {
+    case "text_delta":
+      if (last?.kind === "text") return [...segs.slice(0, -1), { kind: "text", text: last.text + e.delta }];
+      return [...settled, { kind: "text", text: e.delta }];
+    case "tool":
+      return [...settled, { kind: "tool", name: e.name, input: e.input }];
+    case "status":
+      return [...settled, { kind: "status", text: e.text }];
+    case "error":
+      return [...settled, { kind: "error", text: e.message }];
+    case "done":
+      return settled;
+  }
+}
+
+export function itemsOf(segs: Segment[]): Item[] {
+  const out: Item[] = [];
+  for (const s of segs) {
+    const last = out[out.length - 1];
+    if (s.kind === "tool") {
+      if (last?.kind === "work") last.tools.push(s);
+      else out.push({ kind: "work", tools: [s] });
+    } else if (s.kind === "text" && !s.text.trim()) {
+      continue; // the blank between two tool calls
+    } else out.push(s);
+  }
+  return out;
+}
+
+/** 4 s, 1 min 5 s */
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return t(`${s} 秒`, `${s}s`);
+  return t(`${Math.floor(s / 60)} 分 ${s % 60} 秒`, `${Math.floor(s / 60)}m ${s % 60}s`);
+}
+
+const toolLabel = (name: string) =>
+  ({
+    tp_search_symbols: t("搜索符号", "Search symbols"),
+    tp_get_symbol: t("读取符号", "Read symbol"),
+    tp_read_file: t("读取文件", "Read file"),
+    tp_grep: t("搜索代码", "Search code"),
+    tp_module_dependencies: t("模块依赖", "Module dependencies"),
+  })[name] ?? name;
+
+function toolArg(name: string, v: Record<string, unknown>) {
+  const arg = String(v.qualname ?? v.query ?? v.module ?? v.path ?? v.pattern ?? "");
+  const range = name === "tp_read_file" && v.start_line ? `:${v.start_line}-${v.end_line ?? ""}` : "";
+  return `${arg}${range}`;
+}
+
+/** a selection in one line: the ids themselves, or the first few and how many in all */
+const focusLabel = (ids: string[]) =>
+  ids.length <= 3
+    ? ids.join(t("、", ", "))
+    : t(`${ids.slice(0, 3).join("、")} 等 ${ids.length} 个`, `${ids.slice(0, 3).join(", ")} and ${ids.length - 3} more`);
+
+const AUTH_ERROR = /401|403|authenticat|api[ _-]?key|x-api-key|unauthori[sz]ed|permission/i;
+const QUALNAME = /^[A-Za-z_][\w]*(\.[A-Za-z_]\w*)+$/;
+
+/* ------------------------------------------------------------------------- */
+/* pieces                                                                    */
+/* ------------------------------------------------------------------------- */
+
+function CopyButton({ text, label }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      className="icon-btn"
+      title={t("复制", "Copy")}
+      onClick={() =>
+        navigator.clipboard?.writeText(text).then(() => {
+          setDone(true);
+          setTimeout(() => setDone(false), 1200);
+        })
+      }
+    >
+      {done ? <Check /> : <Copy />}
+      {label && <span>{done ? t("已复制", "Copied") : label}</span>}
+    </button>
+  );
+}
+
+function textOf(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children);
+  return "";
+}
+
+/** The answer as Markdown; `qualified.names` in backticks are links into the map. */
+function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => void }) {
+  const components: Components = {
+    code({ children, className }) {
+      const inner = textOf(children);
+      if (!className && QUALNAME.test(inner)) {
+        return (
+          <button className="code-link" title={t("在地图上找到它", "Find it on the map")} onClick={() => onPick(inner)}>
+            {inner}
+          </button>
+        );
+      }
+      return <code className={className}>{children}</code>;
+    },
+    pre({ children }) {
+      // the block's own <code>: render its text here, so a one-line block never becomes a link
+      const code = Children.toArray(children).find(isValidElement) as { props: { className?: string; children?: ReactNode } } | undefined;
+      const lang = /language-(\S+)/.exec(code?.props.className ?? "")?.[1] ?? "";
+      const body = textOf(code?.props.children ?? children).replace(/\n$/, "");
+      return (
+        <div className="code-block">
+          <div className="code-head">
+            <span>{lang}</span>
+            <CopyButton text={body} />
+          </div>
+          <pre>
+            <code>{body}</code>
+          </pre>
+        </div>
+      );
+    },
+    a({ href, children }) {
+      return (
+        <a href={href} target="_blank" rel="noreferrer noopener">
+          {children}
+        </a>
+      );
+    },
+  };
+  return (
+    <div className="md">
+      <Markdown remarkPlugins={[remarkGfm]} components={components}>
+        {text}
+      </Markdown>
+    </div>
+  );
+}
+
+/** The code the agent read for one stretch of its answer: one line, opens to the list. */
+function WorkLog({ tools, live }: { tools: Extract<Segment, { kind: "tool" }>[]; live: boolean }) {
+  const [open, setOpen] = useState<boolean | null>(null); // null: follow `live`
+  const shown = open ?? live;
+  const last = tools[tools.length - 1];
+  return (
+    <div className={`work ${shown ? "open" : ""}`}>
+      <button className="work-head" onClick={() => setOpen(!shown)}>
+        <Chevron open={shown} />
+        <span>
+          {live
+            ? `${toolLabel(last.name)} ${toolArg(last.name, last.input)}`
+            : t(`查看了 ${tools.length} 处代码`, `Looked at ${tools.length} ${tools.length === 1 ? "place" : "places"} in the code`)}
+        </span>
+      </button>
+      {shown && (
+        <ul className="work-list">
+          {tools.map((s, i) => (
+            <li key={i} title={JSON.stringify(s.input)}>
+              <ToolDot name={s.name} />
+              <span className="work-tool">{toolLabel(s.name)}</span>
+              <span className="work-arg">{toolArg(s.name, s.input)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function useNow(on: boolean) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!on) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [on]);
+  return now;
+}
+
+function TurnView({ turn, status, onStatus, onPick }: { turn: Turn; status: AgentStatus; onStatus: (s: AgentStatus) => void; onPick: (id: string) => void }) {
+  const now = useNow(turn.running);
+  const items = itemsOf(turn.segments);
+  const answer = turn.segments.flatMap((s) => (s.kind === "text" ? [s.text] : [])).join("\n\n");
+  return (
+    <div className="turn">
+      <div className="user-row">
+        <div className="bubble">
+          {turn.question}
+          {turn.focus.length > 0 && (
+            <div className="bubble-ctx" title={turn.focus.join("\n")}>
+              @ {focusLabel(turn.focus)}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="agent-row">
+        {items.map((it, j) =>
+          it.kind === "work" ? (
+            <WorkLog key={j} tools={it.tools} live={turn.running && j === items.length - 1} />
+          ) : it.kind === "text" ? (
+            <AnswerText key={j} text={it.text} onPick={onPick} />
+          ) : it.kind === "status" ? (
+            <div key={j} className="muted small">
+              {it.text}
+            </div>
+          ) : (
+            <div key={j} className="chat-error">
+              {AUTH_ERROR.test(it.text) ? (
+                <>
+                  {t(
+                    `${status.backend_label} 没有登录或登录已失效：在终端登录后再问。`,
+                    `${status.backend_label} is not signed in, or the sign-in expired: sign in in a terminal, then ask again.`,
+                  )}{" "}
+                  <button className="link small" onClick={() => api.recheckAgent().then((r) => onStatus(r.agent))}>
+                    {t("我已经登录好了", "I have signed in")}
+                  </button>
+                  <div className="muted small" title={it.text}>
+                    {it.text.length > 120 ? `${it.text.slice(0, 120)}…` : it.text}
+                  </div>
+                </>
+              ) : (
+                it.text
+              )}
+            </div>
+          ),
+        )}
+        {turn.running ? (
+          <div className="working">
+            <span className="dots">
+              <i />
+              <i />
+              <i />
+            </span>
+            {t("工作中", "Working")} · {duration(now - turn.started)}
+          </div>
+        ) : (
+          <div className="turn-foot">
+            <span>
+              {turn.stopped
+                ? t(`已停止 · 用时 ${duration((turn.ended ?? now) - turn.started)}`, `Stopped after ${duration((turn.ended ?? now) - turn.started)}`)
+                : t(`用时 ${duration((turn.ended ?? now) - turn.started)}`, `Took ${duration((turn.ended ?? now) - turn.started)}`)}
+            </span>
+            {answer && <CopyButton text={answer} />}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RuntimeGate({ status, onStatus }: { status: AgentStatus; onStatus: (s: AgentStatus) => void }) {
+  // Poll while Node.js / pi are being prepared in the background.
+  const preparing = status.runtime.state === "preparing" || status.runtime.state === "idle";
+  useEffect(() => {
+    if (!preparing) return;
+    const timer = setInterval(() => api.status().then((s) => onStatus(s.agent), () => undefined), 1500);
+    return () => clearInterval(timer);
+  }, [preparing, onStatus]);
+
+  if (status.runtime.state === "error") {
+    const pi = status.backend === "pi";
+    return (
+      <div className="detail">
+        <h3>{pi ? t("agent 运行环境准备失败", "Preparing the agent runtime failed") : t(`${status.backend_label} 还不能用`, `${status.backend_label} is not usable yet`)}</h3>
+        <p className="error">{status.runtime.detail}</p>
+        <p className="muted">
+          {pi
+            ? t(
+                "可以点重试，或在终端运行 trigpoint setup-agent 查看详细输出。也可以自己装 pi（brew install pi-coding-agent），Trigpoint 会直接用它；已经装了 Node ≥ 22.19 的话，也可以用环境变量 TRIGPOINT_NODE 指定它。",
+                "Click Retry, or run trigpoint setup-agent in a terminal for the full output. You can also install pi yourself (brew install pi-coding-agent) and Trigpoint will use it; if you have Node ≥ 22.19, you can name it in TRIGPOINT_NODE.",
+              )
+            : t("装好之后点重试，或者在上面换一个 agent。", "Click Retry once it is installed, or pick another agent above.")}
+        </p>
+        <button className="primary" onClick={() => api.consent().then(onStatus)}>
+          {t("重试", "Retry")}
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="detail">
+      <h3>{t("正在准备 agent", "Preparing the agent")}</h3>
+      <p className="thinking">{status.runtime.detail || t("准备中…", "Preparing…")}</p>
+      <p className="muted small">{t("只在第一次需要，之后启动 trigpoint 会直接可用。地图可以照常使用。", "Only the first time; later starts are ready at once. The map works meanwhile.")}</p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------------- */
+/* the tab                                                                   */
+/* ------------------------------------------------------------------------- */
+
+type AskProps = {
+  status: AgentStatus;
+  /** another tab is showing: keep the conversation, out of sight */
+  hidden?: boolean;
+  /** what is selected on the map: sent with the question */
+  focus: string[];
+  /** a question the map put here ("ask AI" on a selection) */
+  draft: string | null;
+  /** the draft is in the box: drop it, so coming back to this tab doesn't put it there again */
+  onDraftUsed: () => void;
+  onStatus: (s: AgentStatus) => void;
+  onPick: (id: string) => void;
+};
+
+/** The Q&A tab: the conversation, with which agent answers picked in its composer. */
+export function AskPanel(props: AskProps) {
+  // a new agent, model or effort ends the conversation: start the panel over with it
+  const [round, setRound] = useState(0);
+  const picker = <AgentPicker status={props.status} onStatus={props.onStatus} onSwitched={() => setRound((r) => r + 1)} />;
+  return (
+    <div className="ask-tab" hidden={props.hidden}>
+      <Conversation key={round} {...props} picker={picker} />
+    </div>
+  );
+}
+
+function Conversation({ status, focus, draft, onDraftUsed, onStatus, onPick, picker }: AskProps & { picker: ReactNode }) {
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [q, setQ] = useState("");
+  const [atBottom, setAtBottom] = useState(true);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!draft) return;
+    setQ(draft);
+    boxRef.current?.focus();
+    boxRef.current?.select();
+    onDraftUsed();
+  }, [draft, onDraftUsed]);
+  useEffect(() => {
+    // follow the answer while the reader is at the bottom; leave them be once they scroll up
+    const el = scrollRef.current;
+    if (el && atBottom) el.scrollTop = el.scrollHeight;
+  }, [turns, atBottom]);
+  useEffect(() => {
+    // the box grows with what is typed, up to a third of the panel
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = `${box.scrollHeight}px`;
+  }, [q]);
+
+  if (!status.consented) {
+    return (
+      <>
+        <div className="picker-bar">{picker}</div>
+        <div className="detail">
+          <h3>{t("使用问答前请确认", "Before you use Q&A")}</h3>
+          <p>{status.what_is_sent}</p>
+          <p className="muted">{status.runtime_note}</p>
+          <p className="muted">
+            agent{t("：", ": ")}
+            {status.backend_label}
+            {status.runtime.pi_version ? ` ${status.runtime.pi_version}` : ""}
+            {status.runtime.source === "local" ? t("（本机）", " (local)") : ""} · {t("模型", "model")} {status.model}.{" "}
+            {t("这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。", "This consent is for this repository only and is kept in ~/.trigpoint/config.json.")}
+          </p>
+          <button className="primary" onClick={() => api.consent().then(onStatus)}>
+            {t("我知道了，开启问答和 AI 解释", "Got it, turn on Q&A and AI explanations")}
+          </button>
+        </div>
+      </>
+    );
+  }
+  if (status.runtime.state !== "ready") {
+    return (
+      <>
+        <div className="picker-bar">{picker}</div>
+        <RuntimeGate status={status} onStatus={onStatus} />
+      </>
+    );
+  }
+  if (!status.logged_in) {
+    return (
+      <>
+        <div className="picker-bar">{picker}</div>
+        <div className="detail">
+          <h3>{t(`${status.backend_label} 还没有能用的模型`, `${status.backend_label} has no usable model yet`)}</h3>
+          <p>{status.login_hint || t(`先在终端登录 ${status.backend_label}。`, `Sign in to ${status.backend_label} in a terminal first.`)}</p>
+          <p className="muted small">
+            {t(`问答和 AI 解释都用 ${status.backend_label} 自己的登录、默认模型和额度。`, `Q&A and AI explanations use ${status.backend_label}'s own sign-in, default model and quota.`)}
+          </p>
+          <button onClick={() => api.recheckAgent().then((s) => onStatus(s.agent))}>{t("我已经在终端登录好了", "I have signed in")}</button>
+        </div>
+      </>
+    );
+  }
+
+  const running = turns.some((turn) => turn.running);
+  const send = async (text = q) => {
+    const question = text.trim();
+    if (!question || running) return;
+    setQ("");
+    setAtBottom(true);
+    const idx = turns.length;
+    setTurns((ts) => [...ts, { question, focus, segments: [], running: true, stopped: false, started: Date.now(), ended: null }]);
+    const update = (f: (turn: Turn) => Turn) => setTurns((ts) => ts.map((turn, i) => (i === idx ? f(turn) : turn)));
+    const push = (e: AgentEvent) =>
+      update((turn) => ({ ...turn, segments: applyEvent(turn.segments, e), stopped: turn.stopped || (e.type === "done" && !!e.aborted) }));
+    try {
+      await api.ask(question, focus, push);
+    } catch (e) {
+      push({ type: "error", message: String(e) });
+    }
+    update((turn) => ({ ...turn, running: false, ended: Date.now() }));
+  };
+  const reset = async () => {
+    await api.newConversation();
+    setTurns([]);
+  };
+  const suggestions = [
+    ...(focus.length ? [t(`${focusLabel(focus)} 是做什么的？`, `What does ${focusLabel(focus)} do?`)] : []),
+    t("这个项目的入口在哪里，启动后发生了什么？", "Where does this project start, and what happens next?"),
+    t("主要有哪几块，它们怎么协作？", "What are the main parts, and how do they work together?"),
+  ];
+
+  return (
+    <div className="ask">
+      <div
+        className="timeline"
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 48);
+        }}
+      >
+        {turns.length === 0 ? (
+          <div className="chat-empty">
+            <h3>{t("问问这个仓库", "Ask about this repository")}</h3>
+            <p className="muted">
+              {t(
+                `${status.backend_label} 会读代码来回答，读过的每一处都按顺序列在回答里。回答里的名字可以点，点了在地图上定位。`,
+                `${status.backend_label} reads the code to answer, and lists every place it read, in order. Names in the answer are links to the map.`,
+              )}
+            </p>
+            <div className="suggestions">
+              {suggestions.map((s) => (
+                <button key={s} onClick={() => send(s)}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          turns.map((turn, i) => <TurnView key={i} turn={turn} status={status} onStatus={onStatus} onPick={onPick} />)
+        )}
+      </div>
+      <div className="composer">
+        {!atBottom && (
+          <button
+            className="to-bottom"
+            title={t("回到最新", "Jump to latest")}
+            onClick={() => {
+              const el = scrollRef.current;
+              if (el) el.scrollTop = el.scrollHeight;
+              setAtBottom(true);
+            }}
+          >
+            <ArrowDown />
+          </button>
+        )}
+        <div className="composer-card">
+          {focus.length > 0 && (
+            <div className="ctx-row">
+              <span className="ctx-chip" title={t(`问题会带上地图上选中的：\n${focus.join("\n")}`, `The question goes with what is selected on the map:\n${focus.join("\n")}`)}>
+                @ {focusLabel(focus)}
+              </span>
+            </div>
+          )}
+          <textarea
+            ref={boxRef}
+            rows={1}
+            value={q}
+            placeholder={t("问点什么（Enter 发送，Shift+Enter 换行）", "Ask something (Enter sends, Shift+Enter for a new line)")}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                send();
+              }
+            }}
+          />
+          <div className="composer-foot">
+            {picker}
+            <span className="foot-actions">
+              {turns.length > 0 && (
+                <button className="icon-btn" title={t("新对话", "New conversation")} disabled={running} onClick={reset}>
+                  <Plus />
+                </button>
+              )}
+              {running ? (
+                <button className="send stop" title={t("停止", "Stop")} onClick={() => api.stopAnswer()}>
+                  <StopSquare />
+                </button>
+              ) : (
+                <button className="send" title={t("发送", "Send")} disabled={!q.trim()} onClick={() => send()}>
+                  <ArrowUp />
+                </button>
+              )}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

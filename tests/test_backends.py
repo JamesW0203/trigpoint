@@ -480,6 +480,51 @@ def test_stop_cuts_off_a_claude_code_question(tmp_path, claude_cli):
     assert s.proc is None and not llm._idle
 
 
+def test_stopping_claude_code_interrupts_it_and_keeps_the_conversation(tmp_path, claude_cli):
+    import time
+
+    s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        events: list[dict] = []
+        th = threading.Thread(target=lambda: events.extend(s.prompt("hang", timeout=30)))
+        th.start()
+        while s.proc is None:
+            time.sleep(0.02)
+        pid = s.proc.pid
+        time.sleep(0.3)  # the question is out
+        s.abort()
+        th.join(5)
+        assert not th.is_alive() and events[-1] == {"type": "done", "aborted": True}, events
+        assert not [e for e in events if e["type"] == "error"]  # a stop, not a failure
+        after = list(s.prompt("go on", timeout=30))
+        assert after[-1] == {"type": "done", "aborted": False}
+        assert s.proc.pid == pid  # the same Claude Code, so it still knows what was said
+    finally:
+        s.close()
+    assert len(read_log(claude_cli)) == 1
+
+
+def test_a_claude_code_that_ignores_the_stop_is_ended(tmp_path, claude_cli, monkeypatch):
+    import time
+
+    from trigpoint.backends import claude_code
+    monkeypatch.setattr(claude_code, "KILL_AFTER", 0.5)
+    monkeypatch.setenv("IGNORE_INTERRUPT", "1")
+    s = ClaudeCodeBackend().open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
+    try:
+        events: list[dict] = []
+        th = threading.Thread(target=lambda: events.extend(s.prompt("hang", timeout=30)))
+        th.start()
+        while s.proc is None:
+            time.sleep(0.02)
+        time.sleep(0.3)
+        s.abort()
+        th.join(5)
+        assert not th.is_alive() and events[-1] == {"type": "done", "aborted": True}
+    finally:
+        s.close()
+
+
 def test_the_pool_does_not_mix_up_setups(tmp_path):
     llm = LLM(fake_pi_backend(), tmp_path, size=1)
     try:

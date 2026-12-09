@@ -48,10 +48,24 @@ model = opt("--model") or "claude-sonnet-5-5"  # Claude Code's own default unles
 emit({"type": "system", "subtype": "init", "tools": [f"mcp__trigpoint__{t}" for t in tools], "model": model})
 usage = {"input_tokens": 90, "output_tokens": 30, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 0}
 
+busy = False  # a turn that is still going (a slow model, or one waiting after its submit)
 for line in sys.stdin:
-    msg = json.loads(line)["message"]["content"]
+    rec = json.loads(line)
+    if rec.get("type") == "control_request":  # Trigpoint's stop: Claude Code's interrupt
+        emit({"type": "control_response", "response": {"subtype": "success", "request_id": rec["request_id"]}})
+        if busy and "IGNORE_INTERRUPT" not in os.environ:
+            emit({"type": "user", "message": {"role": "user", "content": [
+                {"type": "text", "text": "[Request interrupted by user]"}]}})
+            emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "usage": {}})
+            busy = False
+        continue
+    msg = rec["message"]["content"]
+    if os.environ.get("FAKE_CLAUDE_LOG"):
+        with open(os.environ["FAKE_CLAUDE_LOG"] + ".prompts", "a", encoding="utf-8") as f:
+            f.write(json.dumps(msg, ensure_ascii=False) + "\n")
     if "hang" in msg:
-        continue  # a slow model: Trigpoint has to stop the process
+        busy = True
+        continue  # a slow model: Trigpoint has to stop it
     if "fail" in msg:
         emit({"type": "result", "subtype": "success", "is_error": True,
               "result": "Invalid API key · Please run /login", "usage": {}, "total_cost_usd": 0})
@@ -72,6 +86,7 @@ for line in sys.stdin:
             res = rpc(3 + n, "tools/call", {"name": submit, "arguments": args})["result"]
             emit({"type": "user", "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": f"t{n}", "is_error": res["isError"], "content": res["content"]}]}})
+        busy = True
         continue  # a real Claude Code would go on to its next turn; Trigpoint stops it first
     emit({"type": "assistant", "message": {"id": "m1", "model": model, "usage": usage, "content": [
         {"type": "tool_use", "id": "t1", "name": "mcp__trigpoint__tp_grep", "input": {"pattern": "x"}}]}})

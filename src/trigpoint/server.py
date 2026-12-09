@@ -375,6 +375,12 @@ def create_app(project: Project) -> FastAPI:
         project.agent.new_conversation()
         return {"ok": True}
 
+    @app.post("/api/agent/stop")
+    def stop_answer(request: Request):
+        _require_local_header(request)
+        project.agent.stop()
+        return {"ok": True}
+
     @app.post("/api/agent/tool/{name}")
     async def agent_tool(name: str, request: Request):
         # Called by the pi extension, not the browser.

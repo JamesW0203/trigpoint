@@ -23,6 +23,8 @@ import { highlight } from "./highlight";
 import { t, useLang } from "./i18n";
 import { canScroll, scrolls } from "./scroll";
 import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
+import { useAutoHide, usePinned } from "./Dock";
+import { Pin } from "./Icons";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
 /** Judge by file path, not id: a Python id drops directories that are not packages
@@ -980,8 +982,16 @@ function Ladder({ K, level, lock, onPick, onLock }: { K: number[]; level: number
   const lo = Math.log(Math.min(K[2] / 4, zoom));
   const hi = Math.log(MAX_ZOOM);
   const pos = (k: number) => Math.max(0, Math.min(1, (Math.log(k) - lo) / (hi - lo)));
+  // tucked: only the track and the level numbers, the whole panel while the mouse is on it
+  const [pinned, setPinned] = usePinned("scale");
+  const { open, handlers } = useAutoHide(!pinned);
+  const mini = !pinned && !open;
   return (
-    <div className={`ladder ${lock !== null ? "locked" : ""}`} aria-label={t("比例尺和层级", "Scale and level")}>
+    <div
+      className={`ladder ${lock !== null ? "locked" : ""} ${mini ? "mini" : ""}`}
+      aria-label={t("比例尺和层级", "Scale and level")}
+      {...handlers}
+    >
       <div className="track">
         {K.slice(2).map((k, i) => (
           <div key={i} className="tick" style={{ top: `${pos(k) * 100}%` }} />
@@ -992,7 +1002,7 @@ function Ladder({ K, level, lock, onPick, onLock }: { K: number[]; level: number
         {LEVELS.map((x, i) => (
           <button key={i} type="button" className={level === i + 1 ? "on" : ""} title={t(...x.sub)} onClick={() => onPick(i + 1)}>
             <i>{i + 1}</i>
-            {t(...x.name)}
+            <span>{t(...x.name)}</span>
             <small>{t(...x.sub)}</small>
           </button>
         ))}
@@ -1009,9 +1019,24 @@ function Ladder({ K, level, lock, onPick, onLock }: { K: number[]; level: number
         <small>L</small>
       </label>
       <div className="cap">
-        {lock !== null
-          ? t("已固定：缩放只改比例，点上面的层级可以换挡", "Locked: zoom changes only the scale; click a level above to shift")
-          : t("双指缩放，过刻度整张图换层级", "Pinch to zoom; past a mark the whole map changes level")}
+        <span>
+          {lock !== null
+            ? t("已固定：缩放只改比例，点上面的层级可以换挡", "Locked: zoom changes only the scale; click a level above to shift")
+            : t("双指缩放，过刻度整张图换层级", "Pinch to zoom; past a mark the whole map changes level")}
+        </span>
+        <button
+          type="button"
+          className={`icon-btn ${pinned ? "on" : ""}`}
+          aria-pressed={pinned}
+          title={
+            pinned
+              ? t("收成一根刻度条，鼠标移上来时展开", "Tuck it into a slim scale that opens when the mouse is on it")
+              : t("一直展开", "Keep it open")
+          }
+          onClick={() => setPinned(!pinned)}
+        >
+          <Pin on={pinned} />
+        </button>
       </div>
     </div>
   );

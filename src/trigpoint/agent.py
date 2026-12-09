@@ -271,6 +271,13 @@ class Agent:
             # in the background: an agent can take seconds to quit
             threading.Thread(target=session.close, daemon=True, name="trigpoint-close-session").start()
 
+    def stop(self) -> None:
+        """Stop the answer being given; the conversation goes on (the next question sees it)."""
+        with self._state_lock:
+            session = self._session
+        if session is not None and self._run_lock.locked():
+            session.abort()
+
     def new_conversation(self) -> None:
         with self._run_lock:
             if self._session is not None:

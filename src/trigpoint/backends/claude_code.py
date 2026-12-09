@@ -35,7 +35,7 @@ PREFIX = f"mcp__{MCP_NAME}__"
 # they would otherwise be sent with every summary (the empty cwd keeps the repo's out).
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 REPO_CLAUDE_MD_ENV = {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"}  # the Q&A: see argv
-KILL_AFTER = 5.0  # seconds between an abort's SIGTERM and SIGKILL
+KILL_AFTER = 5.0  # seconds a stop may take before the process is ended, and between SIGTERM and SIGKILL
 LIGHTEST = {"off": "low", "minimal": "low", "none": "low"}  # other agents' lighter levels: Claude Code's lightest
 # the model aliases Claude Code resolves to the current version of each family (any full model id works too)
 MODELS = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
@@ -70,6 +70,9 @@ class ClaudeSession(Session):
         self.stderr_tail: list[str] = []
         self._aborted = False
         self._dirty = False
+        self._write_lock = threading.Lock()  # a stop is written from another thread
+        self._turn = 0  # counts prompts: a late fallback stop must not end a later one
+        self._settled = True  # the current prompt got its result
 
     # -- process -----------------------------------------------------------------
     @property
@@ -115,10 +118,9 @@ class ClaudeSession(Session):
             return
         try:
             proc = self._ensure()
-            assert proc.stdin
-            line = {"type": "user", "message": {"role": "user", "content": message}}
-            proc.stdin.write(json.dumps(line, ensure_ascii=False).encode() + b"\n")
-            proc.stdin.flush()
+            self._turn += 1
+            self._settled = False
+            self._write(proc, {"type": "user", "message": {"role": "user", "content": message}})
             if self._aborted:
                 self.abort()  # stopped while it was being sent: end the process that just got it
         except (OSError, BackendUnavailable) as e:
@@ -138,7 +140,8 @@ class ClaudeSession(Session):
                 ev = events.get(timeout=1)
             except queue.Empty:
                 if time.time() > deadline:
-                    self.abort()
+                    self._aborted = True
+                    self._kill()  # stuck: the process goes, a reset starts a fresh one
                     yield {"type": "error", "message": tr("回答超时，已中止", "The answer timed out and was stopped")}
                     yield {"type": "done", "aborted": True}
                     return
@@ -191,12 +194,16 @@ class ClaudeSession(Session):
                 yield {"type": "status", "text": tr(f"模型调用失败，正在重试（{ev.get('attempt')}/{ev.get('max_retries')}）",
                                                     f"The model call failed, retrying ({ev.get('attempt')}/{ev.get('max_retries')})")}
             elif t == "result":
+                self._settled = True
                 if reported:  # usage went out per message: add what is left
                     rest = {k: v for k, v in usage.items() if k not in reported}
                     if rest:
                         yield self._usage_event(model, rest)
                 else:  # the turn's totals
                     yield self._usage_event(model, {"turn": ev.get("usage") or {}})
+                if self._aborted:  # interrupted: Claude Code reports that as an error, it's a stop
+                    yield {"type": "done", "aborted": True}
+                    return
                 if ev.get("is_error") or ev.get("subtype") not in (None, "success"):
                     errs = ev.get("errors") or []
                     yield {"type": "error", "message": str(ev.get("result") or "; ".join(map(str, errs))
@@ -221,10 +228,34 @@ class ClaudeSession(Session):
                 pass  # reported by the next prompt
 
     def abort(self) -> None:
+        """Interrupt the answer the way Claude Code's own Esc does: the process and the
+        conversation stay (the next question sees what was said so far)."""
         self._aborted = True
+        proc, turn = self.proc, self._turn
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            self._write(proc, {"type": "control_request", "request_id": f"stop-{turn}",
+                               "request": {"subtype": "interrupt"}})
+        except (OSError, ValueError):
+            self._kill()
+            return
+        # a Claude Code that doesn't wind down in time is ended
+        t = threading.Timer(KILL_AFTER, lambda: self.proc is proc and self._turn == turn
+                            and not self._settled and self._kill())
+        t.daemon = True
+        t.start()
+
+    def _write(self, proc: subprocess.Popen, rec: dict) -> None:
+        assert proc.stdin
+        with self._write_lock:
+            proc.stdin.write(json.dumps(rec, ensure_ascii=False).encode() + b"\n")
+            proc.stdin.flush()
+
+    def _kill(self) -> None:
         proc = self.proc
         if proc is not None and proc.poll() is None:
-            _end(proc)  # the turn is over for us; a reset starts a fresh process anyway
+            _end(proc)
             t = threading.Timer(KILL_AFTER, lambda: proc.poll() is None and _end(proc, force=True))
             t.daemon = True
             t.start()

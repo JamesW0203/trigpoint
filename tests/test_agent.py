@@ -90,3 +90,24 @@ def test_picking_another_model_mid_answer_stops_it_and_restarts_with_the_pick(pr
     argv = project.agent._session.argv
     assert argv[argv.index("--model") + 1] == "zai/glm-6" and argv[argv.index("--thinking") + 1] == "high"
     old.wait(10)  # the old pi was closed
+
+
+def test_stop_ends_the_answer_and_keeps_the_conversation(project):
+    import threading
+    import time
+
+    config.grant_consent(project.root)
+    project.agent.stop()  # nothing running: nothing to stop, and the next question isn't stopped
+    events: list[dict] = []
+    t = threading.Thread(target=lambda: events.extend(project.agent.ask("hang until stopped")))
+    t.start()
+    while project.agent._session is None or project.agent._session.proc is None or not project.agent._run_lock.locked():
+        time.sleep(0.02)
+    pid = project.agent._session.proc.proc.pid
+    time.sleep(0.2)
+    project.agent.stop()  # the page's stop button
+    t.join(10)
+    assert not t.is_alive() and events[-1] == {"type": "done", "aborted": True}
+    after = list(project.agent.ask("再说说"))
+    assert after[-1] == {"type": "done", "aborted": False}
+    assert project.agent._session.proc.proc.pid == pid  # same conversation
