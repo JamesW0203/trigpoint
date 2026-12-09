@@ -3,6 +3,8 @@
 Turn 1 (no tool_result yet): call tp_search_symbols, then tp_get_symbol.
 Turn 2: answer with text that mentions a qualified name.
 
+A question with SLOW in it gets a long answer streamed slowly, to be stopped midway.
+
 When a submit tool is declared (the AI layer), the only turn calls it with
 ``SUBMIT[<bare tool name>]`` (or, for a list, its n-th entry on the turn after
 n tool results, to script an invalid answer followed by a corrected one). Tool names are matched by suffix, since Claude Code
@@ -10,9 +12,11 @@ prefixes MCP tools (``mcp__trigpoint__tp_grep``). Requests without Trigpoint's
 tools (an agent's own side requests) get a short text answer.
 """
 import json
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG: list[dict] = []
+ALL: list[dict] = []  # every request, Trigpoint's tools or not
 HEADERS: list[dict] = []  # request headers, alongside LOG
 SUBMIT: dict[str, dict] = {}
 
@@ -32,6 +36,7 @@ class H(BaseHTTPRequestHandler):
         def named(bare):
             return next((d for d in declared if d == bare or d.endswith("__" + bare)), None)
 
+        ALL.append(body)
         ours = [d for d in declared if "tp_" in d]
         if ours:
             LOG.append(body)
@@ -45,6 +50,22 @@ class H(BaseHTTPRequestHandler):
         msg = {"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"], "content": [],
                "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 1}}
         w(sse("message_start", {"type": "message_start", "message": msg}))
+        asked = [m for m in body["messages"] if m["role"] == "user"][-1:]  # Claude Code may add others after it
+        if "SLOW" in json.dumps(asked):  # a long answer, still streaming when it is stopped
+            w(sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}))
+            try:
+                for i in range(80):
+                    w(sse("content_block_delta", {"type": "content_block_delta", "index": 0,
+                                                  "delta": {"type": "text_delta", "text": f"part{i} "}}))
+                    self.wfile.flush()
+                    time.sleep(0.25)
+            except OSError:
+                return  # the client hung up: it was stopped
+            w(sse("content_block_stop", {"type": "content_block_stop", "index": 0}))
+            w(sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                                    "usage": {"output_tokens": 20}}))
+            w(sse("message_stop", {"type": "message_stop"}))
+            return
         submit = next((b for b in SUBMIT if named(b)), None)
         if not ours:
             calls = None

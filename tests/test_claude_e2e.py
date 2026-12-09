@@ -30,6 +30,7 @@ def mock_api(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
     monkeypatch.setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
     mock_anthropic.LOG.clear()
+    mock_anthropic.ALL.clear()
     mock_anthropic.SUBMIT.clear()
     yield mock_anthropic
     mock.shutdown()
@@ -173,3 +174,32 @@ def test_the_users_own_claude_md_is_not_sent(tmp_path, mock_api, monkeypatch):
     finally:
         llm.close()
     assert "MARKER-GLOBAL-INSTRUCTIONS" in str(mock_api.LOG)
+
+
+def test_stopping_claude_code_keeps_the_conversation(tmp_path, mock_api):
+    # the stop button sends Claude Code's own interrupt (its Esc): the answer ends, the process and
+    # the conversation stay, and the next question sees what was said so far. Checked against the real
+    # claude, so a change in its control protocol shows up here.
+    from trigpoint.backends.claude_code import ClaudeCodeBackend
+
+    s = ClaudeCodeBackend().open_session(system="Answer briefly.", tools=[], cwd=tmp_path)
+    try:
+        events: list[dict] = []
+        th = threading.Thread(target=lambda: events.extend(s.prompt("SLOW tell me everything", timeout=60)))
+        th.start()
+        deadline = time.time() + 30
+        while not any(e["type"] == "text_delta" for e in events) and time.time() < deadline:
+            time.sleep(0.05)
+        assert any(e["type"] == "text_delta" for e in events), events
+        pid = s.proc.pid
+        s.abort()
+        th.join(10)
+        assert not th.is_alive() and events[-1] == {"type": "done", "aborted": True}, events
+        assert not [e for e in events if e["type"] == "error"], events
+        after = list(s.prompt("go on", timeout=60))
+        assert after[-1] == {"type": "done", "aborted": False}, after
+        assert s.proc.pid == pid
+    finally:
+        s.close()
+    follow_up = json.dumps(mock_api.ALL[-1]["messages"], ensure_ascii=False)
+    assert "SLOW tell me everything" in follow_up and "part0" in follow_up and "go on" in follow_up
