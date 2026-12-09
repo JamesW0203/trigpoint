@@ -6,7 +6,8 @@ trigpoint.mcp_server``), and only those: built-in tools are switched off
 
 The Q&A runs with the user's context (``user_context``): in the analysed repo, with their and the
 repo's CLAUDE.md, auto-memory, settings and skills (the Skill tool is the one built-in tool left on),
-so it answers the way their team works. The AI layer's sessions run in an empty directory with none
+so it answers the way their team works; hooks are off, since headless Claude Code would run an
+untrusted repo's hooks too. The AI layer's sessions run in an empty directory with none
 of that: no CLAUDE.md, memory, project settings or skills. Login and model are Claude Code's own; Trigpoint only
 passes a model or effort when the user picks one on the page.
 """
@@ -281,9 +282,11 @@ class ClaudeCodeBackend(Backend):
             "--strict-mcp-config", "--mcp-config", str(mcp_config),  # no other MCP servers either
             "--allowedTools", ",".join([f"mcp__{MCP_NAME}", *tools]),
             "--permission-mode", "dontAsk",
-            # the repository's own settings and skills come with its context; without it, only the user's
-            *(["--setting-sources", "user,project,local"] if user_context
-              else ["--setting-sources", "user", "--disable-slash-commands"]),
+            # the repository's CLAUDE.md and skills come with its settings source. Its hooks would come
+            # too, and `claude -p` skips the workspace trust check, so a repository the user only
+            # cloned to read could run commands: no hooks in the Q&A, the user's own included
+            *(["--setting-sources", "user,project,local", "--settings", json.dumps({"disableAllHooks": True})]
+              if user_context else ["--setting-sources", "user", "--disable-slash-commands"]),
         ]
 
     def catalog(self) -> dict:

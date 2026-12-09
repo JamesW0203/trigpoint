@@ -528,6 +528,7 @@ def test_claude_code_asks_in_the_repository_with_the_users_context(tmp_path, cla
     assert argv[argv.index("--tools") + 1] == "Skill"  # still no shell, no file edits
     assert argv[argv.index("--allowedTools") + 1] == "mcp__trigpoint,Skill"
     assert argv[argv.index("--setting-sources") + 1] == "user,project,local"
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"disableAllHooks": True}  # nor the repo's hooks
     assert "--strict-mcp-config" in argv and "--disable-slash-commands" not in argv
     assert "CLAUDE_CODE_DISABLE_CLAUDE_MDS" not in run["env"]
 
