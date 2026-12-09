@@ -78,6 +78,29 @@ describe("buildGeo", () => {
     }
   });
 
+  it("grows a tiny top entry next to big ones so it reads at the directory level", () => {
+    const ov = overview();
+    // three big top folders, each a file of many long functions, and a one-line top-level file
+    for (const d of ["a", "b", "c"]) {
+      ov.groups.push({ id: `pkg:${d}`, label: d, full: d, parent: null });
+      ov.nodes.push(mod(`${d}.big`, `${d}/big.py`, `pkg:${d}`, 4000));
+      for (let i = 0; i < 40; i++) ov.symbols.push(sym(`${d}.big.f${i}`, `${d}.big`, i * 100 + 1, i * 100 + 100));
+    }
+    ov.nodes.push(mod("setup", "setup.py", null, 1));
+    const g = buildGeo(ov, () => true);
+    const k1 = fitZoom(g.roots.map((id) => g.abs.get(id)!));
+    const tiny = g.nodes.get("setup")!;
+    expect(tiny.rank).toBe(1);
+    expect(tiny.w * k1).toBeGreaterThanOrEqual(MIN_PX[1][0] * 0.95);
+    expect(tiny.h * k1).toBeGreaterThanOrEqual(MIN_PX[1][1] * 0.95);
+  });
+
+  it("keeps wide cards wider than narrow ones when the minimum widens them", () => {
+    const cls = geo.nodes.get("app.models.Order")!;
+    const fn = geo.nodes.get("app.api.views.index")!;
+    expect(cls.w / fn.w).toBeCloseTo(780 / 380, 5);
+  });
+
   it("sizes blocks by their lines of code", () => {
     const big = geo.nodes.get("app.models.Order")!;
     const small = geo.nodes.get("app.api.views.index")!;

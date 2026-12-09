@@ -58,7 +58,9 @@ export const MAX_ZOOM = 2.5;
 /** a level starts when its typical block is this many pixels across */
 const ITEM_PX = [0, 0, 120, 110, 0];
 /** The smallest a solid block may be on screen, in pixels, at the zoom where its level starts
- * (index: rank): room for its name and the line under it. */
+ * (index: rank): room for its name and the line under it. The width is a floor for every block of
+ * that rank, not only short ones: in a repo of long functions it widens all narrow cards (wide
+ * cards keep their ratio to them). */
 export const MIN_PX: [number, number][] = [[0, 0], [210, 120], [190, 110], [170, 68]];
 /** the map pane the directory level is fitted into, in pixels (a typical one; it only sets the
  * directory level's minimum) */
@@ -274,7 +276,8 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
       if (n.kind === "block") {
         const wide = (n.sym?.kind === "class" || n.sym?.kind === "object") && n.loc > 30;
         const [w, h] = cardSize(n.loc, wide || n.loc > 120);
-        n.w = Math.max(w, mw);
+        // a narrow card is widened to the minimum, and a wide one with it: wide stays wide
+        n.w = w * Math.max(1, mw / cardSize(1, false)[0]);
         n.h = Math.max(h, mh);
         return;
       }
