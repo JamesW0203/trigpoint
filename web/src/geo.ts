@@ -72,7 +72,7 @@ export function fitZoom(rs: [number, number, number, number][]) {
   return Math.min((VIEW[0] * 0.92) / w, (VIEW[1] * 0.92) / h);
 }
 /** the code level starts where 13px code is readable */
-const CODE_K = 0.6;
+export const CODE_K = 0.6;
 /** go back up a level only once clearly below its switch point */
 export const HYST = 0.85;
 

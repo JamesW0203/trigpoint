@@ -21,8 +21,8 @@ import { api, type AiNoteRow, type ChangeStatus, type ModuleNode, type Overview,
 import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
 import { t, useLang } from "./i18n";
-import { canScroll, scrolls } from "./scroll";
-import { appId, buildGeo, CARD_HEAD, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
+import { scrolls, takesWheel } from "./scroll";
+import { appId, buildGeo, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
 import { Pin } from "./Icons";
 
@@ -90,9 +90,11 @@ function Screen({ children, className }: { children: React.ReactNode; className?
   return <div className={`screen ${className ?? ""}`}>{children}</div>;
 }
 
-/** Part of a card that scrolls like a page in a browser when its content does not fit: the wheel
- * scrolls it while it can still move that way, then pans the map; a pinch (ctrl/⌘ + wheel) still
- * zooms; a press on its scrollbar drags the scrollbar, not the card. */
+/** Part of a card that scrolls like a page in a browser when its content does not fit. Only a
+ * selected card takes the wheel (click it first): then the wheel scrolls it while it can still move
+ * that way, and after that pans the map. Over a card that is not selected the wheel and a two-finger
+ * swipe always pan the map. A pinch (ctrl/⌘ + wheel) always zooms; a press on its scrollbar drags
+ * the scrollbar, not the card. */
 function Scroll({ children, className }: { children: React.ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -102,7 +104,8 @@ function Scroll({ children, className }: { children: React.ReactNode; className?
     const x = scrolls(css.overflowX), y = scrolls(css.overflowY);
     const wheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return;
-      if (canScroll({ scrollTop: el.scrollTop, scrollLeft: el.scrollLeft, clientHeight: el.clientHeight, clientWidth: el.clientWidth,
+      const selected = !!el.closest(".react-flow__node")?.classList.contains("selected");
+      if (takesWheel(selected, { scrollTop: el.scrollTop, scrollLeft: el.scrollLeft, clientHeight: el.clientHeight, clientWidth: el.clientWidth,
         scrollHeight: el.scrollHeight, scrollWidth: el.scrollWidth, x, y }, e.deltaX, e.deltaY))
         e.stopPropagation(); // the browser scrolls it; the map never sees the wheel
     };
@@ -860,7 +863,7 @@ function TheMap({
   const multi = selIds.length > 1;
 
   return (
-    <div ref={wrap} className={`tp-map lv-${level} ${fading ? "fading" : ""}`}>
+    <div ref={wrap} className={`tp-map lv-${level} ${fading ? "fading" : ""}`} style={{ "--code-tab": `${CARD_HEAD * CODE_K}px` } as CSSProperties}>
       <ReactFlow
         nodes={nodes}
         edges={edges}

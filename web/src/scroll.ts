@@ -18,4 +18,8 @@ export function canScroll(b: ScrollBox, dx: number, dy: number): boolean {
   return x || y;
 }
 
+/** Does a card's scrolling part take this wheel turn? Only on a selected card, and only while it can
+ * still move that way; otherwise (an unselected card, or one at its end) the map pans. */
+export const takesWheel = (selected: boolean, b: ScrollBox, dx: number, dy: number) => selected && canScroll(b, dx, dy);
+
 export const scrolls = (overflow: string) => overflow === "auto" || overflow === "scroll";
