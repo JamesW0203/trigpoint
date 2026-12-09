@@ -1,7 +1,7 @@
 /** The Q&A tab: a conversation with the coding agent, laid out like a coding-agent chat (T3 Code):
  * your questions as bubbles on the right, the agent's reading as a compact work log, its answer as
  * Markdown, and one composer card at the bottom with the agent picker, send and stop. */
-import { Children, isValidElement, type ReactNode, useEffect, useRef, useState } from "react";
+import { Children, isValidElement, memo, type ReactNode, useEffect, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AgentPicker } from "./AgentPicker";
@@ -124,8 +124,10 @@ function textOf(node: ReactNode): string {
   return "";
 }
 
-/** The answer as Markdown; `qualified.names` in backticks are links into the map. */
-function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => void }) {
+/** The answer as Markdown; `qualified.names` in backticks are links into the map. Memoized: the
+ * turn re-renders on every streamed word and on the working timer, and a finished paragraph need
+ * not be parsed again each time. */
+const AnswerText = memo(function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => void }) {
   const components: Components = {
     code({ children, className }) {
       const inner = textOf(children);
@@ -179,7 +181,7 @@ function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => vo
       </Markdown>
     </div>
   );
-}
+});
 
 /** The code the agent read for one stretch of its answer: one line, opens to the list. */
 function WorkLog({ tools, live }: { tools: Extract<Segment, { kind: "tool" }>[]; live: boolean }) {
