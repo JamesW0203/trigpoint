@@ -78,13 +78,39 @@ export interface AgentRuntime {
   pi_path?: string | null;
   /** claude-code backend only: the claude binary */
   claude?: string | null;
+  /** codex backend only: the codex binary */
+  codex?: string | null;
+}
+
+/** what the picker offers for one agent */
+export interface AgentCatalog {
+  /** models the agent lists; a model may take only some efforts (none listed: all of them) */
+  models: { id: string; label: string; efforts?: string[]; default_effort?: string }[];
+  efforts: string[];
+  /** used when none is picked; "" = the model's own default */
+  default_effort: string;
+}
+
+export interface AgentCatalogReply {
+  backend: string;
+  ready: boolean;
+  detail: string;
+  catalog: AgentCatalog;
+  /** what was picked last for this agent (null: its default) */
+  chosen: { model: string | null; effort: string | null };
 }
 
 export interface AgentStatus {
-  /** which agent backend drives Q&A and the AI layer: "pi" | "claude-code" */
+  /** which agent backend drives Q&A and the AI layer: "pi" | "claude-code" | "codex" */
   backend: string;
   backend_label: string;
-  backends: string[];
+  backends: { name: string; label: string }[];
+  /** the model picked for this agent; null: its default (`model` says which that is, when known) */
+  chosen_model: string | null;
+  /** the agent's own default model, when it says which (Claude Code doesn't) */
+  default_model: string | null;
+  /** the effort picked for this agent; null: its default */
+  chosen_effort: string | null;
   logged_in: boolean;
   /** what to do when logged_in is false (the backend's own login), may be empty */
   login_hint: string;
@@ -250,8 +276,9 @@ async function fail(r: Response): Promise<never> {
   throw new Error(`${r.status} ${msg}`);
 }
 
-async function get<T>(url: string): Promise<T> {
-  const r = await fetch(url);
+async function get<T>(url: string, local = false): Promise<T> {
+  // `local`: the request starts something (an agent), so it carries the header other pages can't send
+  const r = await fetch(url, local ? { headers: { "X-Trigpoint": "1" } } : undefined);
   if (!r.ok) return fail(r);
   return r.json() as Promise<T>;
 }
@@ -282,6 +309,10 @@ export const api = {
   enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
   setLang: (lang: "zh" | "en") => post<{ lang: "zh" | "en" }>("/api/lang", { lang }),
   newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
+  agentCatalog: (backend: string) => get<AgentCatalogReply>(`/api/agent/catalog?backend=${enc(backend)}`, true),
+  /** switch the Q&A and AI explanations to this agent, model and effort (null: its default) */
+  chooseAgent: (backend: string, model: string | null, effort: string | null) =>
+    post<{ agent: AgentStatus; ai: AiStatus }>("/api/agent/choose", { backend, model, effort }),
   /** explain what this id belongs to (cached: at once; else starts it, call again to follow) */
   aiExplain: (id: string, again = false) => post<AiResult>("/api/ai/explain", { id, again }),
 

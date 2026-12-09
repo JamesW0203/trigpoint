@@ -385,6 +385,17 @@ class AiLayer:
         if not b.has_credentials():
             raise AuthError(self._login_hint())
 
+    def set_backend(self, backend: Backend) -> None:
+        """The user picked another agent, model or effort: later requests use it. Explanations
+        already being written are cut off (asking again retries them)."""
+        with self._jobs_lock:
+            llm, self._llm, self.backend = self._llm, None, backend
+            if self._idle is not None:
+                self._idle.cancel()
+                self._idle = None
+        if llm is not None:  # in the background: agents can take seconds to quit
+            threading.Thread(target=llm.close, daemon=True, name="trigpoint-close-llm").start()
+
     def close(self) -> None:
         """Stop: cut off requests in flight."""
         self._closed = True

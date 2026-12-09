@@ -35,10 +35,13 @@ jobs:
           TRIGPOINT_HOME: ${{ runner.temp }}/trigpoint-home
       - name: Install Claude Code (for the claude-code backend end-to-end tests)
         run: npm install -g @anthropic-ai/claude-code@2.1.332
-      - name: Test (including pi and Claude Code end-to-end against a mock model API, and real SCIP runs)
+      - name: Install Codex (for the codex backend end-to-end tests)
+        run: npm install -g @openai/codex@0.174.0
+      - name: Test (including pi, Claude Code and Codex end-to-end against a mock model API, and real SCIP runs)
         run: uv run pytest -q
         env:
           TRIGPOINT_E2E_HOME: ${{ runner.temp }}/trigpoint-home
           TRIGPOINT_E2E_CLAUDE: claude
+          TRIGPOINT_E2E_CODEX: codex
       - name: Build wheel
         run: uv build

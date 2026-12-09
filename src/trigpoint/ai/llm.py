@@ -179,7 +179,10 @@ class LLM:
                         # the plugin will accept it too, and holds its reply so no other turn starts:
                         # stop at the next event, which brings the message's final token count
                         got = ev.get("input")
-                        stop_next = True
+                        if self.backend.usage_right_after_tool_call:
+                            stop_next = True
+                        else:
+                            session.abort()
                         continue
                 elif t == "tool_end" and ev.get("name") == tool and got is None:
                     # only a call the tool accepted: pi and the MCP server check the schema first and

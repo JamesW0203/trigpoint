@@ -158,6 +158,17 @@ aside {
 .primary:disabled { opacity: .5; cursor: default; }
 
 .ask { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.ask-tab { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.ask-tab > .detail { overflow: auto; }
+/* which agent answers: agent · model · effort, one compact row above the conversation */
+.agent-picker { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.agent-picker select, .agent-picker input {
+  font: inherit; font-size: 12px; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 3px 6px; min-width: 0; max-width: 100%;
+}
+.agent-picker select:first-child { font-weight: 600; }
+.agent-picker select:nth-child(2), .agent-picker .model-input { flex: 1 1 140px; }
+.agent-picker .error { flex-basis: 100%; }
 .turns { flex: 1; overflow: auto; padding: 12px 16px; }
 .empty { padding: 20px 0; }
 .turn { margin-bottom: 18px; }

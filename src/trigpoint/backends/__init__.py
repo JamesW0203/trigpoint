@@ -6,8 +6,9 @@ agent (it brings its own login and default model), and how Trigpoint's tools are
 plugged into it (a pi extension, an MCP server for Claude Code, …). Adding one
 (e.g. OpenCode) means writing a :class:`Backend` and a :class:`Session` here.
 
-Pick one with ``TRIGPOINT_AGENT`` (or ``agent_backend`` in config.json):
-``pi`` (default) or ``claude-code``.
+The user picks one on the page, with a model and an effort (see
+:func:`trigpoint.config.agent_choice`): ``pi`` (default), ``claude-code`` or ``codex``.
+Each backend lists what can be picked (:meth:`Backend.catalog`).
 
 Sessions yield normalised events:
 
@@ -25,7 +26,6 @@ Sessions yield normalised events:
 """
 from __future__ import annotations
 
-import os
 import shutil
 import tempfile
 import weakref
@@ -64,10 +64,18 @@ class Session(ABC):
 class Backend(ABC):
     name: str = ""
     label: str = ""
+    # the efforts (reasoning depth) this agent takes, in its own words, and the one used when the
+    # user picked none; a model in the catalog can narrow them
+    efforts: tuple[str, ...] = ("low", "medium", "high")
+    default_effort: str = "medium"
     # True when the backend's plugin checks submit answers with exactly agent_tools.check_answer
     # (Trigpoint's own MCP server): a call that passes can be taken the moment it is made, before
     # the agent hears back and starts another turn. Otherwise wait for its ``tool_end``.
     submit_checked_like_trigpoint: bool = False
+    # With such a call taken early: True when the token count of the message that made it comes in
+    # the very next event (Claude Code), so stopping one event later still counts it; False when it
+    # only comes after the tool has answered, which the MCP server holds back: stop at once.
+    usage_right_after_tool_call: bool = True
 
     @abstractmethod
     def ready(self) -> bool:
@@ -87,19 +95,39 @@ class Backend(ABC):
     def has_credentials(self) -> bool:
         ...
 
-    @abstractmethod
     def model(self) -> str:
-        ...
+        """The model the next session uses, for display: the picked one, else the agent's default."""
+        return self.chosen_model() or self.default_model() or tr(f"{self.label} 默认模型", f"{self.label} default model")
+
+    def default_model(self) -> str | None:
+        """The agent's own default model, when it says which that is."""
+        return None
+
+    def chosen_model(self) -> str | None:
+        """The model the user picked for this agent; None: the agent's own default."""
+        return config.agent_pick(self.name)["model"]
+
+    def effort(self) -> str | None:
+        """The effort the user picked for this agent, or its default."""
+        e = config.agent_pick(self.name)["effort"]
+        return e if e in self.efforts else self.default_effort
+
+    def catalog(self) -> dict:
+        """What the picker offers: ``{"models": [{"id", "label", "efforts"?, "default_effort"?}],
+        "efforts": [...], "default_effort": str}``. A model may list only the efforts it supports.
+        The user can also type any model id the agent understands."""
+        return {"models": [], "efforts": list(self.efforts), "default_effort": self.default_effort}
 
     def login_hint(self) -> str:
         """What to tell the user when :meth:`has_credentials` is False."""
         return ""
 
     @abstractmethod
-    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str = "medium",
+    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str | None = None,
                      model: str | None = None, callback: tuple[str, str] | None = None) -> Session:
         """A new session with ``system`` as its system prompt and only ``tools`` (agent_tools names).
 
+        ``thinking`` and ``model`` default to what the user picked (:meth:`effort`, :meth:`chosen_model`).
         ``callback`` is the Trigpoint server's (url, token) that read tools forward to."""
 
 
@@ -116,19 +144,24 @@ def remove_with(session: Session, d: Path) -> Session:
     return session
 
 
+LABELS = {"pi": "pi", "claude-code": "Claude Code", "codex": "Codex"}
+NAMES = list(config.AGENTS)
+
+
 def selected() -> str:
-    return (os.environ.get("TRIGPOINT_AGENT") or config.load_config().get("agent_backend") or "pi").strip().lower()
+    return config.agent_choice()["backend"]
 
 
 def make(name: str | None = None) -> Backend:
     name = name or selected()
-    if name in ("claude", "claude-code", "claude_code"):
+    if name == "claude-code":
         from trigpoint.backends.claude_code import ClaudeCodeBackend
         return ClaudeCodeBackend()
+    if name == "codex":
+        from trigpoint.backends.codex import CodexBackend
+        return CodexBackend()
     if name != "pi":
-        raise BackendUnavailable(tr(f"不认识的 agent 后端 {name!r}：可选 pi、claude-code", f"Unknown agent backend {name!r}: choose pi or claude-code"))
+        raise BackendUnavailable(tr(f"不认识的 agent 后端 {name!r}：可选 {'、'.join(NAMES)}",
+                                    f"Unknown agent backend {name!r}: choose {', '.join(NAMES)}"))
     from trigpoint.backends.pi import PiBackend
     return PiBackend()
-
-
-NAMES = ["pi", "claude-code"]

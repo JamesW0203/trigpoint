@@ -5,7 +5,7 @@ trigpoint.mcp_server``), and only those: built-in tools are switched off
 (``--tools ""``), other MCP servers are ignored (``--strict-mcp-config``), and
 the process runs in an empty directory so no CLAUDE.md, settings or hooks from
 the analysed repo load. Login and model are Claude Code's own; Trigpoint only
-passes a model when the user names one (``TRIGPOINT_CLAUDE_MODEL``).
+passes a model or effort when the user picks one on the page.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import trigpoint
-from trigpoint import agent_tools, config
+from trigpoint import agent_tools
 from trigpoint.backends import Backend, BackendUnavailable, Session, remove_with, session_dir
 from trigpoint.i18n import tr
 
@@ -32,7 +32,9 @@ PREFIX = f"mcp__{MCP_NAME}__"
 # analysed repo's CLAUDE.md out).
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 KILL_AFTER = 5.0  # seconds between an abort's SIGTERM and SIGKILL
-EFFORT = {"off": "low", "minimal": "low", "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh"}
+LIGHTEST = {"off": "low", "minimal": "low", "none": "low"}  # other agents' lighter levels: Claude Code's lightest
+# the model aliases Claude Code resolves to the current version of each family (any full model id works too)
+MODELS = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
 
 
 def _end(proc: subprocess.Popen, force: bool = False) -> None:
@@ -244,6 +246,7 @@ class ClaudeCodeBackend(Backend):
     name = "claude-code"
     label = "Claude Code"
     submit_checked_like_trigpoint = True  # mcp_server.py checks with agent_tools.validate
+    efforts = ("low", "medium", "high", "xhigh", "max")  # claude --effort
 
     def ready(self) -> bool:
         return claude_path() is not None
@@ -260,20 +263,14 @@ class ClaudeCodeBackend(Backend):
         # Claude Code signs in by itself (its login or a key); a missing login shows up as an error on use.
         return self.ready()
 
-    def chosen_model(self) -> str | None:
-        """The model the user named for Claude Code, if any; otherwise it uses its own default."""
-        return os.environ.get("TRIGPOINT_CLAUDE_MODEL") or config.load_config().get("claude_model") or None
-
-    def model(self) -> str:
-        return self.chosen_model() or tr("Claude Code 默认模型", "Claude Code default model")
-
     def argv(self, *, system_file: Path, mcp_config: Path, thinking: str, model: str | None) -> list[str]:
         return [
             claude_path() or "claude", "-p",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--no-session-persistence",
             *(["--model", m] if (m := model or self.chosen_model()) else []),
-            "--effort", EFFORT.get(thinking, "medium"),
+            "--effort", LIGHTEST.get(thinking, thinking) if LIGHTEST.get(thinking, thinking) in self.efforts
+            else self.default_effort,
             "--system-prompt-file", str(system_file),
             "--tools", "",  # no built-in tools: no shell, no file edits
             "--strict-mcp-config", "--mcp-config", str(mcp_config),
@@ -283,7 +280,11 @@ class ClaudeCodeBackend(Backend):
             "--disable-slash-commands",
         ]
 
-    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str = "medium",
+    def catalog(self) -> dict:
+        return {"models": [{"id": i, "label": label} for i, label in MODELS], "efforts": list(self.efforts),
+                "default_effort": self.default_effort}
+
+    def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str | None = None,
                      model: str | None = None, callback: tuple[str, str] | None = None) -> ClaudeSession:
         if not self.ready():
             raise BackendUnavailable(self.runtime_snapshot()["detail"])
@@ -305,4 +306,4 @@ class ClaudeCodeBackend(Backend):
         mcp_file.write_text(json.dumps(mcp), encoding="utf-8")
         env = {**os.environ, **QUIET_ENV}
         return remove_with(ClaudeSession(self, self.argv(system_file=system_file, mcp_config=mcp_file,
-                                                         thinking=thinking, model=model), env, d / "cwd"), d)
+                                                         thinking=thinking or self.effort(), model=model), env, d / "cwd"), d)
