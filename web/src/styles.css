@@ -391,7 +391,7 @@ aside {
 /* ---- the one map: levels by zoom ------------------------------------------------------------
    Nodes are in world units. Text that should read at a fixed size sits in .screen, a layer the
    node's size in screen pixels (--z is the zoom, --inv its inverse, set on .tp-map). */
-.tp-map { position: absolute; inset: 0; --z: 1; --inv: 1; }
+.tp-map { position: absolute; inset: 0; --z: 1; --inv: 1; --code-tab: 20.4px; }
 .map-empty { padding: 40px; }
 .react-flow__node-frame, .react-flow__node-item, .react-flow__node-block, .react-flow__node-code {
   background: none; border: 0; padding: 0; border-radius: 0; box-shadow: none !important;
@@ -485,12 +485,15 @@ aside {
   position: relative; width: 100%; height: 100%; overflow: hidden; display: flex; flex-direction: column;
   background: var(--ed-bg); border: 1px solid var(--ed-line); border-radius: 6px; box-shadow: 0 2px 10px rgb(0 0 0 / .14);
 }
-/* The tab (the block's name) never reads smaller than at the code level's own scale: zoomed out
-   further (a locked level) it keeps its size on screen and covers the code under it, so names and the
-   lines between blocks stay readable while the code itself shrinks away. */
+/* The tab (the block's name) is CARD_HEAD world units tall from where the code level starts (CODE_K)
+   in, as the layout reserves. Zoomed out further (a locked level) it keeps the screen height it had
+   there and covers the code under it, so names and the lines between blocks stay readable while the
+   code shrinks away; it never outgrows its card, so a short block's name stays inside it.
+   --code-tab (CARD_HEAD × CODE_K, in screen px) is set on .tp-map from geo.ts. */
 .code-tab {
-  flex: none; height: max(34px, calc(34px * var(--inv))); display: flex; align-items: center; gap: .65em; padding: 0 .8em;
-  white-space: nowrap; overflow: hidden; font-size: max(12.5px, calc(12.5px * var(--inv)));
+  flex: none; height: min(100%, max(34px, calc(var(--code-tab) * var(--inv))));
+  display: flex; align-items: center; gap: .65em; padding: 0 .8em;
+  white-space: nowrap; overflow: hidden; font-size: max(12.5px, calc(12px * var(--inv)));
   background: var(--ed-tab); border-bottom: 1px solid var(--ed-line); box-shadow: inset 0 max(2px, calc(2px * var(--inv))) 0 var(--c); color: var(--ed-fg);
 }
 .code-tab b { font: 600 .96em ui-monospace, monospace; }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canScroll, scrolls, type ScrollBox } from "./scroll";
+import { canScroll, scrolls, takesWheel, type ScrollBox } from "./scroll";
 
 const box = (o: Partial<ScrollBox> = {}): ScrollBox => ({
   scrollTop: 0, scrollLeft: 0, clientHeight: 100, clientWidth: 100, scrollHeight: 300, scrollWidth: 100, x: true, y: true, ...o,
@@ -24,5 +24,16 @@ describe("canScroll", () => {
   });
   it("reads overflow", () => {
     expect(["auto", "scroll", "hidden", "visible"].map(scrolls)).toEqual([true, true, false, false]);
+  });
+});
+
+describe("takesWheel", () => {
+  it("never on a card that is not selected: the map pans", () => {
+    expect(takesWheel(false, box(), 0, 10)).toBe(false);
+    expect(takesWheel(false, box({ scrollTop: 100 }), 0, -10)).toBe(false);
+  });
+  it("on a selected card while it can scroll, then the map again", () => {
+    expect(takesWheel(true, box(), 0, 10)).toBe(true);
+    expect(takesWheel(true, box({ scrollTop: 200 }), 0, 10)).toBe(false);
   });
 });
