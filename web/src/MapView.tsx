@@ -90,9 +90,11 @@ function Screen({ children, className }: { children: React.ReactNode; className?
   return <div className={`screen ${className ?? ""}`}>{children}</div>;
 }
 
-/** Part of a card that scrolls like a page in a browser when its content does not fit: the wheel
- * scrolls it while it can still move that way, then pans the map; a pinch (ctrl/⌘ + wheel) still
- * zooms; a press on its scrollbar drags the scrollbar, not the card. */
+/** Part of a card that scrolls like a page in a browser when its content does not fit. Only a
+ * selected card takes the wheel (click it first): then the wheel scrolls it while it can still move
+ * that way, and after that pans the map. Over a card that is not selected the wheel and a two-finger
+ * swipe always pan the map. A pinch (ctrl/⌘ + wheel) always zooms; a press on its scrollbar drags
+ * the scrollbar, not the card. */
 function Scroll({ children, className }: { children: React.ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -102,6 +104,7 @@ function Scroll({ children, className }: { children: React.ReactNode; className?
     const x = scrolls(css.overflowX), y = scrolls(css.overflowY);
     const wheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return;
+      if (!el.closest(".react-flow__node")?.classList.contains("selected")) return;
       if (canScroll({ scrollTop: el.scrollTop, scrollLeft: el.scrollLeft, clientHeight: el.clientHeight, clientWidth: el.clientWidth,
         scrollHeight: el.scrollHeight, scrollWidth: el.scrollWidth, x, y }, e.deltaX, e.deltaY))
         e.stopPropagation(); // the browser scrolls it; the map never sees the wheel

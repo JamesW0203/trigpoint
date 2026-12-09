@@ -416,13 +416,16 @@ aside {
 .frame-file { border-style: dashed; background: color-mix(in srgb, var(--c) 4%, transparent); }
 .frame-top { border-width: calc(2.2px * var(--inv)); border-color: color-mix(in srgb, var(--c) 60%, transparent); }
 .frame.sel { border-color: var(--accent); box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent) inset !important; }
+/* A frame's name reads at the same size on screen at every zoom, like a place name on a map: zoomed
+   out its band grows past the frame's head into the top of the frame rather than shrink the name. */
 .frame-head {
-  display: flex; align-items: baseline; gap: .7em; height: var(--head); padding: 0 var(--pad);
+  display: flex; gap: .7em; height: max(var(--head), 1.5em); padding: 0 max(var(--pad), .6em);
   align-items: center; white-space: nowrap; overflow: hidden;
-  font-size: min(calc(var(--head) * .42), calc(17px * var(--inv)));
+  font-size: calc(13.5px * var(--inv));
   background: color-mix(in srgb, var(--c) 13%, transparent);
 }
-.frame-file .frame-head { background: none; font-size: min(calc(var(--head) * .42), calc(14px * var(--inv))); }
+.frame-top > .frame-head { font-size: calc(16px * var(--inv)); }
+.frame-file .frame-head { background: none; font-size: calc(12.5px * var(--inv)); }
 .frame-name { font-weight: 650; color: color-mix(in srgb, var(--c) 65%, var(--text)); overflow: hidden; text-overflow: ellipsis; }
 .frame-meta { color: var(--muted); font-size: .75em; overflow: hidden; text-overflow: ellipsis; }
 
@@ -482,11 +485,15 @@ aside {
   position: relative; width: 100%; height: 100%; overflow: hidden; display: flex; flex-direction: column;
   background: var(--ed-bg); border: 1px solid var(--ed-line); border-radius: 6px; box-shadow: 0 2px 10px rgb(0 0 0 / .14);
 }
+/* The tab (the block's name) never reads smaller than at the code level's own scale: zoomed out
+   further (a locked level) it keeps its size on screen and covers the code under it, so names and the
+   lines between blocks stay readable while the code itself shrinks away. */
 .code-tab {
-  flex: none; height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 10px; white-space: nowrap; overflow: hidden;
-  background: var(--ed-tab); border-bottom: 1px solid var(--ed-line); box-shadow: inset 0 2px 0 var(--c); font-size: 12.5px; color: var(--ed-fg);
+  flex: none; height: max(34px, calc(34px * var(--inv))); display: flex; align-items: center; gap: .65em; padding: 0 .8em;
+  white-space: nowrap; overflow: hidden; font-size: max(12.5px, calc(12.5px * var(--inv)));
+  background: var(--ed-tab); border-bottom: 1px solid var(--ed-line); box-shadow: inset 0 max(2px, calc(2px * var(--inv))) 0 var(--c); color: var(--ed-fg);
 }
-.code-tab b { font: 600 12px ui-monospace, monospace; }
+.code-tab b { font: 600 .96em ui-monospace, monospace; }
 .code-tab small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .code-body { flex: 1; min-height: 0; display: flex; align-items: flex-start; padding-top: 6px; }
 .code-body pre { margin: 0; font: 13px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; tab-size: 4; }

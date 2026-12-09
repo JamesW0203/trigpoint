@@ -493,8 +493,8 @@ export function App() {
                     </p>
                     <p>
                       {t(
-                        "点击块查看详情，双击进入下一级。块里放不下的内容可以在块里滚动。AI 摘要只在你选中时才生成，地图本身不等它。",
-                        "Click a block for details, double-click to go a level deeper. What does not fit in a block scrolls inside it. AI summaries are written only for what you select; the map never waits for them.",
+                        "点击块查看详情，双击进入下一级。块里放不下的内容，选中这个块后可以在块里滚动。AI 摘要只在你选中时才生成，地图本身不等它。",
+                        "Click a block for details, double-click to go a level deeper. What does not fit in a block scrolls inside it once you select the block. AI summaries are written only for what you select; the map never waits for them.",
                       )}
                     </p>
                     <p>
