@@ -75,6 +75,13 @@ class AppServer:
         self.stderr_tail: list[str] = []
         threading.Thread(target=self._read_stdout, daemon=True).start()
         threading.Thread(target=self._read_stderr, daemon=True).start()
+        try:
+            self._initialize()
+        except BackendUnavailable:
+            self.close()  # it would wait on its stdin forever
+            raise
+
+    def _initialize(self) -> None:
         self.request("initialize", {"clientInfo": {"name": "trigpoint", "title": "Trigpoint",
                                                    "version": trigpoint.__version__}})
         self.notify("initialized", {})
@@ -178,7 +185,8 @@ class CodexSession(Session):
     def __init__(self, backend: CodexBackend, *, system: str, mcp: dict, cwd: Path, thinking: str | None,
                  model: str | None):
         self.backend, self.system, self.mcp, self.cwd = backend, system, mcp, cwd
-        self.thinking, self.model = thinking, model
+        # pi's names for "no reasoning" (e.g. TRIGPOINT_AI_THINKING=off) in Codex's words
+        self.thinking, self.model = {"off": "none"}.get(thinking or "", thinking), model
         self.server: AppServer | None = None
         self.thread: str | None = None
         self.answered_by: str | None = None  # the model the thread runs, as Codex reports it
@@ -317,6 +325,7 @@ class CodexBackend(Backend):
     def __init__(self):
         self._probe_cache: tuple[float, dict] | None = None
         self._probe_lock = threading.Lock()
+        self._auth_gen = 0  # bumped by forget_auth: a probe started before it must not be cached
 
     def ready(self) -> bool:
         return codex_path() is not None
@@ -354,6 +363,7 @@ class CodexBackend(Backend):
             return self._probe_cache[1] if self._probe_cache else self._run_probe()
 
     def _run_probe(self) -> dict:
+        gen = self._auth_gen
         result = {"logged_in": False, "models": [], "error": ""}
         server = None
         try:
@@ -368,10 +378,13 @@ class CodexBackend(Backend):
         finally:
             if server is not None:
                 server.close()
+        if gen != self._auth_gen:  # "I've signed in" came while this ran: its answer may be stale
+            return self._run_probe()
         self._probe_cache = (time.time(), result)
         return result
 
     def forget_auth(self) -> None:
+        self._auth_gen += 1
         self._probe_cache = None
 
     def has_credentials(self) -> bool:

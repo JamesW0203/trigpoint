@@ -69,8 +69,14 @@ export function AgentPicker({
 
   const switchAgent = async (name: string) => {
     // back to what was picked for that agent last time
-    const r = await api.agentCatalog(name).catch(() => null);
-    await choose(name, r?.chosen.model ?? null, r?.chosen.effort ?? null);
+    let r: AgentCatalogReply;
+    try {
+      r = await api.agentCatalog(name);
+    } catch (e) {
+      setError(String(e)); // don't switch: it would forget the model and effort picked for it
+      return;
+    }
+    await choose(name, r.chosen.model, r.chosen.effort);
   };
 
   const model = status.chosen_model;

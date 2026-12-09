@@ -204,7 +204,8 @@ class Agent:
         self.token = secrets.token_urlsafe(24)
         self.base_url: str | None = None  # set by the server once it knows its port
         self._session: Session | None = None
-        self._run_lock = threading.Lock()
+        self._run_lock = threading.Lock()  # one question at a time
+        self._state_lock = threading.Lock()  # backend and session swap together (held while a session opens)
 
     @property
     def runtime(self):
@@ -239,6 +240,10 @@ class Agent:
 
     # -- session -----------------------------------------------------------------
     def _ensure_session(self) -> Session:
+        with self._state_lock:
+            return self._open_if_needed()
+
+    def _open_if_needed(self) -> Session:
         if self._session is None:
             system = SYSTEM.format(overview=self.tools.overview_text())
             callback = (self.base_url, self.token) if self.base_url else None
@@ -250,12 +255,11 @@ class Agent:
     def use(self, backend: Backend) -> None:
         """Switch to ``backend`` (or restart on the same one with a new model/effort): the current
         conversation ends; one still being answered is stopped."""
-        session = self._session
+        with self._state_lock:  # not the run lock: that one is held for a whole answer
+            session, self.backend, self._session = self._session, backend, None
         if session is not None:
-            session.abort()
-        with self._run_lock:
-            self.backend, self._session = backend, None
-        if session is not None:  # in the background: an agent can take seconds to quit
+            session.abort()  # a running answer ends now
+            # in the background: an agent can take seconds to quit
             threading.Thread(target=session.close, daemon=True, name="trigpoint-close-session").start()
 
     def new_conversation(self) -> None:

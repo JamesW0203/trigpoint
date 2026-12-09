@@ -32,6 +32,7 @@ PREFIX = f"mcp__{MCP_NAME}__"
 # analysed repo's CLAUDE.md out).
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 KILL_AFTER = 5.0  # seconds between an abort's SIGTERM and SIGKILL
+LIGHTEST = {"off": "low", "minimal": "low", "none": "low"}  # other agents' lighter levels: Claude Code's lightest
 # the model aliases Claude Code resolves to the current version of each family (any full model id works too)
 MODELS = [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
 
@@ -268,7 +269,8 @@ class ClaudeCodeBackend(Backend):
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--include-partial-messages", "--no-session-persistence",
             *(["--model", m] if (m := model or self.chosen_model()) else []),
-            "--effort", thinking if thinking in self.efforts else self.default_effort,
+            "--effort", LIGHTEST.get(thinking, thinking) if LIGHTEST.get(thinking, thinking) in self.efforts
+            else self.default_effort,
             "--system-prompt-file", str(system_file),
             "--tools", "",  # no built-in tools: no shell, no file edits
             "--strict-mcp-config", "--mcp-config", str(mcp_config),
