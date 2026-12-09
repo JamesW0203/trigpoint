@@ -117,12 +117,23 @@ def test_status_recheck_asks_the_backend_again(sample_root):
     assert r.status_code == 200 and calls == [1] and r.json()["agent"]["backend"] == "pi"
 
 
+def test_consent_is_asked_again_when_what_is_sent_changes(tmp_path):
+    from trigpoint import config
+
+    config.save_config({"agent_consent": [str(tmp_path.resolve())]})  # given before the agent's own instructions went along
+    assert not config.has_consent(tmp_path)
+    config.grant_consent(tmp_path)
+    assert config.has_consent(tmp_path) and not config.has_consent(tmp_path / "other")
+    config.save_config({"agent_consent": {str(tmp_path.resolve()): config.CONSENT_VERSION - 1}})
+    assert not config.has_consent(tmp_path)
+
+
 def test_the_config_file_is_private():
     import os
     import stat
 
     from trigpoint import config
-    config.save_config({"agent_consent": ["/x"]})
+    config.save_config({"lang": "en"})
     mode = stat.S_IMODE(os.stat(config.home() / "config.json").st_mode)
     assert os.name == "nt" or mode == 0o600
 

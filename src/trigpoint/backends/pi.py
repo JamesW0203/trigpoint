@@ -1,8 +1,9 @@
 """The pi backend (https://pi.dev), driven over ``pi --mode rpc``.
 
 pi gets only Trigpoint's tools, through a small pi extension; its own tools
-(bash, edit, write, read), context files, skills, MCP servers and any project
-config inside the analysed repo are switched off.
+(bash, edit, write, read), skills, MCP servers and any project config inside the
+analysed repo are switched off. Context files (AGENTS.md and the like, the user's
+and the repository's) come along in the Q&A only; summaries go without them.
 
 Like Claude Code, it runs with the user's own pi setup: their pi binary when
 there is one (see :mod:`trigpoint.runtime`), their config dir (``~/.pi/agent``,
