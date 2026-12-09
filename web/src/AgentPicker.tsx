@@ -19,7 +19,7 @@ export function defaultEffort(reply: AgentCatalogReply | null, model: string | n
 }
 
 /**
- * Agent, model and effort for this session, above the Q&A box: which coding agent answers
+ * Agent, model and effort for this session, in the Q&A composer: which coding agent answers
  * (pi, Claude Code, Codex), with which of its models and how hard it thinks. A change applies
  * at once, to the Q&A and the AI explanations; the conversation starts over.
  */

@@ -12,10 +12,13 @@ import {
   type WorkspaceInfo,
 } from "./api";
 import { isTestModule, MapView } from "./MapView";
-import { AskPanel, FilePanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
+import { FilePanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
 import { AiBox } from "./Ai";
 import { setLang, t, useLang, type Lang } from "./i18n";
 import { Explorer } from "./Explorer";
+import { AskPanel } from "./Chat";
+import { Dock, usePinned } from "./Dock";
+import { Sidebar } from "./Icons";
 import { mapIdsForPath, pathForMapId } from "./changes";
 
 /** What the map is compared against: a branch, or a pull request's base. */
@@ -52,6 +55,9 @@ export function App() {
   const setSelected = useCallback((id: string | null) => setSelection(id ? [id] : []), []);
   // a question the map put in the Q&A box, until the box has taken it
   const [draft, setDraft] = useState<string | null>(null);
+  const [asked, setAsked] = useState(0); // the map asked a question: a tucked right panel slides out for it
+  const [leftPinned, setLeftPinned] = usePinned("files");
+  const [rightPinned, setRightPinned] = usePinned("side");
   const [tab, setTab] = useState<Tab>("detail");
   const [hideTests, setHideTests] = useState(true);
   const [showAmbiguous, setShowAmbiguous] = useState(false);
@@ -279,6 +285,7 @@ export function App() {
   const ask = useCallback((ids: string[]) => {
     setSelection(ids);
     setTab("ask");
+    setAsked((n) => n + 1);
     setDraft(ids.length > 1 ? t("这几个是什么关系？各自负责什么？", "How are these related? What does each do?") : t("这是做什么的？", "What does this do?"));
   }, []);
 
@@ -310,6 +317,7 @@ export function App() {
   return (
     <div className="app">
       <header>
+        <PinButton side="left" pinned={leftPinned} onToggle={() => setLeftPinned(!leftPinned)} />
         <div className="brand">
           <svg viewBox="0 0 32 32" width="20" height="20" aria-hidden>
             <path d="M16 3 L29 27 H3 Z" fill="var(--accent)" />
@@ -371,21 +379,24 @@ export function App() {
         )}
         {status?.precise && <PreciseChip p={status.precise} onEnable={enablePrecise} />}
         <LangSwitch lang={lang} onSwitched={load} onFailed={setError} />
+        <PinButton side="right" pinned={rightPinned} onToggle={() => setRightPinned(!rightPinned)} />
       </header>
 
       <main>
-        <Explorer
-          workspace={workspace}
-          comparison={overview?.comparison}
-          compareLabel={compare?.label ?? null}
-          busy={busy}
-          selectedPaths={selectedPaths}
-          onOpen={openPath}
-          onSwitchBranch={switchBranch}
-          onCompare={(b, label) => setCompare({ base: b, label })}
-          onOpenPullRequest={openPullRequest}
-          onStopCompare={stopCompare}
-        />
+        <Dock side="left" pinned={leftPinned}>
+          <Explorer
+            workspace={workspace}
+            comparison={overview?.comparison}
+            compareLabel={compare?.label ?? null}
+            busy={busy}
+            selectedPaths={selectedPaths}
+            onOpen={openPath}
+            onSwitchBranch={switchBranch}
+            onCompare={(b, label) => setCompare({ base: b, label })}
+            onOpenPullRequest={openPullRequest}
+            onStopCompare={stopCompare}
+          />
+        </Dock>
         <div className="map">
           {error && (
             <div className="banner error">
@@ -432,81 +443,104 @@ export function App() {
           </div>
         </div>
 
-        <aside>
-          <div className="tabs">
-            <button className={tab === "detail" ? "on" : ""} onClick={() => setTab("detail")}>
-              {t("详情", "Details")}
-            </button>
-            <button className={tab === "ask" ? "on" : ""} onClick={() => setTab("ask")}>
-              {t("问答", "Ask")}
-            </button>
-          </div>
-          <div className="tab-body">
-            {tab === "detail" &&
-              (selection.length > 1 ? (
-                <SelectionPanel ids={selection} onPick={pick} onAsk={() => ask(selection)} />
-              ) : selectedGroup && overview ? (
-                <GroupPanel group={selectedGroup} overview={overview} onPick={pick} ai={aiBox(selectedGroup.id)} />
-              ) : selectedModule?.deleted ? (
-                <FilePanel path={selectedModule.file} change={fileChange.get(selectedModule.file)} comparison={overview?.comparison} />
-              ) : selectedModule ? (
-                <ModuleSummary
-                  mod={selectedModule}
-                  ai={aiBox(selectedModule.id)}
-                  onOpen={() => fly(selectedModule.id)}
-                  change={fileChange.get(selectedModule.file)}
-                  base={overview?.comparison?.base}
+        <Dock side="right" pinned={rightPinned} reveal={asked}>
+          <aside>
+            <div className="tabs">
+              <button className={tab === "detail" ? "on" : ""} onClick={() => setTab("detail")}>
+                {t("详情", "Details")}
+              </button>
+              <button className={tab === "ask" ? "on" : ""} onClick={() => setTab("ask")}>
+                {t("问答", "Ask")}
+              </button>
+            </div>
+            <div className="tab-body">
+              {tab === "detail" &&
+                (selection.length > 1 ? (
+                  <SelectionPanel ids={selection} onPick={pick} onAsk={() => ask(selection)} />
+                ) : selectedGroup && overview ? (
+                  <GroupPanel group={selectedGroup} overview={overview} onPick={pick} ai={aiBox(selectedGroup.id)} />
+                ) : selectedModule?.deleted ? (
+                  <FilePanel path={selectedModule.file} change={fileChange.get(selectedModule.file)} comparison={overview?.comparison} />
+                ) : selectedModule ? (
+                  <ModuleSummary
+                    mod={selectedModule}
+                    ai={aiBox(selectedModule.id)}
+                    onOpen={() => fly(selectedModule.id)}
+                    change={fileChange.get(selectedModule.file)}
+                    base={overview?.comparison?.base}
+                  />
+                ) : selected ? (
+                  <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={symRev} />
+                ) : treeOnly && !treeOnly.dir ? (
+                  <FilePanel path={treeOnly.path} change={fileChange.get(treeOnly.path)} comparison={overview?.comparison} />
+                ) : treeOnly ? (
+                  <div className="detail muted">
+                    <p>
+                      <span className="mono">{treeOnly.path}</span>
+                      {t(
+                        " 里没有地图能显示的源码（Python、TS/JS、C/C++），所以地图上没有它。",
+                        " holds no source the map can show (Python, TS/JS, C/C++), so it is not on the map.",
+                      )}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="detail muted">
+                    <p>
+                      {t(
+                        "这是一张固定的地图：双指缩放（或 ⌘/Ctrl + 滚轮），过左上角比例尺的刻度时整张图一起换层级，从目录到文件、到类和函数、再到代码；块的位置和形状不变，只换里面的细节。块的大小按代码行数。勾上“固定层级”，缩放就只改比例、不换层级。",
+                        "This is one fixed map: pinch (or ⌘/Ctrl + wheel) to zoom, and when the zoom passes a mark on the scale at the top left the whole map changes level, from folders to files, to classes and functions, to code. Blocks keep their place and shape; only the detail inside changes. A block's size follows its lines of code. Tick “Lock level” to zoom without changing level.",
+                      )}
+                    </p>
+                    <p>
+                      {t(
+                        "点击块查看详情，双击进入下一级。块里放不下的内容可以在块里滚动。AI 摘要只在你选中时才生成，地图本身不等它。",
+                        "Click a block for details, double-click to go a level deeper. What does not fit in a block scrolls inside it. AI summaries are written only for what you select; the map never waits for them.",
+                      )}
+                    </p>
+                    <p>
+                      {t(
+                        "实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。",
+                        "Solid lines are edges static analysis proved; dashed lines are candidates matched by name and may be wrong; dotted purple lines are inferred by AI, and opening a node shows the lines of code they rest on.",
+                      )}
+                    </p>
+                  </div>
+                ))}
+              {/* always there, only hidden: the conversation outlives a look at the details */}
+              {status && (
+                <AskPanel
+                  hidden={tab !== "ask"}
+                  status={status.agent}
+                  focus={selection}
+                  draft={draft}
+                  onDraftUsed={dropDraft}
+                  onStatus={setAgentStatus}
+                  onPick={pick}
                 />
-              ) : selected ? (
-                <SymbolPanel id={selected} onPick={pick} ai={aiBox(selected)} rev={symRev} />
-              ) : treeOnly && !treeOnly.dir ? (
-                <FilePanel path={treeOnly.path} change={fileChange.get(treeOnly.path)} comparison={overview?.comparison} />
-              ) : treeOnly ? (
-                <div className="detail muted">
-                  <p>
-                    <span className="mono">{treeOnly.path}</span>
-                    {t(
-                      " 里没有地图能显示的源码（Python、TS/JS、C/C++），所以地图上没有它。",
-                      " holds no source the map can show (Python, TS/JS, C/C++), so it is not on the map.",
-                    )}
-                  </p>
-                </div>
-              ) : (
-                <div className="detail muted">
-                  <p>
-                    {t(
-                      "这是一张固定的地图：双指缩放（或 ⌘/Ctrl + 滚轮），过左上角比例尺的刻度时整张图一起换层级，从目录到文件、到类和函数、再到代码；块的位置和形状不变，只换里面的细节。块的大小按代码行数。勾上“固定层级”，缩放就只改比例、不换层级。",
-                      "This is one fixed map: pinch (or ⌘/Ctrl + wheel) to zoom, and when the zoom passes a mark on the scale at the top left the whole map changes level, from folders to files, to classes and functions, to code. Blocks keep their place and shape; only the detail inside changes. A block's size follows its lines of code. Tick “Lock level” to zoom without changing level.",
-                    )}
-                  </p>
-                  <p>
-                    {t(
-                      "点击块查看详情，双击进入下一级。块里放不下的内容可以在块里滚动。AI 摘要只在你选中时才生成，地图本身不等它。",
-                      "Click a block for details, double-click to go a level deeper. What does not fit in a block scrolls inside it. AI summaries are written only for what you select; the map never waits for them.",
-                    )}
-                  </p>
-                  <p>
-                    {t(
-                      "实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。",
-                      "Solid lines are edges static analysis proved; dashed lines are candidates matched by name and may be wrong; dotted purple lines are inferred by AI, and opening a node shows the lines of code they rest on.",
-                    )}
-                  </p>
-                </div>
-              ))}
-            {tab === "ask" && status && (
-              <AskPanel
-                status={status.agent}
-                focus={selection}
-                draft={draft}
-                onDraftUsed={dropDraft}
-                onStatus={setAgentStatus}
-                onPick={pick}
-              />
-            )}
-          </div>
-        </aside>
+              )}
+            </div>
+          </aside>
+        </Dock>
       </main>
     </div>
+  );
+}
+
+/** Pin a sidebar open, or tuck it away to slide out when the mouse reaches its edge. */
+function PinButton({ side, pinned, onToggle }: { side: "left" | "right"; pinned: boolean; onToggle: () => void }) {
+  const what = side === "left" ? t("文件栏", "File sidebar") : t("详情和问答栏", "Details and Ask sidebar");
+  return (
+    <button
+      className={`pin-btn ${pinned ? "on" : ""}`}
+      aria-pressed={pinned}
+      title={
+        pinned
+          ? t(`收起${what}：鼠标移到窗口${side === "left" ? "左" : "右"}边时滑出，移开收回`, `Tuck the ${what.toLowerCase()} away: it slides out when the mouse reaches the ${side} edge, and back when it leaves`)
+          : t(`固定${what}`, `Pin the ${what.toLowerCase()} open`)
+      }
+      onClick={onToggle}
+    >
+      <Sidebar side={side} on={pinned} />
+    </button>
   );
 }
 
