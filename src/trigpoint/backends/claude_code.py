@@ -2,9 +2,12 @@
 
 Trigpoint's tools reach Claude Code as an MCP server (``python -m
 trigpoint.mcp_server``), and only those: built-in tools are switched off
-(``--tools ""``), other MCP servers are ignored (``--strict-mcp-config``), and
-the process runs in an empty directory so no CLAUDE.md, settings or hooks from
-the analysed repo load. Login and model are Claude Code's own; Trigpoint only
+(``--tools``), other MCP servers are ignored (``--strict-mcp-config``).
+
+The Q&A runs with the user's context (``user_context``): in the analysed repo, with their and the
+repo's CLAUDE.md, auto-memory, settings and skills (the Skill tool is the one built-in tool left on),
+so it answers the way their team works. The AI layer's sessions run in an empty directory with none
+of that: no CLAUDE.md, memory, project settings or skills. Login and model are Claude Code's own; Trigpoint only
 passes a model or effort when the user picks one on the page.
 """
 from __future__ import annotations
@@ -27,9 +30,8 @@ from trigpoint.i18n import tr
 
 MCP_NAME = "trigpoint"
 PREFIX = f"mcp__{MCP_NAME}__"
-# Keep the user's own Claude Code context out of Trigpoint's requests: their global CLAUDE.md and
-# auto-memory would otherwise be sent with every question (the empty cwd already keeps the
-# analysed repo's CLAUDE.md out).
+# Without the user's context (the AI layer), keep their global CLAUDE.md and auto-memory out too:
+# they would otherwise be sent with every summary (the empty cwd keeps the repo's out).
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 KILL_AFTER = 5.0  # seconds between an abort's SIGTERM and SIGKILL
 LIGHTEST = {"off": "low", "minimal": "low", "none": "low"}  # other agents' lighter levels: Claude Code's lightest
@@ -263,7 +265,10 @@ class ClaudeCodeBackend(Backend):
         # Claude Code signs in by itself (its login or a key); a missing login shows up as an error on use.
         return self.ready()
 
-    def argv(self, *, system_file: Path, mcp_config: Path, thinking: str, model: str | None) -> list[str]:
+    def argv(self, *, system_file: Path, mcp_config: Path, thinking: str, model: str | None,
+             user_context: bool = False) -> list[str]:
+        # with the user's context: their skills too, through Claude Code's Skill tool (it only reads them)
+        tools = ["Skill"] if user_context else []
         return [
             claude_path() or "claude", "-p",
             "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -272,12 +277,13 @@ class ClaudeCodeBackend(Backend):
             "--effort", LIGHTEST.get(thinking, thinking) if LIGHTEST.get(thinking, thinking) in self.efforts
             else self.default_effort,
             "--system-prompt-file", str(system_file),
-            "--tools", "",  # no built-in tools: no shell, no file edits
-            "--strict-mcp-config", "--mcp-config", str(mcp_config),
-            "--allowedTools", f"mcp__{MCP_NAME}",
+            "--tools", ",".join(tools),  # no other built-in tools: no shell, no file reads or edits
+            "--strict-mcp-config", "--mcp-config", str(mcp_config),  # no other MCP servers either
+            "--allowedTools", ",".join([f"mcp__{MCP_NAME}", *tools]),
             "--permission-mode", "dontAsk",
-            "--setting-sources", "user",
-            "--disable-slash-commands",
+            # the repository's own settings and skills come with its context; without it, only the user's
+            *(["--setting-sources", "user,project,local"] if user_context
+              else ["--setting-sources", "user", "--disable-slash-commands"]),
         ]
 
     def catalog(self) -> dict:
@@ -285,13 +291,16 @@ class ClaudeCodeBackend(Backend):
                 "default_effort": self.default_effort}
 
     def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str | None = None,
-                     model: str | None = None, callback: tuple[str, str] | None = None) -> ClaudeSession:
+                     model: str | None = None, callback: tuple[str, str] | None = None,
+                     user_context: bool = False) -> ClaudeSession:
         if not self.ready():
             raise BackendUnavailable(self.runtime_snapshot()["detail"])
         d = session_dir()
         system_file = d / "system.md"
         system_file.write_text(system, encoding="utf-8")
-        (d / "cwd").mkdir()  # an empty working dir: nothing of the analysed repo's auto-loads
+        if not user_context:
+            cwd = d / "cwd"
+            cwd.mkdir()  # an empty working dir: nothing of the analysed repo's auto-loads
         server_env = {"TRIGPOINT_TOOL_SPECS": str(agent_tools.write_specs(tools, d)),
                       "PYTHONPATH": str(Path(trigpoint.__file__).resolve().parent.parent)}  # just trigpoint's:
         # all of sys.path may hold the analysed repo (python -m trigpoint run there), whose modules
@@ -304,6 +313,7 @@ class ClaudeCodeBackend(Backend):
         mcp_file = d / "mcp.json"
         mcp_file.touch(mode=0o600)
         mcp_file.write_text(json.dumps(mcp), encoding="utf-8")
-        env = {**os.environ, **QUIET_ENV}
-        return remove_with(ClaudeSession(self, self.argv(system_file=system_file, mcp_config=mcp_file,
-                                                         thinking=thinking or self.effort(), model=model), env, d / "cwd"), d)
+        env = {**os.environ} if user_context else {**os.environ, **QUIET_ENV}
+        argv = self.argv(system_file=system_file, mcp_config=mcp_file, thinking=thinking or self.effort(),
+                         model=model, user_context=user_context)
+        return remove_with(ClaudeSession(self, argv, env, cwd), d)

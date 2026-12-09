@@ -94,6 +94,10 @@ def test_the_users_own_pi_is_used_with_its_own_config_and_login(local_pi, tmp_pa
     argv = b.argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None)
     assert argv[0] == str(local_pi)
     assert "--model" not in argv and "--agent-dir" not in argv  # pi's own default model and config dir
+    assert "--no-context-files" in argv and "--no-skills" in argv  # summaries: from the code alone
+    asking = b.argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None, user_context=True)
+    # the Q&A: the user's and the repository's AGENTS.md / CLAUDE.md; skills need pi's read tool, which is off
+    assert "--no-context-files" not in asking and "--no-skills" in asking
     s = b.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
     try:
         assert "答案是" in "".join(e.get("delta", "") for e in s.prompt("hi", timeout=30))
@@ -507,6 +511,25 @@ def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
     assert argv[argv.index("--allowedTools") + 1] == "mcp__trigpoint"
     assert sorted(run["tools"]) == sorted(agent_tools.READ_TOOL_NAMES)
     assert Path(run["cwd"]).resolve() != tmp_path.resolve() and not any(Path(run["cwd"]).iterdir())
+    assert argv[argv.index("--setting-sources") + 1] == "user" and "--disable-slash-commands" in argv
+    assert run["env"].get("CLAUDE_CODE_DISABLE_CLAUDE_MDS") == "1"
+
+
+def test_claude_code_asks_in_the_repository_with_the_users_context(tmp_path, claude_cli):
+    s = ClaudeCodeBackend().open_session(system="sys", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path,
+                                         user_context=True)
+    try:
+        list(s.prompt("hi", timeout=30))
+    finally:
+        s.close()
+    [run] = read_log(claude_cli)
+    argv = run["argv"]
+    assert Path(run["cwd"]).resolve() == tmp_path.resolve()  # the repository: its CLAUDE.md, settings, skills
+    assert argv[argv.index("--tools") + 1] == "Skill"  # still no shell, no file edits
+    assert argv[argv.index("--allowedTools") + 1] == "mcp__trigpoint,Skill"
+    assert argv[argv.index("--setting-sources") + 1] == "user,project,local"
+    assert "--strict-mcp-config" in argv and "--disable-slash-commands" not in argv
+    assert "CLAUDE_CODE_DISABLE_CLAUDE_MDS" not in run["env"]
 
 
 def test_claude_code_gets_a_model_only_when_the_user_picks_one():

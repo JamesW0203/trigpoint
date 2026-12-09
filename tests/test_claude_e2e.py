@@ -35,13 +35,23 @@ def mock_api(monkeypatch):
     mock_anthropic.SUBMIT.clear()
 
 
-def test_claude_code_answers_with_trigpoint_tools(sample_root, mock_api):
+def test_claude_code_answers_with_trigpoint_tools_and_the_users_context(sample_root, tmp_path, mock_api, monkeypatch):
     import uvicorn
 
     from trigpoint import config
     from trigpoint.server import Project, create_app
 
-    project = Project(sample_root)
+    # how the user's team works: their own and the repository's CLAUDE.md, and a skill
+    repo = tmp_path / "repo"
+    shutil.copytree(sample_root, repo)
+    (repo / "CLAUDE.md").write_text("MARKER-PROJECT: payments changes need two reviewers")
+    home = tmp_path / "claude-home"
+    (home / "skills" / "team-flow").mkdir(parents=True)
+    (home / "CLAUDE.md").write_text("MARKER-GLOBAL: answer like our team")
+    (home / "skills" / "team-flow" / "SKILL.md").write_text(
+        "---\nname: team-flow\ndescription: MARKER-SKILL our release process\n---\nShip on Tuesdays.\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    project = Project(repo)
     project.ensure_index()
     assert project.agent.backend.name == "claude-code"
     with socket.socket() as s:
@@ -63,8 +73,12 @@ def test_claude_code_answers_with_trigpoint_tools(sample_root, mock_api):
     assert "shop.payments.gateway.charge" in "".join(e.get("delta", "") for e in events)
     assert events[-1]["type"] == "done"
     declared = {t["name"] for t in mock_api.LOG[0]["tools"]} - {"DeferredToolPlaceholder"}  # Claude Code's own
-    assert declared == {f"mcp__trigpoint__{n}" for n in
-                        ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies"]}
+    # Trigpoint's read tools, and Skill to load the user's skills: no shell, no edits
+    assert declared == {"Skill"} | {f"mcp__trigpoint__{n}" for n in
+                                    ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies"]}
+    sent = str(mock_api.LOG[0])
+    assert "MARKER-PROJECT" in sent and "MARKER-GLOBAL" in sent and "MARKER-SKILL" in sent
+    assert "Trigpoint" in str(mock_api.LOG[0]["system"])  # our system prompt
     results = [c for m in mock_api.LOG[-1]["messages"] if isinstance(m["content"], list)
                for c in m["content"] if c.get("type") == "tool_result"]
     assert any("def charge" in str(r) for r in results)  # the MCP server reached Trigpoint's real tools

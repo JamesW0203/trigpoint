@@ -29,14 +29,16 @@ RUN_TIMEOUT = 15 * 60
 WHAT_IS_SENT = (  # (Chinese, English): tr(*WHAT_IS_SENT)
     "问答由 {backend} 驱动，使用它自己的登录和模型，会把以下内容发给模型服务商："
     "你的问题；agent 通过只读工具读取的内容（符号名、调用关系、它主动打开的函数/类源码、"
-    "仓库内文件片段和搜索结果，每次最多 400 行）。不会整体上传仓库，agent 不能执行命令或改文件，"
-    "每次工具调用都会在界面上列出。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要。",
+    "仓库内文件片段和搜索结果，每次最多 400 行）；以及你平时给这个 agent 的说明，和你直接用它时一样"
+    "（你自己和这个仓库里的 CLAUDE.md / AGENTS.md、记忆、skills）。不会整体上传仓库，agent 不能执行命令或改文件，"
+    "每次工具调用都会在界面上列出。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要，摘要只看代码，不带这些说明。",
     "Q&A is driven by {backend}, with its own sign-in and model, and sends this to the model provider: "
     "your question, and what the agent reads through read-only tools (symbol names, calls, the function/class "
-    "source it opens, file excerpts and search results from the repository, at most 400 lines each time). The "
-    "repository is never uploaded as a whole, the agent cannot run commands or change files, and every tool call "
+    "source it opens, file excerpts and search results from the repository, at most 400 lines each time); and the "
+    "instructions you give this agent anyway, as when you use it directly (your own and this repository's "
+    "CLAUDE.md / AGENTS.md, memory, skills). The repository is never uploaded as a whole, the agent cannot run commands or change files, and every tool call "
     "is listed on the page. The same consent covers AI explanations: a module or directory is sent for a summary "
-    "only when you select or open it.",
+    "only when you select or open it, and summaries go from the code alone, without those instructions.",
 )
 
 RUNTIME_NOTE = (
@@ -248,8 +250,10 @@ class Agent:
             system = SYSTEM.format(overview=self.tools.overview_text())
             callback = (self.base_url, self.token) if self.base_url else None
             # model and effort: what the user picked for this backend
+            # in the repository, with the user's own instructions for the agent (CLAUDE.md, AGENTS.md,
+            # memory, skills): it answers the way their team works; its tools stay read-only
             self._session = self.backend.open_session(system=system, tools=agent_tools.READ_TOOL_NAMES,
-                                                      cwd=self.root, callback=callback)
+                                                      cwd=self.root, callback=callback, user_context=True)
         return self._session
 
     def use(self, backend: Backend) -> None:

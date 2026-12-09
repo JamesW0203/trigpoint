@@ -443,14 +443,18 @@ class PiBackend(Backend):
                   "variable (for example ANTHROPIC_API_KEY) in the terminal that starts trigpoint. "
                   f"Sign-ins are kept in {self._config_dir()}, which both pis read.")
 
-    def argv(self, *, system_file: Path, tools: list[str], thinking: str, model: str | None) -> list[str]:
+    def argv(self, *, system_file: Path, tools: list[str], thinking: str, model: str | None,
+             user_context: bool = False) -> list[str]:
         ext = Path(str(resources.files("trigpoint").joinpath("pi_ext/trigpoint_tools.js")))
         model = model or self.chosen_model()
         return [
             *self.runtime.command(),
             "--mode", "rpc", "--no-session",
             *(["--model", model] if model else []), "--thinking", thinking,
-            *LOCKDOWN, "--extension", str(ext),
+            # with the user's context, pi reads AGENTS.md / CLAUDE.md (its config dir's and the repo's);
+            # skills stay off: reading one takes pi's read tool, which these sessions don't have
+            *([a for a in LOCKDOWN if a != "--no-context-files"] if user_context else LOCKDOWN),
+            "--extension", str(ext),
             "--tools", ",".join(tools),
             # the whole system prompt: pi's coding-assistant one (or the user's own SYSTEM.md
             # replacing it) is about shells and editing files, which these sessions don't have;
@@ -459,7 +463,8 @@ class PiBackend(Backend):
         ]
 
     def open_session(self, *, system: str, tools: list[str], cwd: Path, thinking: str | None = None,
-                     model: str | None = None, callback: tuple[str, str] | None = None) -> PiSession:
+                     model: str | None = None, callback: tuple[str, str] | None = None,
+                     user_context: bool = False) -> PiSession:
         if not self.ready():
             raise BackendUnavailable(tr(f"pi 运行环境还没准备好：{self.runtime.detail or self.runtime.state}",
                                         f"The pi runtime is not ready yet: {self.runtime.detail or self.runtime.state}"))
@@ -471,4 +476,5 @@ class PiBackend(Backend):
         if callback:
             env["TRIGPOINT_URL"], env["TRIGPOINT_TOKEN"] = callback
         return remove_with(PiSession(self, lambda: self.argv(system_file=system_file, tools=tools,
-                                                             thinking=thinking or self.effort(), model=model), cwd, env), d)
+                                                             thinking=thinking or self.effort(), model=model,
+                                                             user_context=user_context), cwd, env), d)

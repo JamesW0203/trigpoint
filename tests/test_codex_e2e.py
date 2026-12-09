@@ -67,12 +67,15 @@ def declared(body: dict) -> set[str]:
     return {n for n, _ in tool_names(body)}
 
 
-def test_codex_answers_with_trigpoint_tools_only(sample_root, mock_api):
+def test_codex_answers_with_trigpoint_tools_only(sample_root, tmp_path, mock_api):
     import uvicorn
 
     from trigpoint.server import Project, create_app
 
-    project = Project(sample_root)
+    repo = tmp_path / "repo"
+    shutil.copytree(sample_root, repo)
+    (repo / "AGENTS.md").write_text("MARKER-PROJECT: payments changes need two reviewers")  # how the team works
+    project = Project(repo)
     project.ensure_index()
     assert project.agent.backend.name == "codex"
     assert project.agent.has_credentials()  # an API-key provider needs no `codex login`
@@ -112,6 +115,7 @@ def test_codex_answers_with_trigpoint_tools_only(sample_root, mock_api):
         assert names - set(READ_TOOLS) <= {"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"}
         assert body["model"] == "gpt-test"  # the user's default model
     assert "Trigpoint's code-reading agent" in json.dumps(body["input"])  # our system prompt
+    assert "MARKER-PROJECT" in json.dumps(body["input"])  # the repository's AGENTS.md
     assert "def charge" in outputs(mock_api.LOG)  # the MCP server reached Trigpoint's tools
 
 
@@ -124,6 +128,7 @@ def test_codex_explains_through_the_submit_tool_with_the_picked_model_and_effort
     config.choose_agent("codex", picked, "high")
     answer = {"summary": "Charges cards.", "symbols": [], "calls": [], "links": []}
     mock_api.SUBMIT[agent_tools.SUBMIT_MODULE] = answer
+    (tmp_path / "AGENTS.md").write_text("MARKER-PROJECT")  # where the AI layer keeps its files: not read
     backend = CodexBackend()
     llm = LLM(backend, tmp_path, size=1)
     session = backend.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
@@ -143,6 +148,7 @@ def test_codex_explains_through_the_submit_tool_with_the_picked_model_and_effort
     assert "module 0" not in json.dumps(asked[-1]["input"])
     assert (mock_api.LOG[-1].get("reasoning") or {}).get("effort") == "high"
     assert (asked[0].get("reasoning") or {}).get("effort") == "low"  # summaries stay quick
+    assert "MARKER-PROJECT" not in json.dumps(asked)  # summaries come from the code alone
 
 
 def test_codex_sends_an_invalid_answer_back_to_the_model(tmp_path, mock_api):
