@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModuleNode, Overview, SymbolRow } from "./api";
-import { appId, buildGeo, HYST, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
+import { appId, buildGeo, fitZoom, HYST, MIN_PX, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
 
 const mod = (id: string, file: string, group: string | null, loc: number): ModuleNode => ({
   id, label: id.split(".").pop()!, group, file, loc, doc: "", main: [], classes: 0, functions: 0,
@@ -59,6 +59,22 @@ describe("buildGeo", () => {
       expect(r[1]).toBeGreaterThanOrEqual(p[1]);
       expect(r[0] + r[2]).toBeLessThanOrEqual(p[0] + p[2] + 0.5);
       expect(r[1] + r[3]).toBeLessThanOrEqual(p[1] + p[3] + 0.5);
+    }
+  });
+
+  it("makes every solid block big enough to read where its level starts", () => {
+    const k1 = fitZoom(geo.roots.map((id) => geo.abs.get(id)!));
+    for (const n of geo.nodes.values()) {
+      const at: [number, number][] = [];
+      if (n.kind === "block") at.push([3, geo.K[3]]);
+      if (n.kind === "file") at.push([2, geo.K[2]]);
+      if (n.rank === 1) at.push([1, k1]);
+      for (const [r, k] of at) {
+        // the directory level's fit moves a little as the small entries grow
+        const slack = r === 1 ? 0.95 : 1;
+        expect(n.w * k).toBeGreaterThanOrEqual(MIN_PX[r][0] * slack - 0.5);
+        expect(n.h * k).toBeGreaterThanOrEqual(MIN_PX[r][1] * slack - 0.5);
+      }
     }
   });
 
