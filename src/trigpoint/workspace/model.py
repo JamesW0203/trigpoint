@@ -103,6 +103,11 @@ class SymbolSpan:
     file: str
     line: int
     end_line: int
+    indent: int = 0  # of its first line: lines removed right after its end belong to it when deeper
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
 
 
 def symbol_changes(comparison: Comparison, spans: list[SymbolSpan]) -> dict[str, ChangeStatus]:
@@ -132,7 +137,11 @@ def _span_status(s: SymbolSpan, hunks: list[Hunk]) -> ChangeStatus | None:
     first_line_is_new = False
     for h in hunks:
         if h.new_count == 0:
-            touched |= s.line <= h.new_start < s.end_line  # lines removed between two of its lines
+            # lines removed between two of its lines; or right after its last line, when they were
+            # its own (indented deeper than its first line: a Python body has no closing line)
+            first_removed = next((r for r in h.removed if r.strip()), None)
+            touched |= s.line <= h.new_start < s.end_line or (
+                h.new_start == s.end_line and first_removed is not None and _indent(first_removed) > s.indent)
             continue
         last = h.new_start + h.new_count - 1
         overlap = min(last, s.end_line) - max(h.new_start, s.line) + 1

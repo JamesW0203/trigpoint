@@ -46,8 +46,8 @@ class Workspace:
         return self._files.list()
 
     def read_file(self, path: str, ref: str | None = None) -> FileText:
-        """A file for the side panel. Without a ref only files the tree lists can be read, so
-        ignored files (.env and the like) are never served."""
+        """A file for the side panel. Without a ref only files the tree lists can be read, with one
+        only files git tracked there, so ignored files (.env and the like) are never served."""
         if ref is None and path not in set(self._files.list()):
             raise WorkspaceError(tr(f"仓库里没有 {path}（或者它被 .gitignore 忽略了）", f"The repository has no {path} (or .gitignore ignores it)"))
         if ref is not None and self._vcs is None:

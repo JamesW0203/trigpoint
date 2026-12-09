@@ -139,14 +139,24 @@ class Project:
             rows = self.store.query("SELECT id, file, line, end_line FROM symbols WHERE kind != 'module' "
                                     f"AND file IN ({','.join('?' * len(chunk))})", tuple(chunk))
             spans += [SymbolSpan(r["id"], r["file"], r["line"], r["end_line"]) for r in rows]
-        # a Python definition starts at its first decorator (the index keeps the def line)
+        texts: dict[str, list[str]] = {}
         starts: dict[str, dict[int, int]] = {}
-        for f in {sp.file for sp in spans if sp.file.endswith((".py", ".pyi"))}:
+        for f in {sp.file for sp in spans}:
             try:
-                starts[f] = python_ast.decorated_starts((self.root / f).read_text("utf-8", errors="replace"))
+                text = (self.root / f).read_text("utf-8", errors="replace")
             except OSError:
-                pass
-        return [replace(sp, line=starts[sp.file].get(sp.line, sp.line)) if sp.file in starts else sp for sp in spans]
+                continue
+            texts[f] = text.splitlines()
+            if f.endswith((".py", ".pyi")):  # a Python definition starts at its first decorator (the index keeps the def line)
+                starts[f] = python_ast.decorated_starts(text)
+
+        def placed(sp: SymbolSpan) -> SymbolSpan:
+            lines = texts.get(sp.file)
+            if lines is None:
+                return sp
+            first = lines[sp.line - 1] if 0 < sp.line <= len(lines) else ""
+            return replace(sp, line=starts.get(sp.file, {}).get(sp.line, sp.line), indent=len(first) - len(first.lstrip()))
+        return [placed(sp) for sp in spans]
 
     def workspace_payload(self) -> dict:
         state = self.workspace.state()

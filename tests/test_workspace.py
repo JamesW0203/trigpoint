@@ -100,6 +100,17 @@ def test_symbol_changes_tell_new_code_from_edited_code():
     assert symbol_changes(added, [span("x", 1, 2)]) == {"x": "added"}
 
 
+def test_lines_removed_at_the_end_of_a_python_body_belong_to_it():
+    # -U0 puts a pure deletion "after line N": after a function's last line it may be the
+    # function's own last lines, or the next definition; their indent tells which
+    cut_body = Hunk(new_start=12, new_count=0, old_count=1, removed=("        print('done')",))
+    cut_method = Hunk(new_start=22, new_count=0, old_count=3, removed=("", "    def last(self):", "        pass"))
+    comparison = Comparison("main", "feature", "abc", [FileChange("m.py", "modified", hunks=[cut_body, cut_method])])
+    spans = [SymbolSpan("m.A", "m.py", 1, 22, 0), SymbolSpan("m.A.run", "m.py", 10, 12, 4),
+             SymbolSpan("m.A.other", "m.py", 15, 22, 4)]
+    assert symbol_changes(comparison, spans) == {"m.A": "modified", "m.A.run": "modified"}
+
+
 def test_a_new_function_next_to_an_edit_is_still_new():
     span = lambda sid, a, b: SymbolSpan(sid, "m.py", a, b)  # noqa: E731
     # the diff joins "return 2 -> return 22" and the new function below it into one hunk
@@ -194,6 +205,16 @@ def test_a_changed_decorator_changes_what_it_decorates(repo):
     assert symbols == {"shop.routes.page": "modified"}
 
 
+def test_cutting_the_last_lines_of_a_function(repo):
+    write(repo, "shop/steps.py", "def run():\n    a = 1\n    print(a)\n\n\ndef after():\n    return 0\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "steps")
+    git(repo, "switch", "-qc", "trim")
+    write(repo, "shop/steps.py", "def run():\n    a = 1\n\n\ndef after():\n    return 0\n")
+    _, c = client_for(repo)
+    assert c.get("/api/overview", params={"base": "feature"}).json()["comparison"]["symbols"] == {"shop.steps.run": "modified"}
+
+
 def test_git_failures_name_the_files(repo):
     write(repo, "shop/old.py", "untracked here, tracked on main\n")
     with pytest.raises(WorkspaceError) as e:
@@ -227,6 +248,8 @@ def test_reading_files_for_the_side_panel(repo):
     assert c.get("/api/file", params={"path": "README.md"}).json()["text"] == "# shop\n"
     assert c.get("/api/file", params={"path": "secret.env"}).status_code == 400  # ignored: never served
     assert c.get("/api/file", params={"path": "../outside"}).status_code == 400
+    for path in ("secret.env", "../outside", "shop/../README.md", "/etc/passwd"):  # with a ref: tracked files only
+        assert c.get("/api/file", params={"path": path, "ref": "main"}).status_code == 400
     assert "def gone" in c.get("/api/file", params={"path": "shop/old.py", "ref": "main"}).json()["text"]
 
 

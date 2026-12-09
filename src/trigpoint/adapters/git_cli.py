@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from trigpoint.adapters.plain_directory import read_inside
 from trigpoint.i18n import tr
@@ -32,6 +32,18 @@ def _env() -> dict[str, str]:
     # never ask for credentials on a terminal nobody sees; reads must not take the index lock an editor may want
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
 
+
+
+COUNT_AT_MOST = 32 << 20  # bytes: a big untracked dump is counted this far, not read whole
+
+
+def _count_lines(path: Path) -> int:
+    n = read = 0
+    with path.open("rb") as f:
+        while read < COUNT_AT_MOST and (chunk := f.read(1 << 20)):
+            n += chunk.count(b"\n")
+            read += len(chunk)
+    return n
 
 
 def _reason(stderr: str) -> str:
@@ -96,6 +108,12 @@ class GitCli:
         if ref is None:
             return read_inside(self.root, path)
         self._check_ref(ref)
+        # only a file git tracked there, inside the root: never ../ out of it, never an ignored file
+        parts = PurePosixPath(path).parts
+        tracked = bool(parts) and not path.startswith("/") and ".." not in parts and \
+            self._text("ls-tree", "--name-only", ref, "--", f"./{path}").strip() != ""
+        if not tracked:
+            raise WorkspaceError(tr(f"{ref} 里没有 {path}", f"{ref} has no {path}"))
         return self._run("show", f"{ref}:./{path}")  # ./ : relative to the root, not the repository's top
 
     # -- branches ----------------------------------------------------------------
@@ -172,7 +190,7 @@ class GitCli:
         for path in self._text("ls-files", "-z", "--others", "--exclude-standard").split("\0"):
             if path and path not in known:  # new files not yet added to git: all their lines are new
                 try:
-                    lines = (self.root / path).read_bytes().count(b"\n")
+                    lines = _count_lines(self.root / path)
                 except OSError:
                     continue
                 changes.append(FileChange(path, "added", added_lines=lines))
