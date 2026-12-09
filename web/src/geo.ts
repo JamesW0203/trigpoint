@@ -57,6 +57,20 @@ export const MAX_LEVEL = LEVELS.length;
 export const MAX_ZOOM = 2.5;
 /** a level starts when its typical block is this many pixels across */
 const ITEM_PX = [0, 0, 120, 110, 0];
+/** The smallest a solid block may be on screen, in pixels, at the zoom where its level starts
+ * (index: rank): room for its name and the line under it. The width is a floor for every block of
+ * that rank, not only short ones; a card is widened at most to a wide card's width. */
+export const MIN_PX: [number, number][] = [[0, 0], [210, 120], [190, 110], [170, 68]];
+/** the map pane the directory level is fitted into, in pixels (a typical one; it only sets the
+ * directory level's minimum) */
+const VIEW: [number, number] = [800, 700];
+/** The zoom that fits these rectangles into the map pane, as the map does when it opens. */
+export function fitZoom(rs: [number, number, number, number][]) {
+  if (!rs.length) return 1;
+  const x = Math.min(...rs.map((r) => r[0])), y = Math.min(...rs.map((r) => r[1]));
+  const w = Math.max(...rs.map((r) => r[0] + r[2])) - x, h = Math.max(...rs.map((r) => r[1] + r[3])) - y;
+  return Math.min((VIEW[0] * 0.92) / w, (VIEW[1] * 0.92) / h);
+}
 /** the code level starts where 13px code is readable */
 const CODE_K = 0.6;
 /** go back up a level only once clearly below its switch point */
@@ -248,50 +262,64 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
     if (n.kind === "file") n.rank = 1; // a file at the top is its own entry at the farthest level
   }
 
-  const build = (id: string) => {
-    const n = nodes.get(id)!;
-    if (n.kind === "block") {
-      const wide = (n.sym?.kind === "class" || n.sym?.kind === "object") && n.loc > 30;
-      [n.w, n.h] = cardSize(n.loc, wide || n.loc > 120);
-      return;
-    }
-    for (const c of n.children) build(c);
-    const st = styleOf(n);
-    const kids = n.children.map((c) => nodes.get(c)!);
-    if (!kids.length) {
-      n.w = 240 + st.pad * 2;
-      n.h = st.head + st.pad + 40;
-      return;
-    }
-    const sizes = kids.map((k) => [k.w, k.h] as [number, number]);
-    const r = n.kind === "file" ? newspaper(sizes, st) : skyline(sizes, kids.map((k) => k.label), st, 1.3);
-    kids.forEach((k, i) => {
-      k.x = st.pad + r.pos[i][0];
-      k.y = st.head + r.pos[i][1];
-    });
-    const nameW = n.label.length * st.head * 0.3 + st.pad * 2;
-    n.w = Math.max(r.Wc + 2 * st.pad, nameW);
-    n.h = r.Hm + st.head + st.pad;
-    n.loc = n.kind === "file" ? n.loc : kids.reduce((a, k) => a + k.loc, 0);
-  };
-  for (const id of roots) build(id);
-  const rootSizes = roots.map((id) => [nodes.get(id)!.w, nodes.get(id)!.h] as [number, number]);
-  if (roots.length) {
-    const r = skyline(rootSizes, roots.map((id) => nodes.get(id)!.label), STYLE.root, 1.4);
-    roots.forEach((id, i) => {
-      const n = nodes.get(id)!;
-      [n.x, n.y] = r.pos[i];
-    });
-  }
-
+  // Lay out once at the code's own sizes, which fixes the switch points; then again with each
+  // solid block at least big enough, at the zoom where its level starts, to show its name and
+  // the line under it. The switch points stay those of the first layout, so the minimums do not
+  // feed back into them. The directory level starts at the zoom that fits the whole map, which
+  // the minimums change, so its own minimum is set from the layout before it.
   const abs = new Map<string, [number, number, number, number]>();
-  const walk = (id: string, ox: number, oy: number) => {
-    const n = nodes.get(id)!;
-    const x = ox + n.x, y = oy + n.y;
-    abs.set(id, [x, y, n.w, n.h]);
-    for (const c of n.children) walk(c, x, y);
+  const layout = (min: (n: GeoNode) => [number, number]) => {
+    const build = (id: string) => {
+      const n = nodes.get(id)!;
+      const [mw, mh] = min(n);
+      if (n.kind === "block") {
+        const wide = (n.sym?.kind === "class" || n.sym?.kind === "object") && n.loc > 30;
+        const [w, h] = cardSize(n.loc, wide || n.loc > 120);
+        // a narrow card is widened to the minimum, but never past a wide card: in a repo of long
+        // functions the minimum can be several card widths, and the code level would be mostly blank
+        n.w = Math.max(w, Math.min(mw, cardSize(1, true)[0]));
+        n.h = Math.max(h, mh);
+        return;
+      }
+      for (const c of n.children) build(c);
+      const st = styleOf(n);
+      const kids = n.children.map((c) => nodes.get(c)!);
+      if (!kids.length) {
+        n.w = Math.max(240 + st.pad * 2, mw);
+        n.h = Math.max(st.head + st.pad + 40, mh);
+        return;
+      }
+      const sizes = kids.map((k) => [k.w, k.h] as [number, number]);
+      const r = n.kind === "file" ? newspaper(sizes, st) : skyline(sizes, kids.map((k) => k.label), st, 1.3);
+      kids.forEach((k, i) => {
+        k.x = st.pad + r.pos[i][0];
+        k.y = st.head + r.pos[i][1];
+      });
+      const nameW = n.label.length * st.head * 0.3 + st.pad * 2;
+      n.w = Math.max(r.Wc + 2 * st.pad, nameW, mw);
+      n.h = Math.max(r.Hm + st.head + st.pad, mh);
+      n.loc = n.kind === "file" ? n.loc : kids.reduce((a, k) => a + k.loc, 0);
+    };
+    for (const id of roots) build(id);
+    const rootSizes = roots.map((id) => [nodes.get(id)!.w, nodes.get(id)!.h] as [number, number]);
+    if (roots.length) {
+      const r = skyline(rootSizes, roots.map((id) => nodes.get(id)!.label), STYLE.root, 1.4);
+      roots.forEach((id, i) => {
+        const n = nodes.get(id)!;
+        [n.x, n.y] = r.pos[i];
+      });
+    }
+    abs.clear();
+    const walk = (id: string, ox: number, oy: number) => {
+      const n = nodes.get(id)!;
+      const x = ox + n.x, y = oy + n.y;
+      abs.set(id, [x, y, n.w, n.h]);
+      for (const c of n.children) walk(c, x, y);
+    };
+    for (const id of roots) walk(id, 0, 0);
   };
-  for (const id of roots) walk(id, 0, 0);
+  const none = (): [number, number] => [0, 0];
+  layout(none);
 
   // switch points: the zoom at which the typical block of the next level is big enough to read
   // by kind, not rank: a repo whose files all sit at the top still has a file and a function level
@@ -306,6 +334,25 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
   for (let l = 3; l <= MAX_LEVEL; l++) K[l] = Math.max(K[l], K[l - 1] * 1.9);
   // every level must be reachable: the code level at the latest a little before the closest zoom
   for (let l = MAX_LEVEL; l >= 2; l--) K[l] = Math.min(K[l], (l === MAX_LEVEL ? MAX_ZOOM * 0.8 : K[l + 1] / 1.5));
+
+  /** the smallest world size of a node: its level's minimum in pixels, at the zoom the level starts */
+  const minOf = (k1: number) => (n: GeoNode): [number, number] => {
+    if (n.kind === "block") return [MIN_PX[3][0] / K[3], MIN_PX[3][1] / K[3]];
+    let m: [number, number] = [0, 0];
+    if (n.kind === "file") m = [MIN_PX[2][0] / K[2], MIN_PX[2][1] / K[2]];
+    if (n.rank === 1 && k1) m = [Math.max(m[0], MIN_PX[1][0] / k1), Math.max(m[1], MIN_PX[1][1] / k1)];
+    return m;
+  };
+  layout(minOf(0));
+  // growing the small entries makes the whole map, and so its fit, a little smaller: once more
+  // if that took a visible but small bite. A big drop means the small entries now set the map's
+  // size (very many top entries cannot all fit the window); growing them again would only shrink
+  // the fit again, so the map stays as it is.
+  const fit = () => fitZoom(roots.map((id) => abs.get(id)!));
+  const k1 = fit();
+  layout(minOf(k1));
+  const k = fit();
+  if (k < k1 * 0.97 && k > k1 * 0.85) layout(minOf(k));
 
   const blockOf = (sid: string): string | null => {
     if (nodes.has(sid)) return sid;

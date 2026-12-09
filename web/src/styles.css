@@ -308,7 +308,7 @@ aside {
 }
 .item-head, .block-head {
   flex: none; display: flex; align-items: center; gap: 8px; min-height: 0; padding: 0 10px;
-  height: min(34px, 30%); background: var(--c); color: #fff; font-weight: 650; white-space: nowrap; overflow: hidden;
+  height: min(34px, 50%); background: var(--c); color: #fff; font-weight: 650; white-space: nowrap; overflow: hidden;
 }
 .item-name { flex: 1 1 auto; min-width: 0; }
 .item-head .lang { margin-left: auto; }
