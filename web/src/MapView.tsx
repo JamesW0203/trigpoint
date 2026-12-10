@@ -221,29 +221,30 @@ function savedSource(file: string, text: string, indexedAt: number) {
  * file keeps the old text until the new one is in, so a card being edited is not torn down (and
  * its text box does not lose the cursor) when the map reloads after a save. */
 function useFileText(file: string | undefined, indexedAt: number) {
-  const [text, setText] = useState<string | null | false>(null);
+  // `at`: the index the text is from (it lags `indexedAt` while the new one loads)
+  const [got, setGot] = useState<{ text: string | null | false; at: number }>({ text: null, at: 0 });
   const shownFile = useRef(file);
   useEffect(() => {
     if (!file) return;
     let live = true;
-    if (shownFile.current !== file) setText(null);
+    if (shownFile.current !== file) setGot({ text: null, at: 0 });
     shownFile.current = file;
     sourceOf(file, indexedAt).then(
-      (t) => live && setText(t),
-      () => live && setText(false),
+      (text) => live && setGot({ text, at: indexedAt }),
+      () => live && setGot({ text: false, at: indexedAt }),
     );
     return () => {
       live = false;
     };
   }, [file, indexedAt]);
-  return text;
+  return got;
 }
 
 /** The lines of a block's code, once its file has loaded: null while loading, false on failure. */
 function useBlockLines(data: MapData) {
   // zoomed so far out that a line of code is under 1.5px: draw no code (a locked level may get here)
   const legible = useStore((st) => st.transform[2] * LINE >= 1.5);
-  const text = useFileText(legible ? (data.fileOf as string | undefined) : undefined, data.indexedAt as number);
+  const { text, at } = useFileText(legible ? (data.fileOf as string | undefined) : undefined, data.indexedAt as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
   // a card loaded before zooming out draws no code either
@@ -251,7 +252,7 @@ function useBlockLines(data: MapData) {
     () => (!legible ? null : typeof text === "string" ? text.split("\n").slice(start - 1, end) : text),
     [legible, text, start, end],
   );
-  return { start, end, lines, legible };
+  return { start, end, lines, legible, textAt: at };
 }
 
 /** The function level: each class or function is a class-diagram box; under its name, its code
@@ -296,8 +297,8 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   const { g, dim, moved } = data;
   const k = kindOf(g);
   const file = data.fileOf as string | undefined;
-  const { start, end, lines, legible } = useBlockLines(data);
-  const ed = useCodeEdit(g.id, file, start, end, legible && Array.isArray(lines) && data.change !== "deleted" ? lines : null);
+  const { start, end, lines, legible, textAt } = useBlockLines(data);
+  const ed = useCodeEdit(g.id, file, start, end, legible && Array.isArray(lines) && data.change !== "deleted" ? lines : null, textAt);
   const shown = ed.text === null ? null : ed.text.split("\n");
   const html = useMemo(() => (ed.text !== null && !ed.editable ? highlight(ed.text, (data.lang as string) ?? "") : ""), [ed.text, ed.editable, data.lang]);
   return (
@@ -892,6 +893,7 @@ function TheMap({
         });
         savedSource(r.file, saved.text, saved.indexed_at);
         onEdited();
+        return saved.indexed_at;
       },
     }),
     [editing, onEdited],

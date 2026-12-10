@@ -38,6 +38,13 @@ describe("code editor keys", () => {
     expect(apply(v, tab(v, 0, 2, false, "\t"))).toBe("\ta\nb\nc");
   });
 
+  it("⇧Tab at the very start of a block that opens with an empty line removes nothing", () => {
+    const v = "\nx = 1";
+    const e = tab(v, 0, 0, true, "    ");
+    expect(e.from).toBeLessThanOrEqual(e.to);
+    expect(apply(v, e)).toBe(v);
+  });
+
   it("Enter keeps the indent and adds one after an opening line", () => {
     const v = "    if x:";
     expect(apply(v, enter(v, v.length, v.length))).toBe("    if x:\n        ");

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { highlight } from "./highlight";
 import { t } from "./i18n";
+import { Drafts } from "./drafts";
 import { enter, tab, unitOf, type Edit } from "./indent";
 
 /** What a block's editor sends to be saved: its lines as loaded, and the text to put there. */
@@ -14,48 +15,38 @@ export interface EditRequest {
 
 /** The map tells the code cards which one is being edited (the one selected block, at the code
  * level) and how to save it. */
-export const EditContext = createContext<{ editing: string | null; save: (r: EditRequest) => Promise<void> }>({
+export const EditContext = createContext<{
+  editing: string | null;
+  /** resolves to the index the save produced */
+  save: (r: EditRequest) => Promise<number>;
+}>({
   editing: null,
-  save: async () => undefined,
+  save: async () => 0,
 });
 
-/** Unsaved edits by block id. Kept outside the cards: a card scrolled off screen or deselected is
- * unmounted, and its edit must still be there when it comes back. */
-const drafts = new Map<string, string>();
-/** Saved edits waiting for the re-indexed map, by block id: the code the edit was made on. Until
- * the new code arrives the card keeps showing the edit, so it does not flash back to the old code. */
-const landing = new Map<string, string>();
+const drafts = new Drafts();
 
 /** The working tree switched to another branch or pull request: unsaved edits belong to the code
  * that was there, so they go (saving one now would write it onto the other branch). */
-export function dropDrafts() {
-  drafts.clear();
-  landing.clear();
-}
+export const dropDrafts = () => drafts.clear();
 
 type SaveState = { saving: true } | { error: string } | null;
 
 /** A block's code as an editor: the highlighted code with a transparent textarea over it, so the
  * colours stay and the browser does the typing, selection and undo. ⌘/Ctrl+S writes it into the
  * file; Tab indents; Enter keeps the line's indent; Esc leaves the text box. */
-export function useCodeEdit(id: string, file: string | undefined, start: number, end: number, lines: string[] | null) {
+export function useCodeEdit(id: string, file: string | undefined, start: number, end: number, lines: string[] | null, textAt: number) {
   const { editing, save } = useContext(EditContext);
   const original = useMemo(() => (lines ? lines.join("\n") : null), [lines]);
   const [, bump] = useState(0);
-  const [state, setState] = useState<SaveState>(() => (landing.has(id) ? { saving: true } : null));
+  const [state, setState] = useState<SaveState>(() => (drafts.isLanding(id) ? { saving: true } : null));
   useEffect(() => {
-    if (original === null || !landing.has(id) || landing.get(id) === original) return;
-    landing.delete(id);
-    drafts.delete(id);
-    setState(null);
-  }, [id, original]);
-  const draft = drafts.get(id);
-  // a draft that equals the code again (undone, or the file was saved elsewhere) is no edit
-  const text = original === null ? null : draft !== undefined && draft !== original ? draft : original;
+    if (original !== null && drafts.arrived(id, textAt)) setState(null);
+  }, [id, original, textAt]);
+  const text = drafts.shown(id, original);
   const dirty = text !== original;
   const setText = (v: string) => {
-    if (v === original) drafts.delete(id);
-    else drafts.set(id, v);
+    drafts.edit(id, v, original);
     setState(null);
     bump((n) => n + 1);
   };
@@ -63,7 +54,8 @@ export function useCodeEdit(id: string, file: string | undefined, start: number,
     if (!dirty || !file || original === null || text === null || (state && "saving" in state)) return;
     setState({ saving: true });
     save({ file, start, end, old: original, text }).then(
-      () => landing.set(id, original),
+      // the map reloads after this: the card leaves "saving" when code from that index arrives
+      (at) => drafts.saved(id, at),
       (e: unknown) => setState({ error: String(e instanceof Error ? e.message : e).replace(/^\d{3} /, "") }),
     );
   };

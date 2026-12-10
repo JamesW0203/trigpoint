@@ -100,6 +100,7 @@ export function App() {
       setSelection([]);
       setTreeOnly(null);
       setFlyTo(null);
+      dropDrafts(); // unsaved edits too: saving one now would write it onto the other branch
     }
     lastHead.current = head;
     setWorkspace(ws);
@@ -230,7 +231,6 @@ export function App() {
       setError(null);
       try {
         showWorkspace((await run()).workspace);
-        dropDrafts(); // the code on the map is another branch's now
         return true;
       } catch (e) {
         setError(detail(e));

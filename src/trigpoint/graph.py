@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
@@ -223,10 +224,15 @@ def replace_lines(root: Path, rel: str, start: int, end: int, old: str, new: str
     crlf = [x.endswith("\r") for x in lines[start - 1:end]]
     ends = ["\r" if crlf[0] else ""] * (len(put) - 1) + ["\r" if crlf[-1] else ""]
     lines[start - 1:end] = [x + e for x, e in zip(put, ends)]
-    tmp = path.with_name(f".{path.name}.trigpoint-edit")
-    tmp.write_bytes("\n".join(lines).encode("utf-8"))
-    tmp.chmod(path.stat().st_mode & 0o7777)
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".trigpoint-edit")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write("\n".join(lines).encode("utf-8"))
+        os.chmod(tmp, path.stat().st_mode & 0o7777)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)  # never leave a stray file in the user's repository
+        raise
 
 
 def symbol_detail(store: IndexStore, root: Path, sid: str) -> dict | None:

@@ -11,6 +11,9 @@ export interface Edit {
   selEnd: number;
 }
 
+/** Where the line holding `a` starts. */
+const lineStart = (value: string, a: number) => (a > 0 ? value.lastIndexOf("\n", a - 1) + 1 : 0);
+
 export const indentOf = (line: string) => /^[ \t]*/.exec(line)![0];
 
 /** The file's indent unit: a tab if its first indented line starts with one, else four spaces. */
@@ -22,7 +25,7 @@ export const unitOf = (code: string) =>
  * cursor stays where it was in its text. */
 export function tab(value: string, a: number, b: number, outdent: boolean, unit: string): Edit {
   if (a === b && !outdent) return { from: a, to: a, text: unit, selStart: a + unit.length, selEnd: a + unit.length };
-  const from = value.lastIndexOf("\n", a - 1) + 1;
+  const from = lineStart(value, a);
   // a selection ending at the start of a line does not take that line
   const last = b > a && value[b - 1] === "\n" ? b - 1 : b;
   const lineEnd = value.indexOf("\n", last);
@@ -42,7 +45,7 @@ export function tab(value: string, a: number, b: number, outdent: boolean, unit:
 
 /** Enter: a new line with the current line's indent, one unit more after `:` `{` `(` `[`. */
 export function enter(value: string, a: number, b: number): Edit {
-  const line = value.slice(value.lastIndexOf("\n", a - 1) + 1, a);
+  const line = value.slice(lineStart(value, a), a);
   const indent = indentOf(line);
   const more = /[:{[(]\s*$/.test(line) ? (indent.includes("\t") ? "\t" : "    ") : "";
   const text = "\n" + indent + more;
