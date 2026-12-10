@@ -24,6 +24,21 @@ describe("editor drafts", () => {
     expect(d.shown("f", "def f():\n    pass")).toBe("def f():\n    pass");
   });
 
+  it("an edit whose code changed elsewhere is stale until it is saved or discarded", () => {
+    const d = new Drafts();
+    d.edit("f", "mine", "v1");
+    d.edit("f", "mine2", "v1");
+    expect(d.stale("f", "v1")).toBe(false);
+    expect(d.stale("f", "v2")).toBe(true); // reloaded with someone else's change under the edit
+    expect(d.shown("f", "v2")).toBe("mine2"); // the edit stays, the card warns
+    d.saved("f", 9); // overwritten on purpose: landing, no longer stale
+    expect(d.stale("f", "v2")).toBe(false);
+    d.edit("g", "x", "a");
+    d.discard("g");
+    expect(d.shown("g", "b")).toBe("b");
+    expect(d.stale("g", "b")).toBe(false);
+  });
+
   it("an edit undone back to the code is no edit; clear drops everything", () => {
     const d = new Drafts();
     d.edit("f", "x", "a");

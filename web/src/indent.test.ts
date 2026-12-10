@@ -10,6 +10,7 @@ describe("code editor keys", () => {
     expect(unitOf("function f() {\n  if (x) {\n    y();\n  }\n}")).toBe("  "); // JS/TS style
     expect(unitOf("    def m(self):\n        return 1")).toBe("    "); // a method: steps from its def
     expect(unitOf("x = 1")).toBe("    ");
+    expect(unitOf("export const f = () => 1;", "typescript")).toBe("  "); // no step shown: the language's usual
   });
 
   it("Tab with no selection inserts a unit at the cursor", () => {

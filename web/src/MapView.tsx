@@ -339,7 +339,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
         <b style={{ color: k.color }}>{k.icon}</b>
         <span className="mono">{g.label}</span>
         <small>{file} · {t(`第 ${start}–${end} 行`, `lines ${start}–${end}`)}</small>
-        <EditStatus dirty={ed.dirty} state={ed.state} />
+        <EditStatus ed={ed} />
       </div>
       <Scroll className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
@@ -349,6 +349,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
             preRef={textRef}
             text={ed.text!}
             html={html}
+            lang={(data.lang as string) ?? ""}
             busy={ed.busy}
             onChange={ed.setText}
             onSave={ed.submit}

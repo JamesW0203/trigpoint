@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { t } from "./i18n";
 import { Drafts } from "./drafts";
 import { enter, tab, unitOf, type Edit } from "./indent";
@@ -39,38 +39,96 @@ export function useCodeEdit(id: string, file: string | undefined, start: number,
   const original = useMemo(() => (lines ? lines.join("\n") : null), [lines]);
   const [, bump] = useState(0);
   const [state, setState] = useState<SaveState>(() => (drafts.isLanding(id) ? { saving: true } : null));
+  // looking at the code as it is in the file, while an edit of it is stale
+  const [peek, setPeek] = useState(false);
   useEffect(() => {
     if (original !== null && drafts.arrived(id, textAt)) setState(null);
   }, [id, original, textAt]);
-  const text = drafts.shown(id, original);
-  const dirty = text !== original;
+  const stale = drafts.stale(id, original);
+  const draft = drafts.shown(id, original);
+  const dirty = draft !== original;
+  const text = peek && stale ? original : draft;
   const setText = (v: string) => {
+    if (original === null) return;
     drafts.edit(id, v, original);
     setState(null);
     bump((n) => n + 1);
   };
   const submit = () => {
-    if (!dirty || !file || original === null || text === null || (state && "saving" in state)) return;
+    if (!dirty || !file || original === null || draft === null || (state && "saving" in state)) return;
     setState({ saving: true });
-    save({ file, start, end, old: original, text }).then(
+    setPeek(false);
+    // a stale edit is saved over the file's code on purpose: the card said so
+    save({ file, start, end, old: original, text: draft }).then(
       // the map reloads after this: the card leaves "saving" when code from that index arrives
       (at) => drafts.saved(id, at),
       (e: unknown) => setState({ error: String(e instanceof Error ? e.message : e).replace(/^\d{3} /, "") }),
     );
   };
-  return { editable: editing === id && text !== null, busy: !!state && "saving" in state, text, dirty, state, setText, submit };
+  const discard = () => {
+    drafts.discard(id);
+    setState(null);
+    setPeek(false);
+    bump((n) => n + 1);
+  };
+  return {
+    editable: editing === id && text !== null && !(peek && stale),
+    busy: !!state && "saving" in state,
+    text,
+    dirty,
+    stale,
+    peek: peek && stale,
+    state,
+    setText,
+    submit,
+    discard,
+    togglePeek: () => setPeek((p) => !p),
+  };
 }
 
-/** The status in a code card's tab: unsaved, saving, or why saving failed. */
-export function EditStatus({ dirty, state }: { dirty: boolean; state: SaveState }) {
+/** A button in a card's tab: pressing it neither drags nor selects the card. */
+const TabButton = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => (
+  <button
+    type="button"
+    className="edit-btn nodrag"
+    onMouseDown={(e) => e.stopPropagation()}
+    onClick={(e) => {
+      e.stopPropagation();
+      onClick();
+    }}
+  >
+    {children}
+  </button>
+);
+
+/** The status in a code card's tab: unsaved, saving, stale (changed elsewhere), or why saving failed. */
+export function EditStatus({ ed }: { ed: ReturnType<typeof useCodeEdit> }) {
+  const { state, dirty, stale, peek } = ed;
   if (state && "saving" in state) return <em className="edit-status">{t("保存中…", "Saving…")}</em>;
+  if (stale)
+    return (
+      <em className="edit-status err stale">
+        <span
+          title={t(
+            "这段代码在别处被改过，你的修改是在旧版本上做的。⌘S 会用你的修改覆盖文件里的。",
+            "This code was changed elsewhere since you began editing. ⌘S overwrites the file's version with yours.",
+          )}
+        >
+          {peek ? t("文件里现在的代码", "The file's code now") : t("别处改过 · ⌘S 覆盖", "Changed elsewhere · ⌘S overwrites")}
+        </span>
+        <TabButton onClick={ed.togglePeek}>{peek ? t("回到我的修改", "Back to my edit") : t("看文件里的", "See the file's")}</TabButton>
+        <TabButton onClick={ed.discard}>{t("放弃修改", "Discard")}</TabButton>
+      </em>
+    );
   if (state && "error" in state) return <em className="edit-status err" title={state.error}>{state.error}</em>;
   if (dirty) return <em className="edit-status">● {t("未保存 · ⌘S 保存", "Unsaved · ⌘S to save")}</em>;
   return null;
 }
 
-export function CodeEditor({ text, html, busy, preRef, onChange, onSave, onLink }: {
+export function CodeEditor({ text, html, lang, busy, preRef, onChange, onSave, onLink }: {
   text: string;
+  /** the language: its usual indent when the code shows none */
+  lang: string;
   /** the text highlighted, with its links (as the code level draws it) */
   html: string;
   /** saving: the text waits for the saved code to come back */
@@ -97,14 +155,16 @@ export function CodeEditor({ text, html, busy, preRef, onChange, onSave, onLink 
       el.blur();
     } else if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
-      apply(el, tab(el.value, el.selectionStart, el.selectionEnd, e.shiftKey, unitOf(text)));
+      apply(el, tab(el.value, el.selectionStart, el.selectionEnd, e.shiftKey, unitOf(text, lang)));
     } else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      apply(el, enter(el.value, el.selectionStart, el.selectionEnd, unitOf(text)));
+      apply(el, enter(el.value, el.selectionStart, el.selectionEnd, unitOf(text, lang)));
     }
   };
   return (
-    <div className="code-edit nodrag">
+    // a click in the text (⇧-click extends the text selection) is not a click on the card: it must
+    // not deselect it
+    <div className="code-edit nodrag" onClick={(e) => e.stopPropagation()}>
       {/* the extra line break gives a last empty line its height */}
       <pre ref={preRef} className="code-text" aria-hidden dangerouslySetInnerHTML={{ __html: html + "\n" }} />
       <textarea

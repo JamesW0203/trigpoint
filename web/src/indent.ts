@@ -17,14 +17,14 @@ const lineStart = (value: string, a: number) => (a > 0 ? value.lastIndexOf("\n",
 export const indentOf = (line: string) => /^[ \t]*/.exec(line)![0];
 
 /** The code's indent unit: a tab if it indents with tabs, else as many spaces as the smallest step
- * in from the block's first line (a method's body is one step in from its `def`); four spaces when
- * the code shows no step. */
-export function unitOf(code: string): string {
+ * in from the block's first line (a method's body is one step in from its `def`); when the code
+ * shows no step, the language's usual one. */
+export function unitOf(code: string, lang = ""): string {
   const lines = code.split("\n").filter((l) => /\S/.test(l));
   if (lines.some((l) => indentOf(l).includes("\t"))) return "\t";
   const base = indentOf(lines[0] ?? "").length;
   const steps = lines.map((l) => indentOf(l).length - base).filter((n) => n > 0);
-  return steps.length ? " ".repeat(Math.min(...steps)) : "    ";
+  return steps.length ? " ".repeat(Math.min(...steps)) : lang === "javascript" || lang === "typescript" ? "  " : "    ";
 }
 
 /** Tab: with no selection insert one unit at the cursor. ⇧Tab, or Tab over a selection: outdent or

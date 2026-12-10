@@ -346,9 +346,7 @@ def create_app(project: Project) -> FastAPI:
         try:
             graph.replace_lines(project.root, body.file, body.start, body.end, body.old, body.text)
         except graph.EditConflict as e:
-            raise HTTPException(409, tr("这段代码在别处被改过了，没有保存。地图已载入新代码，你的修改还在框里，看过后再按 ⌘S 覆盖。",
-                                        "This code was changed elsewhere, so it was not saved. The map now has the "
-                                        "new code and your edit is still in the box: check it, then ⌘S to overwrite.")) from e
+            raise HTTPException(409, tr("这段代码在别处被改过了，没有保存。", "This code was changed elsewhere, so it was not saved.")) from e
         except UnicodeDecodeError as e:
             raise HTTPException(422, tr(f"{body.file} 不是 UTF-8 文本，不能在这里改",
                                         f"{body.file} is not UTF-8 text and cannot be edited here")) from e
