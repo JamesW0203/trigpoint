@@ -329,7 +329,7 @@ export interface FlowStep {
   file: string;
   line: number;
 }
-/** How the call graph links two steps: a calls b, b calls a (the data goes back), one function
+/** How the call graph links two steps: a calls b, b calls a (which way the data goes, the edge does not say), one function
  * calls both, or nothing static analysis sees. */
 export type FlowHop =
   | { kind: "call" | "return"; tier: Tier }

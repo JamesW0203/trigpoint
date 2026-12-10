@@ -259,7 +259,8 @@ def flow_hop(store: IndexStore, a: str, b: str) -> dict:
     """What the call graph says about one step of a flow, from ``a`` to ``b``. A step that is a
     class or function stands for the code nested in it too (its methods, inner functions).
 
-    ``call``: ``a`` calls ``b``. ``return``: ``b`` calls ``a``, so the data goes back to the caller.
+    ``call``: ``a`` calls ``b``. ``return``: ``b`` calls ``a`` (often the data going back to
+    the caller, but which way the data goes, the edge doesn't say).
     ``via``: one function calls both (in which order, the edges don't say), which is how most
     pipelines chain their steps. ``none``: static analysis sees no link; only the agent says so.
     ``tier``: for a call or a return, the strongest edge between the two (one proven call is

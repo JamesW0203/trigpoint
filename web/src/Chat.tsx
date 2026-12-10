@@ -202,7 +202,7 @@ const hopTitle = (h: FlowHop, name: (id: string) => string) =>
   h.kind === "call"
     ? t("上一步调用这一步", "The step above calls this one")
     : h.kind === "return"
-      ? t("这一步调用了上一步：数据回到调用方", "This step called the one above: the data goes back to the caller")
+      ? t("这一步调用了上一步（数据往哪边走，静态分析看不出）", "This step calls the one above (static analysis can't tell which way the data goes)")
       : h.kind === "via"
         ? t(`${name(h.via)} 调用了这两步（先后顺序静态分析看不出）`, `${name(h.via)} calls both steps (static analysis can't tell in which order)`)
         : t("静态分析没看到这两步之间的调用，只是 agent 的判断", "Static analysis sees no call between these steps: only the agent says so");
