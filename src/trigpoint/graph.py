@@ -243,10 +243,16 @@ def _weaker(a: str, b: str) -> str:
     return a if _TIER_RANK.get(a, 9) >= _TIER_RANK.get(b, 9) else b
 
 
+# how an id continues into what is nested in it: Python and JS/TS members (`a.b`), a JS/TS or
+# C/C++ file's symbols (`src/x.ts#f`), C++ members (`x.cpp#ns::A::f`); each with the next byte up
+_NESTED = ((".", "/"), ("#", "$"), ("::", ":;"))
+
+
 def _under(col: str, sid: str) -> tuple[str, tuple]:
-    """SQL for ``col`` being ``sid`` or nested in it (``sid.x``), on the column's index: a range
-    compared byte for byte ('/' follows '.'), so ``foo.x`` is not nested in ``Foo``."""
-    return f"({col}=? OR ({col}>=? AND {col}<?))", (sid, sid + ".", sid + "/")
+    """SQL for ``col`` being ``sid`` or nested in it, on the column's index: ranges compared byte
+    for byte, so ``foo.x`` is not nested in ``Foo``."""
+    ranges = " OR ".join(f"({col}>=? AND {col}<?)" for _ in _NESTED)
+    return f"({col}=? OR {ranges})", (sid, *(sid + s for pair in _NESTED for s in pair))
 
 
 def flow_hop(store: IndexStore, a: str, b: str) -> dict:
@@ -256,7 +262,8 @@ def flow_hop(store: IndexStore, a: str, b: str) -> dict:
     ``call``: ``a`` calls ``b``. ``return``: ``b`` calls ``a``, so the data goes back to the caller.
     ``via``: one function calls both (in which order, the edges don't say), which is how most
     pipelines chain their steps. ``none``: static analysis sees no link; only the agent says so.
-    ``tier`` is the weakest edge the hop rests on.
+    ``tier``: for a call or a return, the strongest edge between the two (one proven call is
+    enough); for ``via``, the weaker of the caller's two edges.
     """
     def best(src: str, dst: str) -> str | None:
         (ws, ps), (wd, pd) = _under("src", src), _under("dst", dst)

@@ -182,6 +182,11 @@ def test_a_hop_counts_nested_code_by_exact_prefix_only(project):
                        "('src/a.ts#Foo.run.inner', 'src/b.ts#go', 'calls', 'resolved', 1)")
     assert graph.flow_hop(store, "src/a.ts#Foo.run", "src/b.ts#go") == {"kind": "call", "tier": "resolved"}
     assert graph.flow_hop(store, "src/a.ts#foo.run", "src/b.ts#go") == {"kind": "none"}  # not the same name
+    assert graph.flow_hop(store, "src/a.ts", "src/b.ts") == {"kind": "call", "tier": "resolved"}  # files as steps
+    store.conn.execute("INSERT INTO edges (src, dst, kind, tier, count) VALUES "
+                       "('src/p.cpp#geo::Point::norm', 'src/m.cpp#sqrt2', 'calls', 'ambiguous', 1)")
+    assert graph.flow_hop(store, "src/p.cpp#geo::Point", "src/m.cpp#sqrt2") == {"kind": "call", "tier": "ambiguous"}
+    assert graph.flow_hop(store, "src/p.cpp#geo::Poin", "src/m.cpp#sqrt2") == {"kind": "none"}
 
 
 def test_a_hop_between_classes_counts_calls_to_their_methods(project):
