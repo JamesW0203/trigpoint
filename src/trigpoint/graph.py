@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
@@ -194,7 +195,8 @@ def read_source(root: Path, rel: str, start: int = 1, end: int | None = None) ->
     path = (root / rel).resolve()
     if root.resolve() not in path.parents and path != root.resolve():
         raise ValueError("path outside repository")
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    # line breaks as the index counts them: not splitlines(), a form feed in code is not one
+    lines = re.split(r"\r?\n", path.read_text(encoding="utf-8", errors="replace"))
     end = len(lines) if end is None else min(end, len(lines))
     return "\n".join(lines[max(0, start - 1):end])
 
@@ -241,13 +243,14 @@ def file_links(store: IndexStore, file: str) -> list[dict]:
     for s in sites:
         ids = [t for t in (s["targets"] or "").split("\n") if t] if s["tier"] != "unresolved" else by_name.get(s["name"], [])
         pick = picks.get((s["line"], s["name"]))
-        if pick in ids:
+        # an unresolved site's pick need not be among the names listed; a re-tiered one may be stale
+        if pick in ids or (pick and s["tier"] == "unresolved"):
             ids = [pick] + [t for t in ids if t != pick]
         if ids:
             raw.append((s["line"], s["col"], s["name"], s["tier"], ids, pick))
     for r in ai:
         if r["note"].get("type") == "link":
-            raw.append((r["line"], -1, _short(r["dst"]), "inferred", [r["dst"]], r["dst"]))
+            raw.append((r["line"], -1, short_name(r["dst"]), "inferred", [r["dst"]], r["dst"]))
     info = _targets(store, {t for x in raw for t in x[4]})
     out = []
     for line, col, name, tier, ids, pick in raw:
@@ -257,9 +260,10 @@ def file_links(store: IndexStore, file: str) -> list[dict]:
     return out
 
 
-def _short(sid: str) -> str:
-    """A symbol's own name from its id (``pkg.mod.Class.run`` and ``a/b.ts#Class.run`` → ``run``)."""
-    return sid.split("#")[-1].split(".")[-1]
+def short_name(sid: str) -> str:
+    """A symbol's own name from its id (``pkg.mod.Class.run``, ``a/b.ts#Class.run`` and
+    ``a/b.cpp#ns::Class::run`` → ``run``)."""
+    return sid.replace("::", ".").replace("#", ".").split(".")[-1]
 
 
 def callers_of(store: IndexStore, sid: str) -> list[dict]:
@@ -279,7 +283,7 @@ def callers_of(store: IndexStore, sid: str) -> list[dict]:
     names = _targets(store, {x["caller"] for x in out})
     for x in out:
         c = names.get(x["caller"])
-        x["caller_name"] = c["name"] if c else _short(x["caller"])
+        x["caller_name"] = c["name"] if c else short_name(x["caller"])
     return out
 
 

@@ -68,6 +68,14 @@ def test_code_links_and_callers(sample_root):
     assert c.get("/api/callers/nope").status_code == 404
 
 
+def test_short_name_and_line_breaks(tmp_path):
+    from trigpoint import graph
+    assert graph.short_name("a/b.cpp#ns::Class::run") == graph.short_name("pkg.mod.Class.run") == graph.short_name("a/b.ts#Class.run") == "run"
+    # lines as the index counts them: a form feed is not a line break, CRLF is
+    (tmp_path / "f.py").write_bytes(b"a = 1\r\n\x0c\nb = 2\nc = 3\n")
+    assert graph.read_source(tmp_path, "f.py", 3, 3) == "b = 2"
+
+
 def test_code_links_follow_ai_picks(sample_root):
     project = Project(sample_root)
     project.ensure_index()

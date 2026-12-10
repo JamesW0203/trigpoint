@@ -848,18 +848,18 @@ function TheMap({
   // ---- following links in the code: to a definition, or to a call site ------------------------
   const [landing, setLanding] = useState<Landing | null>(null);
   /** where each jump came from, for "back" */
-  const [trail, setTrail] = useState<{ x: number; y: number; zoom: number; landing: Landing | null }[]>([]);
+  const [trail, setTrail] = useState<{ x: number; y: number; zoom: number; lock: number | null; selection: string[]; landing: Landing | null }[]>([]);
   const goTo = useCallback(
     (id: string, line: number) => {
-      const block = geo.blockOf(id) ?? (geo.nodes.has(id + TOP) ? id + TOP : null);
+      // a file's own code (a module id) is its top-level-code block, when the file has one
+      const at0 = geo.blockOf(id);
+      const block = at0 && geo.nodes.get(at0)!.kind !== "block" && geo.nodes.has(id + TOP) ? id + TOP : at0;
       const r = block && absOf(block);
-      if (!block || !r) {
-        // not drawn as a block (hidden with the tests, or a file's top-level code): show what holds it
-        if (geo.nodes.has(id)) return show([id]);
-        return flash(t("这个定义不在地图上（可能在隐藏的测试文件里）", "That definition is not on the map (in a hidden test file?)"));
-      }
+      if (!block || !r) return flash(t("这个定义不在地图上（可能在隐藏的测试文件里）", "That definition is not on the map (in a hidden test file?)"));
       const [x, y, zoom0] = store.getState().transform;
-      setTrail((tr) => [...tr.slice(-49), { x, y, zoom: zoom0, landing }]);
+      setTrail((tr) => [...tr.slice(-49), { x, y, zoom: zoom0, lock, selection: selRef.current, landing }]);
+      // top-level code of a file that also has functions is drawn on no block: show the file
+      if (geo.nodes.get(block)!.kind !== "block") return show([block], MAX_LEVEL);
       const g = geo.nodes.get(block)!;
       const start = g.sym?.line ?? 1;
       const end = g.sym?.end_line ?? g.loc;
@@ -873,15 +873,16 @@ function TheMap({
       setLanding((ld) => ({ block, line, seq: (ld?.seq ?? 0) + 1 }));
       onSelect([block]);
     },
-    [geo, absOf, show, flash, store, landing, rf, onSelect],
+    [geo, absOf, show, flash, store, lock, landing, rf, onSelect],
   );
   const back = useCallback(() => {
     const last = trail[trail.length - 1];
     if (!last) return;
     setTrail(trail.slice(0, -1));
     rf.setViewport({ x: last.x, y: last.y, zoom: last.zoom }, { duration: 400 });
+    setLock(last.lock);
     setLanding(last.landing && { ...last.landing, seq: (landing?.seq ?? 0) + 1 });
-    onSelect(last.landing ? [last.landing.block] : []);
+    onSelect(last.selection);
   }, [trail, rf, landing, onSelect]);
   const follow = useCallback(
     (spot: LinkSpot, x: number, y: number) => {
@@ -957,7 +958,7 @@ function TheMap({
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (e.altKey && e.key === "ArrowLeft") {
+      if (e.altKey && e.key === "ArrowLeft" && trail.length) { // with nothing to go back to, it stays the browser's
         e.preventDefault();
         back();
       } else if (e.key === "Escape") {
@@ -981,7 +982,7 @@ function TheMap({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selection, items, onSelect, show, zoomToLevel, copyPaths, geo, level, back]);
+  }, [selection, items, onSelect, show, zoomToLevel, copyPaths, geo, level, back, trail]);
 
   const selIds = present(selection);
   const multi = selIds.length > 1;
