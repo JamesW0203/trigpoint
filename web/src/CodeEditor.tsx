@@ -100,7 +100,7 @@ export function CodeEditor({ text, html, busy, preRef, onChange, onSave, onLink 
       apply(el, tab(el.value, el.selectionStart, el.selectionEnd, e.shiftKey, unitOf(text)));
     } else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      apply(el, enter(el.value, el.selectionStart, el.selectionEnd));
+      apply(el, enter(el.value, el.selectionStart, el.selectionEnd, unitOf(text)));
     }
   };
   return (

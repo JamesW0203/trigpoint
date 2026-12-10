@@ -16,9 +16,16 @@ const lineStart = (value: string, a: number) => (a > 0 ? value.lastIndexOf("\n",
 
 export const indentOf = (line: string) => /^[ \t]*/.exec(line)![0];
 
-/** The file's indent unit: a tab if its first indented line starts with one, else four spaces. */
-export const unitOf = (code: string) =>
-  indentOf(code.split("\n").find((l) => /^[ \t]+\S/.test(l)) ?? "").startsWith("\t") ? "\t" : "    ";
+/** The code's indent unit: a tab if it indents with tabs, else as many spaces as the smallest step
+ * in from the block's first line (a method's body is one step in from its `def`); four spaces when
+ * the code shows no step. */
+export function unitOf(code: string): string {
+  const lines = code.split("\n").filter((l) => /\S/.test(l));
+  if (lines.some((l) => indentOf(l).includes("\t"))) return "\t";
+  const base = indentOf(lines[0] ?? "").length;
+  const steps = lines.map((l) => indentOf(l).length - base).filter((n) => n > 0);
+  return steps.length ? " ".repeat(Math.min(...steps)) : "    ";
+}
 
 /** Tab: with no selection insert one unit at the cursor. ⇧Tab, or Tab over a selection: outdent or
  * indent every line the selection (or the cursor) touches. A selection stays on those lines; a
@@ -31,7 +38,7 @@ export function tab(value: string, a: number, b: number, outdent: boolean, unit:
   const lineEnd = value.indexOf("\n", last);
   const to = lineEnd < 0 ? value.length : lineEnd;
   const lines = value.slice(from, to).split("\n");
-  const strip = unit === "\t" ? /^\t/ : /^ {1,4}/;
+  const strip = unit === "\t" ? /^\t/ : new RegExp(`^ {1,${unit.length}}`);
   const out = lines.map((l) => (outdent ? l.replace(strip, "") : unit + l));
   const text = out.join("\n");
   if (a === b) {
@@ -44,10 +51,10 @@ export function tab(value: string, a: number, b: number, outdent: boolean, unit:
 }
 
 /** Enter: a new line with the current line's indent, one unit more after `:` `{` `(` `[`. */
-export function enter(value: string, a: number, b: number): Edit {
+export function enter(value: string, a: number, b: number, unit: string): Edit {
   const line = value.slice(lineStart(value, a), a);
   const indent = indentOf(line);
-  const more = /[:{[(]\s*$/.test(line) ? (indent.includes("\t") ? "\t" : "    ") : "";
+  const more = /[:{[(]\s*$/.test(line) ? unit : "";
   const text = "\n" + indent + more;
   return { from: a, to: b, text, selStart: a + text.length, selEnd: a + text.length };
 }

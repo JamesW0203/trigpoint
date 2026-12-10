@@ -7,6 +7,9 @@ describe("code editor keys", () => {
   it("finds the indent unit", () => {
     expect(unitOf("def f():\n    pass")).toBe("    ");
     expect(unitOf("int f() {\n\treturn 1;\n}")).toBe("\t");
+    expect(unitOf("function f() {\n  if (x) {\n    y();\n  }\n}")).toBe("  "); // JS/TS style
+    expect(unitOf("    def m(self):\n        return 1")).toBe("    "); // a method: steps from its def
+    expect(unitOf("x = 1")).toBe("    ");
   });
 
   it("Tab with no selection inserts a unit at the cursor", () => {
@@ -45,11 +48,20 @@ describe("code editor keys", () => {
     expect(apply(v, e)).toBe(v);
   });
 
+  it("a two-space unit indents and outdents by two", () => {
+    const v = "f() {\n    y();";
+    const e = tab(v, v.length, v.length, true, "  ");
+    expect(apply(v, e)).toBe("f() {\n  y();");
+    expect(apply("a", tab("a", 0, 1, false, "  "))).toBe("  a");
+  });
+
   it("Enter keeps the indent and adds one after an opening line", () => {
     const v = "    if x:";
-    expect(apply(v, enter(v, v.length, v.length))).toBe("    if x:\n        ");
+    expect(apply(v, enter(v, v.length, v.length, "    "))).toBe("    if x:\n        ");
+    const js = "  if (x) {";
+    expect(apply(js, enter(js, js.length, js.length, "  "))).toBe("  if (x) {\n    ");
     const w = "    y = 1";
-    const e = enter(w, w.length, w.length);
+    const e = enter(w, w.length, w.length, "    ");
     expect(apply(w, e)).toBe("    y = 1\n    ");
     expect(e.selStart).toBe(apply(w, e).length);
   });
