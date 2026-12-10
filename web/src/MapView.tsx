@@ -306,8 +306,10 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   const landAt = land ? Math.max(0, Math.min(land.line, end) - start) : -1;
   useEffect(() => {
     const body = textRef.current?.parentElement;
-    if (!land || !body) return;
+    // once per landing: a card drawn again later (zoomed or panned back) keeps where the user scrolled it
+    if (!land || !body || land === scrolledTo) return;
     body.scrollTop = landingIn(landAt, g.h, end - start + 1).scrollTop;
+    scrolledTo = land;
   }, [land?.seq, !!shown]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
@@ -350,6 +352,9 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
 });
 
 const nodeTypes = { frame: Frame, item: Item, block: Block, code: Code };
+
+/** the last landing a code card scrolled to */
+let scrolledTo: Landing | null = null;
 
 /** Where a link landed: the block and the line to show in it (seq repeats a landing). */
 interface Landing {
