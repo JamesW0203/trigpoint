@@ -86,15 +86,20 @@ export function App() {
   const checkouts = useRef(0);
   const lastHead = useRef<string | null>(null);
   const [mapCheckout, setMapCheckout] = useState(0); // the checkout of the map on screen
-  const showWorkspace = useCallback((ws: WorkspaceInfo) => {
+  /** Show the workspace; true when it is another checkout than the one before. */
+  const showWorkspace = useCallback((ws: WorkspaceInfo): boolean => {
     const head = ws.branch ?? ws.commit;
-    if (lastHead.current !== null && head !== lastHead.current) {
+    const moved = lastHead.current !== null && head !== lastHead.current;
+    if (moved) {
       checkouts.current++;
-      setSelection([]); // what was selected belongs to the other code
+      // what was selected, or flown to, belongs to the other code
+      setSelection([]);
       setTreeOnly(null);
+      setFlyTo(null);
     }
     lastHead.current = head;
     setWorkspace(ws);
+    return moved;
   }, []);
 
   const base = compare?.base;
@@ -129,7 +134,7 @@ export function App() {
   }, [base]);
   useEffect(load, [load]);
   const loadWorkspace = useCallback(() => {
-    api.workspace().then(showWorkspace, (e) => setError(String(e)));
+    api.workspace().then((ws) => void showWorkspace(ws), (e) => setError(String(e)));
   }, [showWorkspace]);
   useEffect(loadWorkspace, [loadWorkspace]);
 
@@ -201,8 +206,8 @@ export function App() {
         api.workspace().catch((e) => void setError(String(e))),
         api.reindex().catch(() => undefined),
       ]);
-      if (ws) showWorkspace(ws);
-      if (r?.reindexed || base) load();
+      const moved = ws ? showWorkspace(ws) : false;
+      if (moved || r?.reindexed || base) load();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
