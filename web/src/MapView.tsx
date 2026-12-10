@@ -21,7 +21,6 @@ import { api, type AiNoteRow, type ChangeStatus, type ModuleNode, type Overview,
 import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
 import { t, useLang } from "./i18n";
-import { scrolls, takesWheel } from "./scroll";
 import { appId, buildGeo, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
 import { Pin } from "./Icons";
@@ -90,35 +89,21 @@ function Screen({ children, className }: { children: React.ReactNode; className?
   return <div className={`screen ${className ?? ""}`}>{children}</div>;
 }
 
-/** Part of a card that scrolls like a page in a browser when its content does not fit. Only a
- * selected card takes the wheel (click it first): then the wheel scrolls it while it can still move
- * that way, and after that pans the map. Over a card that is not selected the wheel and a two-finger
- * swipe always pan the map. A pinch (ctrl/⌘ + wheel) always zooms; a press on its scrollbar drags
- * the scrollbar, not the card. */
+/** Part of a card that scrolls like a page in a browser when its content does not fit (the wheel
+ * rule is the map's, see `TheMap`); a press on its scrollbar drags the scrollbar, not the card. */
 function Scroll({ children, className }: { children: React.ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const css = getComputedStyle(el);
-    const x = scrolls(css.overflowX), y = scrolls(css.overflowY);
-    const wheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.metaKey) return;
-      const selected = !!el.closest(".react-flow__node")?.classList.contains("selected");
-      if (takesWheel(selected, { scrollTop: el.scrollTop, scrollLeft: el.scrollLeft, clientHeight: el.clientHeight, clientWidth: el.clientWidth,
-        scrollHeight: el.scrollHeight, scrollWidth: el.scrollWidth, x, y }, e.deltaX, e.deltaY))
-        e.stopPropagation(); // the browser scrolls it; the map never sees the wheel
-    };
     const press = (e: MouseEvent) => {
       const r = el.getBoundingClientRect();
       const k = r.width / el.offsetWidth || 1; // the card may be scaled with the map
       if ((e.clientX - r.left) / k > el.clientWidth || (e.clientY - r.top) / k > el.clientHeight) e.stopPropagation();
     };
-    el.addEventListener("wheel", wheel, { passive: true });
     el.addEventListener("mousedown", press);
     el.addEventListener("pointerdown", press);
     return () => {
-      el.removeEventListener("wheel", wheel);
       el.removeEventListener("mousedown", press);
       el.removeEventListener("pointerdown", press);
     };
@@ -469,6 +454,20 @@ function TheMap({
     set(store.getState().transform[2]);
     return store.subscribe((s) => set(s.transform[2]));
   }, [store]);
+  // The wheel and a two-finger swipe: over a selected block they belong to that block and scroll
+  // its content (the browser does it), never the map, even at the end of the content; anywhere else
+  // they pan the map. A pinch (ctrl/⌘ + wheel) zooms everywhere. Caught on the way down, before
+  // React Flow's pane sees it.
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || !(e.target instanceof Element)) return;
+      if (e.target.closest(".react-flow__node.selected:not(.react-flow__node-frame)")) e.stopPropagation();
+    };
+    el.addEventListener("wheel", wheel, { capture: true, passive: true });
+    return () => el.removeEventListener("wheel", wheel, { capture: true });
+  }, []);
   const [fading, setFading] = useState(false);
   // the block under the mouse may be unmounted by a zoom without a mouse-leave
   useEffect(() => setHover(null), [level]);
