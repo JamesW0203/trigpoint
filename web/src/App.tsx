@@ -18,7 +18,7 @@ import { AiBox } from "./Ai";
 import { setLang, t, useLang, type Lang } from "./i18n";
 import { Explorer } from "./Explorer";
 import { AskPanel } from "./Chat";
-import { Dock, usePinned } from "./Dock";
+import { Dock, usePinned, type WidthRange } from "./Dock";
 import { Sidebar } from "./Icons";
 import { mapIdsForPath, pathForMapId } from "./changes";
 
@@ -30,6 +30,9 @@ interface Compare {
   pr?: number;
 }
 
+// the two panels together never take more than 75% of the window, so the map always keeps a quarter
+const FILES_WIDTH: WidthRange = { initial: 264, min: 180, share: 0.3 };
+const SIDE_WIDTH: WidthRange = { initial: 420, min: 320, share: 0.45 };
 const detail = (e: unknown) => String(e).replace(/^Error: \d+ /, "");
 
 type Tab = "detail" | "ask";
@@ -81,6 +84,28 @@ export function App() {
     setStatus((st) => (st ? { ...st, agent: a } : st));
   }, []);
 
+  // Each checkout (a branch or a PR's branch, switched here or in a terminal) is a different map:
+  // the viewport and zoom level of the last one point at a layout that is gone, so the map that
+  // arrives for a new checkout starts over at the top level, fitted to the window.
+  const checkouts = useRef(0);
+  const lastHead = useRef<string | null>(null);
+  const [mapCheckout, setMapCheckout] = useState(0); // the checkout of the map on screen
+  /** Show the workspace; true when it is another checkout than the one before. */
+  const showWorkspace = useCallback((ws: WorkspaceInfo): boolean => {
+    const head = ws.branch ?? ws.commit;
+    const moved = lastHead.current !== null && head !== lastHead.current;
+    if (moved) {
+      checkouts.current++;
+      // what was selected, or flown to, belongs to the other code
+      setSelection([]);
+      setTreeOnly(null);
+      setFlyTo(null);
+    }
+    lastHead.current = head;
+    setWorkspace(ws);
+    return moved;
+  }, []);
+
   const base = compare?.base;
   const loadSeq = useRef(0); // only the latest map request may land (a comparison can start and stop meanwhile)
   const load = useCallback(() => {
@@ -93,10 +118,12 @@ export function App() {
     }, (e) => setError(String(e)));
     const sent = Date.now();
     const seq = ++loadSeq.current;
+    const checkout = checkouts.current;
     api.overview(base).then(
       (ov) => {
         if (seq !== loadSeq.current) return;
         setOverview(ov);
+        setMapCheckout(checkout);
         // the fresh overview carries every AI note that still matches the code, except ones that
         // landed while it was on its way
         setAiNotes((n) => Object.fromEntries(Object.entries(n).filter(([id]) => (landedAt.current[id] ?? 0) > sent)));
@@ -111,8 +138,8 @@ export function App() {
   }, [base]);
   useEffect(load, [load]);
   const loadWorkspace = useCallback(() => {
-    api.workspace().then(setWorkspace, (e) => setError(String(e)));
-  }, []);
+    api.workspace().then((ws) => void showWorkspace(ws), (e) => setError(String(e)));
+  }, [showWorkspace]);
   useEffect(loadWorkspace, [loadWorkspace]);
 
   // While the SCIP pass runs, poll; when it finishes, reload the map with the upgraded edges.
@@ -182,15 +209,18 @@ export function App() {
   // Pick up edits: re-index when the tab regains focus and files changed. The file tree, the branch
   // (switched in a terminal?) and a comparison can change without any source file changing.
   useEffect(() => {
-    const onFocus = () => {
-      loadWorkspace();
-      api.reindex().then((r) => {
-        if (r.reindexed || base) load();
-      }, () => undefined);
+    const onFocus = async () => {
+      // the branch first: a map reloaded for another branch must start over
+      const [ws, r] = await Promise.all([
+        api.workspace().catch((e) => void setError(String(e))),
+        api.reindex().catch(() => undefined),
+      ]);
+      const moved = ws ? showWorkspace(ws) : false;
+      if (moved || r?.reindexed || base) load();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [load, loadWorkspace, base]);
+  }, [load, showWorkspace, base]);
 
   // ---- the explorer ------------------------------------------------------------------------
   /** Switch branch (or check out a PR) in the user's repository; the server re-indexes, then the map reloads. */
@@ -199,7 +229,7 @@ export function App() {
       setBusy(message);
       setError(null);
       try {
-        setWorkspace((await run()).workspace);
+        showWorkspace((await run()).workspace);
         dropDrafts(); // the code on the map is another branch's now
         return true;
       } catch (e) {
@@ -209,7 +239,7 @@ export function App() {
         setBusy(null);
       }
     },
-    [],
+    [showWorkspace],
   );
   const switchBranch = useCallback(
     async (name: string) => {
@@ -390,7 +420,7 @@ export function App() {
       </header>
 
       <main>
-        <Dock side="left" pinned={leftPinned}>
+        <Dock side="left" name="files" label={t("文件栏", "File sidebar")} range={FILES_WIDTH} pinned={leftPinned}>
           <Explorer
             workspace={workspace}
             comparison={overview?.comparison}
@@ -414,7 +444,7 @@ export function App() {
             </div>
           )}
           {busy && <div className="banner">{busy}</div>}
-          <ReactFlowProvider>
+          <ReactFlowProvider key={mapCheckout}>
             <MapView
               overview={overview}
               hideTests={hideTests}
@@ -451,7 +481,7 @@ export function App() {
           </div>
         </div>
 
-        <Dock side="right" pinned={rightPinned} reveal={asked}>
+        <Dock side="right" name="side" label={t("详情和问答栏", "Details and Ask sidebar")} range={SIDE_WIDTH} pinned={rightPinned} reveal={asked}>
           <aside>
             <div className="tabs">
               <button className={tab === "detail" ? "on" : ""} onClick={() => setTab("detail")}>
