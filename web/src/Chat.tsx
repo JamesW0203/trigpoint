@@ -1,16 +1,17 @@
 /** The Q&A tab: a conversation with the coding agent, laid out like a coding-agent chat (T3 Code):
  * your questions as bubbles on the right, the agent's reading as a compact work log, its answer as
  * Markdown, and one composer card at the bottom with the agent picker, send and stop. */
-import { Children, isValidElement, memo, type ReactNode, useEffect, useRef, useState } from "react";
+import { Children, isValidElement, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AgentPicker } from "./AgentPicker";
-import { api, type AgentEvent, type AgentStatus } from "./api";
+import { api, type AgentEvent, type AgentStatus, type Flow, type FlowHop } from "./api";
 import { t } from "./i18n";
 import { ArrowDown, ArrowUp, Check, Chevron, Copy, Plus, StopSquare, ToolDot } from "./Icons";
 
 export type Segment =
   | { kind: "tool"; name: string; input: Record<string, unknown> }
+  | { kind: "flow"; flow: Flow }
   | { kind: "text"; text: string }
   | { kind: "status"; text: string }
   | { kind: "error"; text: string };
@@ -40,6 +41,8 @@ export function applyEvent(segs: Segment[], e: AgentEvent): Segment[] {
       return [...settled, { kind: "text", text: e.delta }];
     case "tool":
       return [...settled, { kind: "tool", name: e.name, input: e.input }];
+    case "flow":
+      return [...settled, { kind: "flow", flow: { title: e.title, steps: e.steps, hops: e.hops } }];
     case "status":
       return [...settled, { kind: "status", text: e.text }];
     case "error":
@@ -92,7 +95,18 @@ const focusLabel = (ids: string[]) =>
     : t(`${ids.slice(0, 3).join("、")} 等 ${ids.length} 个`, `${ids.slice(0, 3).join(", ")} and ${ids.length - 3} more`);
 
 const AUTH_ERROR = /401|403|authenticat|api[ _-]?key|x-api-key|unauthori[sz]ed|permission/i;
-const QUALNAME = /^[A-Za-z_][\w]*(\.[A-Za-z_]\w*)+$/;
+
+/** Where an answer's links lead on the map: what the page passes down. */
+export interface MapLinks {
+  /** the map id a piece of inline code names (a symbol id, a file path, path:line), or null */
+  linkTo: (text: string) => string | null;
+  /** fly the map to this id and select it; the conversation stays on screen */
+  onPick: (id: string) => void;
+  /** a flow card's steps: number them on the map; `at` picks one step, null shows them all */
+  onFlow: (ids: string[], at: number | null) => void;
+  /** the map's selection, so a card can show which steps are selected */
+  selection: string[];
+}
 
 /* ------------------------------------------------------------------------- */
 /* pieces                                                                    */
@@ -127,13 +141,14 @@ function textOf(node: ReactNode): string {
 /** The answer as Markdown; `qualified.names` in backticks are links into the map. Memoized: the
  * turn re-renders on every streamed word and on the working timer, and a finished paragraph need
  * not be parsed again each time. */
-const AnswerText = memo(function AnswerText({ text, onPick }: { text: string; onPick: (id: string) => void }) {
+const AnswerText = memo(function AnswerText({ text, linkTo, onPick }: { text: string } & Pick<MapLinks, "linkTo" | "onPick">) {
   const components: Components = {
     code({ children, className }) {
       const inner = textOf(children);
-      if (!className && QUALNAME.test(inner)) {
+      const id = className ? null : linkTo(inner);
+      if (id) {
         return (
-          <button className="code-link" title={t("在地图上找到它", "Find it on the map")} onClick={() => onPick(inner)}>
+          <button className="code-link" title={t("在地图上找到它", "Find it on the map")} onClick={() => onPick(id)}>
             {inner}
           </button>
         );
@@ -183,6 +198,59 @@ const AnswerText = memo(function AnswerText({ text, onPick }: { text: string; on
   );
 });
 
+const hopTitle = (h: FlowHop, name: (id: string) => string) =>
+  h.kind === "call"
+    ? t("上一步调用这一步", "The step above calls this one")
+    : h.kind === "return"
+      ? t("这一步调用了上一步（数据往哪边走，静态分析看不出）", "This step calls the one above (static analysis can't tell which way the data goes)")
+      : h.kind === "via"
+        ? t(`${name(h.via)} 调用了这两步（先后顺序静态分析看不出）`, `${name(h.via)} calls both steps (static analysis can't tell in which order)`)
+        : t("静态分析没看到这两步之间的调用，只是 agent 的判断", "Static analysis sees no call between these steps: only the agent says so");
+
+/** A flow the agent showed: numbered steps, each a link into the map, and how each hop is backed. */
+export function FlowCard({ flow, onFlow, selection }: { flow: Flow } & Pick<MapLinks, "onFlow" | "selection">) {
+  const ids = flow.steps.map((s) => s.id);
+  const short = (id: string) => id.split(/[.#:]/).filter(Boolean).pop() ?? id;
+  return (
+    <div className="flow-card">
+      <div className="flow-head">
+        <span className="flow-title">{flow.title || t("流程", "Flow")}</span>
+        <button className="link small" onClick={() => onFlow(ids, null)} title={t("在地图上选中所有步骤并标上序号", "Select every step on the map and number them")}>
+          {t("在地图上看整条流程", "Show it all on the map")}
+        </button>
+      </div>
+      <ol className="flow-steps">
+        {flow.steps.map((s, i) => {
+          const hop = i > 0 ? flow.hops[i - 1] : null;
+          return (
+            <li key={i}>
+              {hop && (
+                <div className={`flow-hop hop-${hop.kind === "none" ? "none" : hop.tier}`} title={hopTitle(hop, short)}>
+                  <i />
+                  {hop.kind === "via" ? <span>{t(`经 ${short(hop.via)}`, `via ${short(hop.via)}`)}</span> : hop.kind === "return" ? <span>{t("返回", "returns")}</span> : hop.kind === "none" ? <span>{t("未经静态验证", "not in static analysis")}</span> : null}
+                </div>
+              )}
+              <button className={`flow-step ${selection.includes(s.id) ? "on" : ""}`} onClick={() => onFlow(ids, i)} title={`${s.id}\n${s.file}:${s.line}`}>
+                <span className="flow-n">{i + 1}</span>
+                <span className="flow-body">
+                  <span className="flow-name">
+                    {s.name}
+                    {s.kind === "class" || s.kind === "module" ? "" : "()"}
+                    <small>
+                      {s.file.split("/").pop()}:{s.line}
+                    </small>
+                  </span>
+                  {s.note && <span className="flow-note">{s.note}</span>}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
 /** The code the agent read for one stretch of its answer: one line, opens to the list. */
 function WorkLog({ tools, live }: { tools: Extract<Segment, { kind: "tool" }>[]; live: boolean }) {
   const [open, setOpen] = useState<boolean | null>(null); // null: follow `live`
@@ -223,7 +291,7 @@ function useNow(on: boolean) {
   return now;
 }
 
-function TurnView({ turn, status, onStatus, onPick }: { turn: Turn; status: AgentStatus; onStatus: (s: AgentStatus) => void; onPick: (id: string) => void }) {
+function TurnView({ turn, status, onStatus, links }: { turn: Turn; status: AgentStatus; onStatus: (s: AgentStatus) => void; links: MapLinks }) {
   const now = useNow(turn.running);
   const items = itemsOf(turn.segments);
   const answer = turn.segments.flatMap((s) => (s.kind === "text" ? [s.text] : [])).join("\n\n");
@@ -243,8 +311,10 @@ function TurnView({ turn, status, onStatus, onPick }: { turn: Turn; status: Agen
         {items.map((it, j) =>
           it.kind === "work" ? (
             <WorkLog key={j} tools={it.tools} live={turn.running && j === items.length - 1} />
+          ) : it.kind === "flow" ? (
+            <FlowCard key={j} flow={it.flow} onFlow={links.onFlow} selection={links.selection} />
           ) : it.kind === "text" ? (
-            <AnswerText key={j} text={it.text} onPick={onPick} />
+            <AnswerText key={j} text={it.text} linkTo={links.linkTo} onPick={links.onPick} />
           ) : it.kind === "status" ? (
             <div key={j} className="muted small">
               {it.text}
@@ -347,7 +417,8 @@ type AskProps = {
   /** the draft is in the box: drop it, so coming back to this tab doesn't put it there again */
   onDraftUsed: () => void;
   onStatus: (s: AgentStatus) => void;
-  onPick: (id: string) => void;
+  /** where links in answers and flow cards lead (the selection is `focus`) */
+  links: Omit<MapLinks, "selection">;
 };
 
 /** The Q&A tab: the conversation, with which agent answers picked in its composer. */
@@ -362,7 +433,8 @@ export function AskPanel(props: AskProps) {
   );
 }
 
-function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, onPick, picker }: AskProps & { picker: ReactNode }) {
+function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, links: mapLinks, picker }: AskProps & { picker: ReactNode }) {
+  const links = useMemo(() => ({ ...mapLinks, selection: focus }), [mapLinks, focus]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [q, setQ] = useState("");
   const [atBottom, setAtBottom] = useState(true);
@@ -491,7 +563,7 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, onP
             </div>
           </div>
         ) : (
-          turns.map((turn, i) => <TurnView key={i} turn={turn} status={status} onStatus={onStatus} onPick={onPick} />)
+          turns.map((turn, i) => <TurnView key={i} turn={turn} status={status} onStatus={onStatus} links={links} />)
         )}
       </div>
       <div className="composer">

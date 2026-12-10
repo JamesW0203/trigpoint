@@ -127,3 +127,12 @@ export function pathForMapId(id: string, overview: Overview): { path: string; di
   const file = fileOf(id) ?? fileOf(overview.symbols.find((s) => s.id === id)?.module ?? "");
   return file ? { path: file, dir: false } : null;
 }
+
+/** The map id a piece of inline code in an answer leads to: a symbol id (`a.b.c()`, `src/x.ts#A.b`),
+ * or a file path, maybe `./`-prefixed and with `:line` or `:start-end`; null when the map has none. */
+export function linkTarget(text: string, known: Set<string>, overview: Overview): string | null {
+  const id = text.trim().replace(/\(\)$/, "");
+  if (known.has(id)) return id;
+  const path = id.replace(/^\.\//, "").replace(/:\d+(-\d+)?$/, "");
+  return /[/.]/.test(path) ? (mapIdsForPath(path, false, overview)[0] ?? null) : null;
+}

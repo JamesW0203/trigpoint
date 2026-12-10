@@ -4,7 +4,9 @@ Starts the MCP server from ``--mcp-config`` the way Claude Code would and lists
 its tools (logged to ``FAKE_CLAUDE_LOG`` with the argv). A message mentioning
 "fail" ends in an auth error. With a submit tool on offer, it calls it (first
 with an invalid answer if the message says "retry"), passes the MCP server's
-verdict on as a tool result, and waits to be stopped; otherwise it calls ``tp_grep`` and answers in two text chunks.
+verdict on as a tool result, and waits to be stopped. "flow" in the message calls
+``tp_show_flow`` (first with an unknown id) through the MCP server; otherwise it
+calls ``tp_grep`` and answers in two text chunks.
 """
 import json
 import os
@@ -88,6 +90,23 @@ for line in sys.stdin:
                 {"type": "tool_result", "tool_use_id": f"t{n}", "is_error": res["isError"], "content": res["content"]}]}})
         busy = True
         continue  # a real Claude Code would go on to its next turn; Trigpoint stops it first
+    if "flow" in msg and "tp_show_flow" in tools:  # shows a flow card (first with a wrong id), then answers
+        steps = [{"id": "shop.api.checkout", "note": "收到购物车，建订单"},
+                 {"id": "shop.payments.gateway.charge", "note": "算金额并扣款"},
+                 {"id": "shop.payments.fees.compute", "note": "加手续费"},
+                 {"id": "shop.payments.gateway.record", "note": "记下支付结果"}]
+        wrong = [dict(steps[0]), {"id": "shop.gateway.charge", "note": "x"}]
+        for n, args in enumerate([{"title": "一次结账", "steps": wrong}, {"title": "一次结账", "steps": steps}]):
+            emit({"type": "assistant", "message": {"id": f"f{n}", "model": model, "usage": usage, "content": [
+                {"type": "tool_use", "id": f"f{n}", "name": "mcp__trigpoint__tp_show_flow", "input": args}]}})
+            res = rpc(10 + n, "tools/call", {"name": "tp_show_flow", "arguments": args})["result"]
+            emit({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": f"f{n}", "is_error": res["isError"], "content": res["content"]}]}})
+        text = os.environ.get("FAKE_CLAUDE_FLOW_TEXT", "关键在 `shop.payments.gateway.charge`。")
+        emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
+                                                "delta": {"type": "text_delta", "text": text}}})
+        emit({"type": "result", "subtype": "success", "is_error": False, "result": text, "usage": usage})
+        continue
     emit({"type": "assistant", "message": {"id": "m1", "model": model, "usage": usage, "content": [
         {"type": "tool_use", "id": "t1", "name": "mcp__trigpoint__tp_grep", "input": {"pattern": "x"}}]}})
     for d in ["答案是 ", "`shop.api.checkout`"]:

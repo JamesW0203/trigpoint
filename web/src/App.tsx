@@ -19,7 +19,7 @@ import { Explorer } from "./Explorer";
 import { AskPanel } from "./Chat";
 import { Dock, usePinned, type WidthRange } from "./Dock";
 import { Sidebar } from "./Icons";
-import { mapIdsForPath, pathForMapId } from "./changes";
+import { linkTarget, mapIdsForPath, pathForMapId } from "./changes";
 
 /** What the map is compared against: a branch, or a pull request's base. */
 interface Compare {
@@ -50,8 +50,8 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   // a request to fly the map to a block (from search, a link in an answer, or a panel)
-  const [flyTo, setFlyTo] = useState<{ id: string; seq: number } | null>(null);
-  const fly = useCallback((id: string) => setFlyTo((f) => ({ id, seq: (f?.seq ?? 0) + 1 })), []);
+  const [flyTo, setFlyTo] = useState<{ ids: string[]; seq: number } | null>(null);
+  const fly = useCallback((...ids: string[]) => setFlyTo((f) => ({ ids, seq: (f?.seq ?? 0) + 1 })), []);
   // one block, or a box selection; the detail panel follows a single selected block
   const [selection, setSelection] = useState<string[]>([]);
   const selected = selection.length === 1 ? selection[0] : null;
@@ -310,6 +310,28 @@ export function App() {
     [setSelected, fly, known],
   );
 
+  /** The steps of the flow card last used: the map numbers them while only its steps are selected. */
+  const [flow, setFlow] = useState<string[] | null>(null);
+  /** Links in the Q&A: fly and select on the map, and leave the conversation on screen. */
+  const chatLinks = useMemo(
+    () => ({
+      linkTo: (text: string) => (overview ? linkTarget(text, known, overview) : null),
+      onPick: (id: string) => {
+        setSelected(id);
+        fly(id);
+      },
+      onFlow: (ids: string[], at: number | null) => {
+        const here = [...new Set(ids.filter((id) => known.has(id)))];
+        const pickIds = at === null ? here : here.filter((id) => id === ids[at]);
+        if (!pickIds.length) return;
+        setFlow(ids);
+        setSelection(pickIds);
+        fly(...pickIds);
+      },
+    }),
+    [known, overview, setSelected, fly],
+  );
+
   const dropDraft = useCallback(() => setDraft(null), []);
   /** "Ask AI" on the map: select those blocks and put a question about them in the Q&A box. */
   const ask = useCallback((ids: string[]) => {
@@ -447,6 +469,7 @@ export function App() {
               storeKey={`trigpoint.map:${status?.root ?? ""}`}
               aiNotes={aiNotes}
               flyTo={flyTo}
+              flow={flow}
               onSelect={setSelection}
               onAsk={ask}
             />
@@ -544,7 +567,7 @@ export function App() {
                   draft={draft}
                   onDraftUsed={dropDraft}
                   onStatus={setAgentStatus}
-                  onPick={pick}
+                  links={chatLinks}
                 />
               )}
             </div>
