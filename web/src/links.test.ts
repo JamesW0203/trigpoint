@@ -49,3 +49,13 @@ describe("landingIn", () => {
     expect(landingIn(99, 400, 100).scrollTop).toBe(CODE_PAD + 100 * LINE + 10 - (400 - CARD_HEAD));
   });
 });
+
+describe("AI links", () => {
+  it("skip a string key without a column, and are marked", () => {
+    expect(findName(`{"save": save}`, "save", -1)).toBe(9);
+    const l: CodeLink = { line: 1, col: -1, name: "save", tier: "inferred", targets: [target("m.save")] };
+    const { marks } = placeLinks([`{"save": save}`], 1, [l], []);
+    expect(marks.get(9)?.ai).toBe(true);
+    expect(highlight(`{"save": save}`, "typescript", marks)).toContain("tk-link tk-ai");
+  });
+});

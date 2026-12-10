@@ -37,6 +37,7 @@ export function findName(text: string, name: string, col: number): number {
   let best = -1;
   for (let i = text.indexOf(name); i >= 0; i = text.indexOf(name, i + 1)) {
     if ((i > 0 && WORD.test(text[i - 1])) || WORD.test(text[i + name.length] ?? "")) continue;
+    if (col < 0 && /["'`/]/.test(text[i - 1] ?? "")) continue; // without a column: not a string key like {"save": save}
     if (col < 0) return i;
     if (best < 0 || Math.abs(i - col) < Math.abs(best - col)) best = i;
   }
@@ -52,7 +53,7 @@ export function placeLinks(lines: string[], start: number, links: CodeLink[], de
     offsetOf.push(at);
     at += l.length + 1;
   }
-  const marks = new Map<number, { index: number; title: string }>();
+  const marks = new Map<number, { index: number; title: string; ai: boolean }>();
   const spots: LinkSpot[] = [];
   const end = start + lines.length - 1;
   const put = (line: number, name: string, col: number, spot: LinkSpot, title: string) => {
@@ -61,7 +62,7 @@ export function placeLinks(lines: string[], start: number, links: CodeLink[], de
     if (i < 0) return;
     const off = offsetOf[line - start] + i;
     if (marks.has(off)) return;
-    marks.set(off, { index: spots.length, title });
+    marks.set(off, { index: spots.length, title, ai: spot.kind === "call" && byAi(spot.link) });
     spots.push(spot);
   };
   for (const d of defs) {
@@ -71,10 +72,14 @@ export function placeLinks(lines: string[], start: number, links: CodeLink[], de
   return { marks, spots };
 }
 
+/** A link the AI layer made or settled: drawn like the map's AI edges. */
+export const byAi = (link: CodeLink) => link.tier === "inferred" || (link.targets.length === 1 && link.targets[0].ai);
+
 export function linkTitle(link: CodeLink): string {
   const [first] = link.targets;
   if (link.targets.length === 1) {
     const where = `${first.file}:${first.line}`;
+    if (first.ai && link.tier !== "inferred") return t(`AI 选定的定义：${where}（静态分析不能确定）`, `Definition picked by AI: ${where} (static analysis is not sure)`);
     return link.tier === "resolved"
       ? t(`跳到定义 ${where}`, `Go to definition ${where}`)
       : link.tier === "inferred"

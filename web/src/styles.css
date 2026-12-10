@@ -512,6 +512,8 @@ aside {
 /* click-to-definition: a call or a definition's name is a link, underlined under the pointer */
 .code-text .tk-link { cursor: pointer; }
 .code-text .tk-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* a link the AI layer made or picked is always marked, like the map's dotted AI edges */
+.code-text .tk-ai { text-decoration: underline dotted var(--edge-inferred); text-underline-offset: 3px; }
 /* the line a link landed on: lit up, then fading to a faint mark */
 .code-land {
   position: absolute; left: 0; right: 0; height: 18px; pointer-events: none;

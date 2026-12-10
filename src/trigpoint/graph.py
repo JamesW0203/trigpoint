@@ -202,6 +202,7 @@ def read_source(root: Path, rel: str, start: int = 1, end: int | None = None) ->
 
 
 LINK_LIMIT = 30  # candidates listed for a call too common to resolve (an unresolved site)
+CALLERS_BY_NAME = 100  # calls of a name too common to resolve, listed under "who calls this"
 
 
 def _targets(store: IndexStore, ids: set[str]) -> dict[str, dict]:
@@ -276,8 +277,13 @@ def callers_of(store: IndexStore, sid: str) -> list[dict]:
         "OR (c.tier = 'unresolved' AND c.name = ?) ORDER BY m.file, c.line", (sid, short_name(sid)))
     out: list[dict] = []
     at: dict[tuple, dict] = {}
+    by_name = 0
     for r in rows:  # one entry per call, however many calls of it share a line
         key = (r["caller"], r["file"], r["line"])
+        if r["tier"] == "unresolved":
+            by_name += 1
+            if by_name > CALLERS_BY_NAME:  # a name like `get`: the first ones are enough to see the pattern
+                continue
         if key not in at:
             at[key] = {"caller": r["caller"], "file": r["file"], "line": r["line"], "tier": r["tier"]}
             out.append(at[key])

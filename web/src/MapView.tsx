@@ -196,12 +196,14 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
 
 /* ---- the code level ------------------------------------------------------- */
 
-/** File texts for the code level, for the index the map was drawn from: a new index (files
- * changed, re-indexed) starts a new cache. A failed load is dropped from the cache, so the file
+/** File texts and their links for the code level, for the map they were drawn on: a new map
+ * (re-indexed, or calls re-resolved) starts a new cache. A failed load is dropped from the cache, so the file
  * loads again the next time a block of it is drawn. */
-let sources = { indexedAt: 0, files: new Map<string, Promise<SourceFile>>() };
-function sourceOf(file: string, indexedAt: number) {
-  if (sources.indexedAt !== indexedAt) sources = { indexedAt, files: new Map() };
+let sources = { rev: 0, files: new Map<string, Promise<SourceFile>>() };
+/** One per map loaded: the links in a file change without a re-index (the precise pass, AI notes). */
+let mapRevs = 0;
+function sourceOf(file: string, rev: number) {
+  if (sources.rev !== rev) sources = { rev, files: new Map() };
   const cache = sources.files;
   let p = cache.get(file);
   if (!p) {
@@ -212,20 +214,20 @@ function sourceOf(file: string, indexedAt: number) {
   return p;
 }
 /** A file's text and the calls in it: null while loading, false when it could not be loaded. */
-function useFile(file: string | undefined, indexedAt: number) {
+function useFile(file: string | undefined, rev: number) {
   const [text, setText] = useState<SourceFile | null | false>(null);
   useEffect(() => {
     if (!file) return;
     let live = true;
     setText(null);
-    sourceOf(file, indexedAt).then(
+    sourceOf(file, rev).then(
       (t) => live && setText(t),
       () => live && setText(false),
     );
     return () => {
       live = false;
     };
-  }, [file, indexedAt]);
+  }, [file, rev]);
   return text;
 }
 
@@ -233,7 +235,7 @@ function useFile(file: string | undefined, indexedAt: number) {
 function useBlockLines(data: MapData) {
   // zoomed so far out that a line of code is under 1.5px: draw no code (a locked level may get here)
   const legible = useStore((st) => st.transform[2] * LINE >= 1.5);
-  const src = useFile(legible ? (data.fileOf as string | undefined) : undefined, data.indexedAt as number);
+  const src = useFile(legible ? (data.fileOf as string | undefined) : undefined, data.rev as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
   // a card loaded before zooming out draws no code either
@@ -580,6 +582,9 @@ function TheMap({
   // ---- what the comparison changed, per folder, file and block (once per map) -----------------
   const changes = useMemo(() => mapChanges(geo, overview.comparison), [geo, overview]);
 
+  // a new map (re-indexed, precise pass done, AI notes landed) loads the files' texts and links anew
+  const srcRev = useMemo(() => ++mapRevs, [overview]);
+
   // ---- the nodes of this level (only when the level or the map changes) -------------------
   const laid = useMemo(() => {
     const ir = itemRank(level);
@@ -605,7 +610,7 @@ function TheMap({
       }
       const data: MapData = { g, color, ai, change };
       if (g.kind === "block") {
-        data.indexedAt = overview.summary.indexed_at;
+        data.rev = srcRev;
         data.members = extra.members.get(id);
         const mod = g.sym?.module ?? g.parent!;
         data.lang = extra.lang.get(mod);
@@ -638,7 +643,7 @@ function TheMap({
     };
     geo.roots.forEach(visit);
     return out;
-  }, [geo, level, extra, overview, changes, lang]); // eslint-disable-line react-hooks/exhaustive-deps -- lang: the texts in it
+  }, [geo, level, extra, overview, changes, lang, srcRev]); // eslint-disable-line react-hooks/exhaustive-deps -- lang: the texts in it
 
   const byId = useMemo(() => new Map(laid.map((n) => [n.id, n])), [laid]);
   // the app knows a file's top-level-code block as the file itself: where the file is a frame
