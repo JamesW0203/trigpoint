@@ -261,7 +261,6 @@ export interface FileText {
   reason: string;
 }
 
-/** A class or function: a block of the map (top-level ones), or a member listed inside one. */
 /** A definition a call in the code can lead to. */
 export interface LinkTarget {
   id: string;
@@ -301,6 +300,7 @@ export interface CallerSite {
   tier: Tier | "unresolved";
 }
 
+/** A class or function: a block of the map (top-level ones), or a member listed inside one. */
 export interface SymbolRow {
   id: string;
   label: string;
