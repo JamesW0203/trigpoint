@@ -311,6 +311,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
     if (land && land !== scrolledTo) {
       body.scrollTop = landingIn(landAt, g.h, end - start + 1).scrollTop;
       scrolledTo = land;
+      cardScroll.set(g.id, body.scrollTop); // remembered at once: StrictMode runs this effect twice
     } else body.scrollTop = cardScroll.get(g.id) ?? 0;
     const keep = () => cardScroll.set(g.id, body.scrollTop);
     body.addEventListener("scroll", keep, { passive: true });
