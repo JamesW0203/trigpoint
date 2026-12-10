@@ -544,8 +544,8 @@ aside {
 .code-input::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); color: transparent; }
 .edit-status { flex: none; margin-left: auto; font-style: normal; color: var(--accent); }
 .edit-status.err { flex: 0 1 auto; color: var(--chg-deleted, #d33); overflow: hidden; text-overflow: ellipsis; }
-.edit-status.stale { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; }
-.edit-status.stale span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.edit-status.acts { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+.edit-status.acts span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .edit-btn {
   flex: none; margin-left: .5em; padding: .1em .5em; font: inherit; font-size: .92em; color: var(--ed-fg); cursor: pointer;
   background: var(--ed-bg); border: 1px solid var(--ed-line); border-radius: 4px;

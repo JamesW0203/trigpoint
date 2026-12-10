@@ -38,11 +38,12 @@ export function useCodeEdit(id: string, file: string | undefined, start: number,
   const { editing, save } = useContext(EditContext);
   const original = useMemo(() => (lines ? lines.join("\n") : null), [lines]);
   const [, bump] = useState(0);
-  const [state, setState] = useState<SaveState>(() => (drafts.isLanding(id) ? { saving: true } : null));
+  // saving: the request is in flight; after it, the card is "landing" until the new code arrives
+  const [state, setState] = useState<SaveState>(null);
   // looking at the code as it is in the file, while an edit of it is stale
   const [peek, setPeek] = useState(false);
   useEffect(() => {
-    if (original !== null && drafts.arrived(id, textAt)) setState(null);
+    if (original !== null && drafts.arrived(id, textAt)) bump((n) => n + 1);
   }, [id, original, textAt]);
   const stale = drafts.stale(id, original);
   const draft = drafts.shown(id, original);
@@ -61,7 +62,10 @@ export function useCodeEdit(id: string, file: string | undefined, start: number,
     // a stale edit is saved over the file's code on purpose: the card said so
     save({ file, start, end, old: original, text: draft }).then(
       // the map reloads after this: the card leaves "saving" when code from that index arrives
-      (at) => drafts.saved(id, at),
+      (at) => {
+        drafts.saved(id, at);
+        setState(null);
+      },
       (e: unknown) => setState({ error: String(e instanceof Error ? e.message : e).replace(/^\d{3} /, "") }),
     );
   };
@@ -73,7 +77,7 @@ export function useCodeEdit(id: string, file: string | undefined, start: number,
   };
   return {
     editable: editing === id && text !== null && !(peek && stale),
-    busy: !!state && "saving" in state,
+    busy: (!!state && "saving" in state) || drafts.isLanding(id),
     text,
     dirty,
     stale,
@@ -104,10 +108,10 @@ const TabButton = ({ onClick, children }: { onClick: () => void; children: React
 /** The status in a code card's tab: unsaved, saving, stale (changed elsewhere), or why saving failed. */
 export function EditStatus({ ed }: { ed: ReturnType<typeof useCodeEdit> }) {
   const { state, dirty, stale, peek } = ed;
-  if (state && "saving" in state) return <em className="edit-status">{t("保存中…", "Saving…")}</em>;
+  if (ed.busy) return <em className="edit-status">{t("保存中…", "Saving…")}</em>;
   if (stale)
     return (
-      <em className="edit-status err stale">
+      <em className="edit-status err acts">
         <span
           title={t(
             "这段代码在别处被改过，你的修改是在旧版本上做的。⌘S 会用你的修改覆盖文件里的。",
@@ -120,9 +124,18 @@ export function EditStatus({ ed }: { ed: ReturnType<typeof useCodeEdit> }) {
         <TabButton onClick={ed.discard}>{t("放弃修改", "Discard")}</TabButton>
       </em>
     );
-  if (state && "error" in state) return <em className="edit-status err" title={state.error}>{state.error}</em>;
-  if (dirty) return <em className="edit-status">● {t("未保存 · ⌘S 保存", "Unsaved · ⌘S to save")}</em>;
-  return null;
+  if (!dirty) return null;
+  // any edit can be thrown away (once its text box is gone, so is the browser's undo)
+  return (
+    <em className={`edit-status acts${state && "error" in state ? " err" : ""}`}>
+      {state && "error" in state ? (
+        <span title={state.error}>{state.error}</span>
+      ) : (
+        <span>● {t("未保存 · ⌘S 保存", "Unsaved · ⌘S to save")}</span>
+      )}
+      <TabButton onClick={ed.discard}>{t("放弃修改", "Discard")}</TabButton>
+    </em>
+  );
 }
 
 export function CodeEditor({ text, html, lang, busy, preRef, onChange, onSave, onLink }: {
