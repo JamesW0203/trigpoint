@@ -2,13 +2,14 @@
 
 The backend (pi by default, Claude Code or Codex, picked on the page; see :mod:`trigpoint.backends`) gets
 *only* Trigpoint's read-only tools (search, symbol source, file ranges inside
-the repo, grep, module dependencies), plugged in as a pi extension or an MCP
+the repo, grep, module dependencies) and ``tp_show_flow``, plugged in as a pi extension or an MCP
 server that calls back into this server; its own tools (shell, edits, file
 reads) are off. It runs in the repository with the user's own instructions for
 that agent (their and the repository's CLAUDE.md / AGENTS.md, memory, skills),
 as when they use it there directly, so it answers the way their team works.
 What reaches the model: the question, our system prompt, those instructions,
-and what the tools return. The UI lists every tool call.
+and what the tools return. The UI lists every call that reads code; ``tp_show_flow`` only
+hands the page a flow to draw, and shows up as that card.
 """
 from __future__ import annotations
 
@@ -34,15 +35,15 @@ WHAT_IS_SENT = (  # (Chinese, English): tr(*WHAT_IS_SENT)
     "仓库内文件片段和搜索结果，每次最多 400 行）；以及你平时给这个 agent 的说明，和你直接用它时一样"
     "（你自己和这个仓库里的 CLAUDE.md / AGENTS.md，连同它们引用的文件；你的记忆和 skills）。"
     "仓库自己的 agent 设置、hooks、skills 不会加载（Codex 只在你信任过这个仓库时读它的设置）。不会整体上传仓库，agent 自己不能执行命令或改文件，"
-    "每次工具调用都会在界面上列出。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要，摘要只看代码，不带这些说明。",
+    "每次读代码的工具调用都会在界面上列出（agent 画的流程卡片本身就是那次调用）。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要，摘要只看代码，不带这些说明。",
     "Q&A is driven by {backend}, with its own sign-in and model, and sends this to the model provider: "
     "your question, and what the agent reads through read-only tools (symbol names, calls, the function/class "
     "source it opens, file excerpts and search results from the repository, at most 400 lines each time); and the "
     "instructions you give this agent anyway, as when you use it directly (your own and this repository's "
     "CLAUDE.md / AGENTS.md with the files they include; your memory and skills). The repository's own agent "
     "settings, hooks and skills are not loaded (Codex reads its settings only for a repository you have trusted). The repository is never uploaded as a whole, the agent itself cannot run "
-    "commands or change files, and every tool call "
-    "is listed on the page. The same consent covers AI explanations: a module or directory is sent for a summary "
+    "commands or change files, and every tool call that reads code "
+    "is listed on the page (a flow card the agent draws is that call itself). The same consent covers AI explanations: a module or directory is sent for a summary "
     "only when you select or open it, and summaries go from the code alone, without those instructions.",
 )
 

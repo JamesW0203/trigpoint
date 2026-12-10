@@ -235,7 +235,7 @@ export function FlowCard({ flow, onFlow, selection }: { flow: Flow } & Pick<MapL
                 <span className="flow-body">
                   <span className="flow-name">
                     {s.name}
-                    {s.kind === "class" ? "" : "()"}
+                    {s.kind === "class" || s.kind === "module" ? "" : "()"}
                     <small>
                       {s.file.split("/").pop()}:{s.line}
                     </small>
