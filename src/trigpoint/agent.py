@@ -188,7 +188,10 @@ class Tools:
         """Check a flow against the index and queue it for the Q&A panel as a card."""
         if not isinstance(steps, list) or not 2 <= len(steps) <= MAX_FLOW_STEPS:
             return json.dumps({"error": f"give 2 to {MAX_FLOW_STEPS} steps"})
-        steps = [s for s in steps if isinstance(s, dict) and isinstance(s.get("id"), str)]
+        bad = [i for i, s in enumerate(steps) if not (isinstance(s, dict) and isinstance(s.get("id"), str))]
+        if bad:
+            return json.dumps({"error": f"steps {bad} are not objects with a string id; nothing was shown: call "
+                                        "tp_show_flow again with every step as {\"id\": ..., \"note\": ...}"})
         unknown = []
         found = []
         for s in steps:

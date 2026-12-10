@@ -164,3 +164,21 @@ def test_a_flow_card_streams_where_the_agent_showed_it(project, monkeypatch):
     events = list(project.agent.ask("结账怎么走？"))
     assert [e["type"] for e in events] == ["flow", "text_delta", "done"]  # the card is the call: no work-log line
     assert [s["id"] for s in events[0]["steps"]] == ["shop.api.checkout", "shop.payments.gateway.charge"]
+
+
+def test_show_flow_refuses_malformed_steps(project):
+    import json
+
+    out = json.loads(project.agent.tools.call("tp_show_flow", {"title": "x", "steps": ["shop.api.checkout", FLOW[1], FLOW[2]]}))
+    assert "error" in out and "[0]" in out["error"]
+    assert project.agent.tools.take_flows() == []
+
+
+def test_a_hop_counts_nested_code_by_exact_prefix_only(project):
+    from trigpoint import graph
+
+    store = project.store
+    store.conn.execute("INSERT INTO edges (src, dst, kind, tier, count) VALUES "
+                       "('src/a.ts#Foo.run.inner', 'src/b.ts#go', 'calls', 'resolved', 1)")
+    assert graph.flow_hop(store, "src/a.ts#Foo.run", "src/b.ts#go") == {"kind": "call", "tier": "resolved"}
+    assert graph.flow_hop(store, "src/a.ts#foo.run", "src/b.ts#go") == {"kind": "none"}  # not the same name

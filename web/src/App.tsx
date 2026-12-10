@@ -19,7 +19,7 @@ import { Explorer } from "./Explorer";
 import { AskPanel } from "./Chat";
 import { Dock, usePinned } from "./Dock";
 import { Sidebar } from "./Icons";
-import { mapIdsForPath, pathForMapId } from "./changes";
+import { linkTarget, mapIdsForPath, pathForMapId } from "./changes";
 
 /** What the map is compared against: a branch, or a pull request's base. */
 interface Compare {
@@ -291,13 +291,7 @@ export function App() {
   /** Links in the Q&A: fly and select on the map, and leave the conversation on screen. */
   const chatLinks = useMemo(
     () => ({
-      linkTo: (text: string) => {
-        const id = text.trim().replace(/\(\)$/, "");
-        if (known.has(id)) return id;
-        // a file path, maybe with :line: the file's block on the map
-        const path = id.replace(/^\.\//, "").replace(/:\d+(-\d+)?$/, "");
-        return /[/.]/.test(path) && overview ? (mapIdsForPath(path, false, overview)[0] ?? null) : null;
-      },
+      linkTo: (text: string) => (overview ? linkTarget(text, known, overview) : null),
       onPick: (id: string) => {
         setSelected(id);
         fly(id);

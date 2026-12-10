@@ -247,15 +247,16 @@ def flow_hop(store: IndexStore, a: str, b: str) -> dict:
     """What the call graph says about one step of a flow, from ``a`` to ``b``.
 
     ``call``: ``a`` (or code nested in it) calls ``b``. ``return``: ``b`` calls ``a``, so the data
-    goes back to the caller. ``via``: one function calls both, which is how most pipelines chain
-    their steps. ``none``: static analysis sees no link; only the agent
+    goes back to the caller. ``via``: one function calls both (in which order, the
+    edges don't say), which is how most pipelines chain their steps. ``none``: static analysis sees no link; only the agent
     says so. ``tier`` is the weakest edge the hop rests on.
     """
     def best(src: str, dst: str) -> str | None:
         rows = store.query(
-            "SELECT tier FROM edges WHERE kind='calls' AND (src=? OR src LIKE ? ESCAPE '\\') "
-            "AND (dst=? OR dst LIKE ? ESCAPE '\\')",
-            (src, _nested(src), dst, _nested(dst)))
+            # a prefix compared exactly: LIKE ignores case, and Foo.x is not nested in foo
+            "SELECT tier FROM edges WHERE kind='calls' AND (src=? OR substr(src, 1, ?)=?) "
+            "AND (dst=? OR substr(dst, 1, ?)=?)",
+            (src, len(src) + 1, src + ".", dst, len(dst) + 1, dst + "."))
         return min((r["tier"] for r in rows), key=lambda t: _TIER_RANK.get(t, 9), default=None)
 
     if (tier := best(a, b)):
@@ -269,8 +270,3 @@ def flow_hop(store: IndexStore, a: str, b: str) -> dict:
         r = min(rows, key=lambda r: (_TIER_RANK.get(_weaker(r["ta"], r["tb"]), 9), r["via"]))
         return {"kind": "via", "via": r["via"], "tier": _weaker(r["ta"], r["tb"])}
     return {"kind": "none"}
-
-
-def _nested(sid: str) -> str:
-    """LIKE pattern for the functions and classes nested in ``sid``."""
-    return sid.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + ".%"
