@@ -80,12 +80,17 @@ conclude something the static edges do not show, label it clearly as your infere
 - Refer to code by its symbol id in backticks so the UI can link it: Python ids are dotted \
 (`pkg.module.Class.method`); JS/TS ids are the file path plus `#` (`src/api/client.ts#Client.get`); C/C++ ids are the file path \
 plus `#` and the C++ qualified name (`src/point.cpp#geo::Point::norm`).
+- When the user asks how data or a request flows through the code, or what the steps of a process are, \
+read the code first, then call tp_show_flow once with the steps in order. The user sees it as a card of \
+clickable steps just above your text, so don't list every step again: explain what matters, and say when \
+a hop rests on an ambiguous or inferred edge or on no static edge at all.
 - Be concise. Answer in the language the user writes in.
 
 Repository overview:
 {overview}"""
 
-TOOL_NAMES = agent_tools.READ_TOOL_NAMES
+TOOL_NAMES = agent_tools.QA_TOOL_NAMES
+MAX_FLOW_STEPS = 20
 
 AgentUnavailable = BackendUnavailable
 
@@ -117,6 +122,8 @@ class Tools:
     def __init__(self, store: IndexStore, root: Path):
         self.store = store
         self.root = root
+        self._flows: list[dict] = []  # checked flow cards, until the Q&A stream picks them up
+        self._flows_lock = threading.Lock()
 
     def call(self, name: str, args: dict) -> str:
         fn = getattr(self, name.removeprefix("tp_"), None)
@@ -176,6 +183,36 @@ class Tools:
         ov = graph.overview(self.store)
         return json.dumps({"depends_on": [e for e in ov["edges"] if e["source"] == module],
                            "used_by": [e for e in ov["edges"] if e["target"] == module]}, ensure_ascii=False)
+
+    def show_flow(self, title: str, steps: list) -> str:
+        """Check a flow against the index and queue it for the Q&A panel as a card."""
+        if not isinstance(steps, list) or not 2 <= len(steps) <= MAX_FLOW_STEPS:
+            return json.dumps({"error": f"give 2 to {MAX_FLOW_STEPS} steps"})
+        steps = [s for s in steps if isinstance(s, dict) and isinstance(s.get("id"), str)]
+        unknown = []
+        found = []
+        for s in steps:
+            sid = s["id"].strip().strip("`")
+            sym = self.store.symbol(sid)
+            if sym is None:
+                name = re.split(r"[.#:/]", sid)[-1]
+                unknown.append({"id": sid, "did_you_mean": [h["id"] for h in graph.search(self.store, name, limit=3)]})
+                continue
+            found.append({"id": sid, "note": str(s.get("note") or "").strip(), "name": sym["name"],
+                          "kind": sym["kind"], "file": sym["file"], "line": sym["line"]})
+        if unknown:
+            return json.dumps({"error": "unknown symbol ids: nothing was shown; call tp_show_flow again with ids "
+                                        "from the tp_* tools", "unknown": unknown}, ensure_ascii=False)
+        hops = [graph.flow_hop(self.store, a["id"], b["id"]) for a, b in zip(found, found[1:])]
+        with self._flows_lock:
+            self._flows.append({"type": "flow", "title": str(title).strip(), "steps": found, "hops": hops})
+        unverified = [f"{found[i]['id']} -> {found[i + 1]['id']}" for i, h in enumerate(hops) if h["kind"] == "none"]
+        return json.dumps({"shown": True, "hops": hops, "no_static_edge": unverified}, ensure_ascii=False)
+
+    def take_flows(self) -> list[dict]:
+        with self._flows_lock:
+            flows, self._flows = self._flows, []
+        return flows
 
     def overview_text(self) -> str:
         s = self.store.summary()
@@ -257,7 +294,7 @@ class Agent:
             # model and effort: what the user picked for this backend
             # in the repository, with the user's own instructions for the agent (CLAUDE.md, AGENTS.md,
             # memory, skills): it answers the way their team works; its tools stay read-only
-            self._session = self.backend.open_session(system=system, tools=agent_tools.READ_TOOL_NAMES,
+            self._session = self.backend.open_session(system=system, tools=TOOL_NAMES,
                                                       cwd=self.root, callback=callback, user_context=True)
         return self._session
 
@@ -309,10 +346,15 @@ class Agent:
                 yield {"type": "error", "message": str(e)}
                 return
             message = f"{focus_note(focus)}{question}"
+            self.tools.take_flows()  # none left from an answer that was stopped
             for ev in session.prompt(message, timeout=RUN_TIMEOUT):
+                # a flow the agent showed: its card goes where the call was, as soon as it is checked
+                yield from self.tools.take_flows()
                 if ev["type"] in ("usage", "tool_end"):
                     continue  # the Q&A panel shows calls as they start
                 if ev["type"] == "tool":
+                    if ev["name"] == agent_tools.SHOW_FLOW:
+                        continue  # the card is the call
                     ev = {"type": "tool", "name": ev["name"], "input": ev["input"]}
                 yield ev
         finally:

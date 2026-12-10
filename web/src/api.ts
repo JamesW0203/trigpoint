@@ -320,8 +320,30 @@ export interface SearchHit {
   line: number;
 }
 
+/** One step of a flow the agent showed: a symbol in the index, checked by the server. */
+export interface FlowStep {
+  id: string;
+  note: string;
+  name: string;
+  kind: string;
+  file: string;
+  line: number;
+}
+/** How the call graph links two steps: a calls b, b calls a (the data goes back), one function
+ * calls both, or nothing static analysis sees. */
+export type FlowHop =
+  | { kind: "call" | "return"; tier: Tier }
+  | { kind: "via"; via: string; tier: Tier }
+  | { kind: "none" };
+export interface Flow {
+  title: string;
+  steps: FlowStep[];
+  hops: FlowHop[];
+}
+
 export type AgentEvent =
   | { type: "tool"; name: string; input: Record<string, unknown> }
+  | ({ type: "flow" } & Flow)
   | { type: "text_delta"; delta: string }
   | { type: "status"; text: string }
   | { type: "done"; aborted?: boolean }

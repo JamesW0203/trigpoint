@@ -111,3 +111,56 @@ def test_stop_ends_the_answer_and_keeps_the_conversation(project):
     after = list(project.agent.ask("再说说"))
     assert after[-1] == {"type": "done", "aborted": False}
     assert project.agent._session.proc.proc.pid == pid  # same conversation
+
+
+FLOW = [{"id": "shop.api.checkout", "note": "takes the cart"}, {"id": "shop.payments.gateway.charge", "note": "charges"},
+        {"id": "shop.payments.fees.compute", "note": "adds the fee"}, {"id": "shop.payments.gateway.record", "note": "logs"},
+        {"id": "shop.models.Base.validate", "note": "unrelated"}]
+
+
+def test_show_flow_checks_ids_and_every_hop(project):
+    import json
+
+    out = json.loads(project.agent.tools.call("tp_show_flow", {"title": "结账", "steps": FLOW}))
+    assert out["shown"] and out["no_static_edge"] == ["shop.payments.gateway.record -> shop.models.Base.validate"]
+    card, = project.agent.tools.take_flows()
+    assert card["title"] == "结账" and [s["name"] for s in card["steps"]] == ["checkout", "charge", "compute", "record", "validate"]
+    assert card["steps"][1]["file"] == "shop/payments/gateway.py" and card["steps"][1]["line"] == 7
+    assert card["hops"] == [
+        {"kind": "call", "tier": "resolved"},  # checkout calls charge
+        {"kind": "call", "tier": "resolved"},  # charge calls compute
+        {"kind": "via", "via": "shop.payments.gateway.charge", "tier": "resolved"},  # charge calls both
+        {"kind": "none"},
+    ]
+    assert json.loads(project.agent.tools.call("tp_show_flow", {"title": "x", "steps": FLOW[2:0:-1]}))["hops"] == [
+        {"kind": "return", "tier": "resolved"}]  # compute returns to charge
+    assert project.agent.tools.take_flows()[0]["hops"] == [{"kind": "return", "tier": "resolved"}]
+
+
+def test_show_flow_turns_unknown_ids_back_and_shows_nothing(project):
+    import json
+
+    out = json.loads(project.agent.tools.call("tp_show_flow", {"title": "x", "steps": [
+        {"id": "shop.api.checkout", "note": "a"}, {"id": "shop.gateway.charge", "note": "b"}]}))
+    assert out["unknown"] == [{"id": "shop.gateway.charge", "did_you_mean": ["shop.payments.gateway.charge"]}]
+    assert "error" in json.loads(project.agent.tools.call("tp_show_flow", {"title": "x", "steps": FLOW[:1]}))
+    assert project.agent.tools.take_flows() == []
+
+
+def test_a_flow_card_streams_where_the_agent_showed_it(project, monkeypatch):
+    config.grant_consent(project.root)
+    list(project.agent.ask("hi"))  # opens the session
+    session = project.agent._session
+    tools = project.agent.tools
+
+    def prompt(message, timeout):
+        yield {"type": "tool", "id": "f", "name": "tp_show_flow", "input": {"title": "t", "steps": FLOW[:2]}}
+        tools.call("tp_show_flow", {"title": "t", "steps": FLOW[:2]})  # the backend's plugin calls back
+        yield {"type": "tool_end", "id": "f", "name": "tp_show_flow", "ok": True, "answer": None}
+        yield {"type": "text_delta", "delta": "先 checkout"}
+        yield {"type": "done", "aborted": False}
+
+    monkeypatch.setattr(session, "prompt", prompt)
+    events = list(project.agent.ask("结账怎么走？"))
+    assert [e["type"] for e in events] == ["flow", "text_delta", "done"]  # the card is the call: no work-log line
+    assert [s["id"] for s in events[0]["steps"]] == ["shop.api.checkout", "shop.payments.gateway.charge"]

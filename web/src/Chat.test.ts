@@ -32,3 +32,21 @@ describe("the conversation", () => {
     expect(duration(65000)).toBe("1 分 5 秒");
   });
 });
+
+describe("flow cards", () => {
+  it("puts a flow the agent showed in place, between the work log and the answer", () => {
+    const flow = {
+      title: "结账",
+      steps: [
+        { id: "shop.api.checkout", note: "a", name: "checkout", kind: "function", file: "shop/api.py", line: 5 },
+        { id: "shop.payments.gateway.charge", note: "b", name: "charge", kind: "function", file: "shop/payments/gateway.py", line: 7 },
+      ],
+      hops: [{ kind: "call" as const, tier: "resolved" as const }],
+    };
+    const items = itemsOf(
+      run({ type: "tool", name: "tp_get_symbol", input: { qualname: "a.b" } }, { type: "flow", ...flow }, { type: "text_delta", delta: "answer" }, { type: "done" }),
+    );
+    expect(items.map((i) => i.kind)).toEqual(["work", "flow", "text"]);
+    expect(items[1]).toEqual({ kind: "flow", flow });
+  });
+});
