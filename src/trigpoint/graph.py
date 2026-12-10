@@ -229,12 +229,12 @@ def file_links(store: IndexStore, file: str) -> list[dict]:
     if not mods:
         return []
     marks = ",".join("?" * len(mods))
-    sites = store.query(f"SELECT module, line, col, name, tier, targets FROM call_sites WHERE module IN ({marks}) "
+    sites = store.query(f"SELECT caller, line, col, name, tier, targets FROM call_sites WHERE module IN ({marks}) "
                         "AND tier != 'external' ORDER BY line, col", tuple(mods))
     ai = [{**r, "note": json.loads(r["note"] or "{}")} for r in store.query(
         f"SELECT src, dst, line, note FROM edges WHERE source='ai' AND json_extract(note, '$.module') IN ({marks})",
         tuple(mods))]
-    picks = {(r["line"], r["note"].get("name")): r["dst"] for r in ai if r["note"].get("type") == "pick"}
+    picks = {(r["src"], r["line"], r["note"].get("name")): r["dst"] for r in ai if r["note"].get("type") == "pick"}
     by_name: dict[str, list[str]] = {}
     for name in {s["name"] for s in sites if s["tier"] == "unresolved" and s["name"]}:
         by_name[name] = [r["id"] for r in store.query(
@@ -242,7 +242,7 @@ def file_links(store: IndexStore, file: str) -> list[dict]:
     raw = []
     for s in sites:
         ids = [t for t in (s["targets"] or "").split("\n") if t] if s["tier"] != "unresolved" else by_name.get(s["name"], [])
-        pick = picks.get((s["line"], s["name"]))
+        pick = picks.get((s["caller"], s["line"], s["name"]))
         # an unresolved site's pick need not be among the names listed; a re-tiered one may be stale
         if pick in ids or (pick and s["tier"] == "unresolved"):
             ids = [pick] + [t for t in ids if t != pick]
@@ -268,23 +268,30 @@ def short_name(sid: str) -> str:
 
 def callers_of(store: IndexStore, sid: str) -> list[dict]:
     """Every call site that may lead to this symbol: where it is and in which definition, for
-    "who calls this" on the code level. The AI layer's inferred references are included."""
+    "who calls this" on the code level. Calls of its name too common to resolve (``unresolved``)
+    are listed as such; the AI layer's inferred references are included."""
     rows = store.query(
-        "SELECT c.module, c.caller, c.line, c.name, c.tier, m.file FROM call_sites c "
-        "JOIN symbols m ON m.id = c.module "
-        "WHERE c.tier IN ('resolved', 'ambiguous') AND instr(char(10) || c.targets || char(10), char(10) || ? || char(10)) "
-        "ORDER BY m.file, c.line", (sid,))
-    out = [{"caller": r["caller"], "file": r["file"], "line": r["line"], "tier": r["tier"]} for r in rows]
-    at = {(x["file"], x["line"]): x for x in out}
+        "SELECT c.caller, c.line, c.tier, m.file FROM call_sites c JOIN symbols m ON m.id = c.module "
+        "WHERE (c.tier IN ('resolved', 'ambiguous') AND instr(char(10) || c.targets || char(10), char(10) || ? || char(10))) "
+        "OR (c.tier = 'unresolved' AND c.name = ?) ORDER BY m.file, c.line", (sid, short_name(sid)))
+    out: list[dict] = []
+    at: dict[tuple, dict] = {}
+    for r in rows:  # one entry per call, however many calls of it share a line
+        key = (r["caller"], r["file"], r["line"])
+        if key not in at:
+            at[key] = {"caller": r["caller"], "file": r["file"], "line": r["line"], "tier": r["tier"]}
+            out.append(at[key])
     for r in store.query("SELECT src, line, note FROM edges WHERE source='ai' AND dst=? ORDER BY line", (sid,)):
         note = json.loads(r["note"] or "{}")
         file = note.get("file") or (store.symbol(note.get("module", "")) or {}).get("file")
         if not file:
             continue
-        if (file, r["line"]) in at:  # the AI picked this among a static call's candidates: one call, AI's pick
-            at[(file, r["line"])]["tier"] = "inferred"
+        key = (r["src"], file, r["line"])
+        if key in at:  # the AI picked this among a static call's candidates: one call, AI's pick
+            at[key]["tier"] = "inferred"
         else:
-            out.append({"caller": r["src"], "file": file, "line": r["line"], "tier": "inferred"})
+            at[key] = {"caller": r["src"], "file": file, "line": r["line"], "tier": "inferred"}
+            out.append(at[key])
     names = _targets(store, {x["caller"] for x in out})
     for x in out:
         c = names.get(x["caller"])

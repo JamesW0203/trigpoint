@@ -297,7 +297,8 @@ export interface CallerSite {
   caller_name: string;
   file: string;
   line: number;
-  tier: Tier;
+  /** unresolved: a call of its name too common for static analysis to say where it goes */
+  tier: Tier | "unresolved";
 }
 
 export interface SymbolRow {

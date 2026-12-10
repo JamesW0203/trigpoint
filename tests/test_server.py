@@ -76,6 +76,22 @@ def test_short_name_and_line_breaks(tmp_path):
     assert graph.read_source(tmp_path, "f.py", 3, 3) == "b = 2"
 
 
+def test_unresolved_calls_link_by_name(sample_root):
+    from trigpoint.indexer.model import CallSite
+    project = Project(sample_root)
+    project.ensure_index()
+    # a call too common to resolve, twice on one line: listed under every definition of its name
+    sites = project.store.call_sites() + [CallSite("shop.api", "shop.api.checkout", 8, 4, "record", "unresolved", []),
+                                          CallSite("shop.api", "shop.api.checkout", 8, 20, "record", "unresolved", [])]
+    project.store.replace_calls(sites)
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    unresolved = [x for x in c.get("/api/source/shop/api.py").json()["links"] if x["tier"] == "unresolved"]
+    assert len(unresolved) == 2
+    assert {t["id"] for t in unresolved[0]["targets"]} == {"shop.payments.fees.Refund.record", "shop.payments.gateway.record"}
+    callers = c.get("/api/callers/shop.payments.gateway.record").json()
+    assert [(x["file"], x["line"]) for x in callers if x["file"] == "shop/api.py"] == [("shop/api.py", 8)]  # one entry per line
+
+
 def test_code_links_follow_ai_picks(sample_root):
     project = Project(sample_root)
     project.ensure_index()

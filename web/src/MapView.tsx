@@ -464,7 +464,7 @@ interface Jump {
 const toJump = (x: LinkTarget): Jump => ({ id: x.id, line: x.line, label: x.name, where: `${x.file}:${x.line}`, tag: x.ai ? "AI" : undefined });
 const fromCaller = (c: CallerSite): Jump => ({
   id: c.caller, line: c.line, label: c.caller_name, where: `${c.file}:${c.line}`,
-  tag: c.tier === "inferred" ? "AI" : c.tier === "ambiguous" ? "?" : undefined,
+  tag: c.tier === "inferred" ? "AI" : c.tier === "resolved" ? undefined : "?",
 });
 
 const FADE_MS = 360;
