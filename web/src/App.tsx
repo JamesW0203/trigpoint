@@ -386,7 +386,7 @@ export function App() {
       </header>
 
       <main>
-        <Dock side="left" name="files" range={FILES_WIDTH} pinned={leftPinned}>
+        <Dock side="left" name="files" label={t("文件栏", "File sidebar")} range={FILES_WIDTH} pinned={leftPinned}>
           <Explorer
             workspace={workspace}
             comparison={overview?.comparison}
@@ -446,7 +446,7 @@ export function App() {
           </div>
         </div>
 
-        <Dock side="right" name="side" range={SIDE_WIDTH} pinned={rightPinned} reveal={asked}>
+        <Dock side="right" name="side" label={t("详情和问答栏", "Details and Ask sidebar")} range={SIDE_WIDTH} pinned={rightPinned} reveal={asked}>
           <aside>
             <div className="tabs">
               <button className={tab === "detail" ? "on" : ""} onClick={() => setTab("detail")}>

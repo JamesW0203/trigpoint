@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampWidth, resized } from "./Dock";
+import { clampWidth, dragWidth, resized } from "./Dock";
 
 const range = { initial: 420, min: 320, share: 0.45 };
 
@@ -24,5 +24,14 @@ describe("resizing", () => {
   it("stores the clamped width otherwise", () => {
     expect(resized(420, 500, range, 2000)).toBe(500);
     expect(resized(420, 5000, range, 2000)).toBe(900);
+  });
+});
+
+describe("dragging the edge", () => {
+  it("grows the left panel to the right and the right panel to the left", () => {
+    expect(dragWidth("left", 264, 40)).toBe(304);
+    expect(dragWidth("left", 264, -40)).toBe(224);
+    expect(dragWidth("right", 420, -40)).toBe(460);
+    expect(dragWidth("right", 420, 40)).toBe(380);
   });
 });

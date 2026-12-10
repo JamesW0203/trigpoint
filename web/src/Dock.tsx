@@ -92,6 +92,9 @@ export function resized(shown: number, wanted: number, range: WidthRange, window
   return next === shown ? null : next;
 }
 
+/** the width a drag asks for: the left panel's edge moves right to grow it, the right one's left */
+export const dragWidth = (side: "left" | "right", from: number, dx: number) => from + (side === "left" ? dx : -dx);
+
 /** a panel's width, remembered per panel */
 export function useWidth(name: string, range: WidthRange): [number, (w: number) => void] {
   const key = `trigpoint.width.${name}`;
@@ -107,51 +110,69 @@ export function useWidth(name: string, range: WidthRange): [number, (w: number) 
   return [width, set];
 }
 
-/** The drag handle on a panel's inner edge. Dragging sets the width live; a double click goes
- * back to the default; with the focus on it, the arrow keys nudge it. */
-function Edge({ side, width, range, onResize }: { side: "left" | "right"; width: number; range: WidthRange; onResize: (w: number) => void }) {
-  const drag = useRef<{ x: number; w: number }>(undefined);
-  const fit = (w: number) => {
-    const next = resized(width, w, range, window.innerWidth);
-    if (next !== null) onResize(next);
+/** The drag handle on a panel's inner edge. Dragging shows the width live (`onDrag`) and stores it
+ * on release (`onResize`); a double click goes back to the default; with the focus on it (a click
+ * or Tab), the arrow keys nudge it. */
+function Edge({
+  side,
+  label,
+  width,
+  range,
+  onDrag,
+  onResize,
+}: {
+  side: "left" | "right";
+  label: string;
+  width: number;
+  range: WidthRange;
+  onDrag: (w: number | null) => void;
+  onResize: (w: number) => void;
+}) {
+  const drag = useRef<{ x: number; from: number; to: number | null }>(undefined);
+  const end = () => {
+    const d = drag.current;
+    drag.current = undefined;
+    document.body.classList.remove("resizing");
+    if (d?.to != null) onResize(d.to);
+    onDrag(null);
   };
-  const grow = side === "left" ? 1 : -1; // the left panel's edge moves right to grow it
   return (
     <div
       className="dock-edge"
       role="separator"
       aria-orientation="vertical"
-      aria-label={t("拖动调整宽度，双击恢复默认", "Drag to resize, double-click to reset")}
+      aria-label={t(`调整${label}宽度：拖动，或用左右方向键；双击恢复默认`, `Resize the ${label.toLowerCase()}: drag, or use the arrow keys; double-click to reset`)}
       aria-valuenow={width}
       aria-valuemin={range.min}
       aria-valuemax={Math.max(range.min, Math.floor(window.innerWidth * range.share))}
       tabIndex={0}
-      onPointerDown={(e: PointerEvent) => {
+      onPointerDown={(e: PointerEvent<HTMLDivElement>) => {
         if (e.button !== 0) return;
-        e.preventDefault();
+        e.preventDefault(); // no text selection; it also stops the focus, so take it here
+        e.currentTarget.focus();
         // captured, the pointer stays "in" the panel while dragging past its edge, so a slid-out
         // panel doesn't tuck itself away mid-drag
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { x: e.clientX, w: width };
+        drag.current = { x: e.clientX, from: width, to: null };
         document.body.classList.add("resizing");
       }}
       onPointerMove={(e: PointerEvent) => {
-        if (drag.current) fit(drag.current.w + grow * (e.clientX - drag.current.x));
+        const d = drag.current;
+        if (!d) return;
+        const next = resized(width, dragWidth(side, d.from, e.clientX - d.x), range, window.innerWidth);
+        if (next === null) return;
+        d.to = next;
+        onDrag(next);
       }}
-      onPointerUp={() => {
-        drag.current = undefined;
-        document.body.classList.remove("resizing");
-      }}
-      onLostPointerCapture={() => {
-        drag.current = undefined;
-        document.body.classList.remove("resizing");
-      }}
+      onPointerUp={end}
+      onLostPointerCapture={() => drag.current && end()}
       onDoubleClick={() => onResize(range.initial)} // the default isn't stored; Dock fits it to the window
       onKeyDown={(e: KeyboardEvent) => {
-        const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-        if (!d) return;
+        const dx = e.key === "ArrowRight" ? KEY_STEP : e.key === "ArrowLeft" ? -KEY_STEP : 0;
+        if (!dx) return;
         e.preventDefault();
-        fit(width + d * grow * KEY_STEP);
+        const next = resized(width, dragWidth(side, width, dx), range, window.innerWidth);
+        if (next !== null) onResize(next);
       }}
     />
   );
@@ -159,10 +180,11 @@ function Edge({ side, width, range, onResize }: { side: "left" | "right"; width:
 
 /** A sidebar: in the layout when pinned; tucked, a rail at the edge it slides out from. Both ways
  * render the same tree, so pinning or tucking keeps what the panel holds (a conversation). `name`
- * keys the remembered width. */
+ * keys the remembered width; `label` names the panel for screen readers. */
 export function Dock({
   side,
   name,
+  label,
   range,
   pinned,
   reveal,
@@ -170,6 +192,7 @@ export function Dock({
 }: {
   side: "left" | "right";
   name: string;
+  label: string;
   range: WidthRange;
   pinned: boolean;
   reveal?: unknown;
@@ -177,6 +200,7 @@ export function Dock({
 }) {
   const { open, handlers } = useAutoHide(!pinned, reveal);
   const [width, setWidth] = useWidth(name, range);
+  const [dragged, setDragged] = useState<number | null>(null); // shown while dragging, stored on release
   const [windowWidth, setWindowWidth] = useState(() => (typeof window === "undefined" ? Infinity : window.innerWidth));
   useEffect(() => {
     const onResize = () => setWindowWidth(window.innerWidth);
@@ -184,7 +208,7 @@ export function Dock({
     return () => window.removeEventListener("resize", onResize);
   }, []);
   // a width saved on a wider window still leaves the map its share here
-  const shown = clampWidth(width, range, windowWidth);
+  const shown = clampWidth(dragged ?? width, range, windowWidth);
   return (
     <div className={`dock dock-${side} ${pinned ? "pinned" : "tucked"} ${open ? "open" : ""}`} {...(pinned ? {} : handlers)}>
       <div className="dock-rail" aria-hidden>
@@ -192,7 +216,7 @@ export function Dock({
       </div>
       <div className="dock-panel" style={{ width: shown }}>
         {children}
-        <Edge side={side} width={shown} range={range} onResize={setWidth} />
+        <Edge side={side} label={label} width={shown} range={range} onDrag={setDragged} onResize={setWidth} />
       </div>
     </div>
   );

@@ -119,7 +119,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidd
 .dock-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; transition: background .15s; }
 .dock-edge:hover::after, .dock-edge:focus-visible::after, body.resizing .dock-edge::after { left: 2px; width: 3px; background: var(--accent); }
 body.resizing { cursor: col-resize; user-select: none; }
-body.resizing .dock-panel { transition: none; }
+body.resizing .dock.tucked .dock-panel { transition: none; }
 body.resizing .map { pointer-events: none; }
 .dock.tucked .dock-panel { position: absolute; top: 0; bottom: 0; transition: transform .2s ease, box-shadow .2s; }
 .dock-left.tucked .dock-panel { left: 0; transform: translateX(-100%); }
