@@ -1,5 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { highlight } from "./highlight";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { t } from "./i18n";
 import { Drafts } from "./drafts";
 import { enter, tab, unitOf, type Edit } from "./indent";
@@ -70,16 +69,19 @@ export function EditStatus({ dirty, state }: { dirty: boolean; state: SaveState 
   return null;
 }
 
-export function CodeEditor({ text, lang, busy, onChange, onSave }: {
+export function CodeEditor({ text, html, busy, preRef, onChange, onSave, onLink }: {
   text: string;
-  lang: string;
+  /** the text highlighted, with its links (as the code level draws it) */
+  html: string;
   /** saving: the text waits for the saved code to come back */
   busy: boolean;
+  preRef?: Ref<HTMLPreElement>;
   onChange: (v: string) => void;
   onSave: () => void;
+  /** ⌘/Ctrl-click: follow the link under the pointer; true if there was one */
+  onLink: (e: { target: EventTarget | null; clientX: number; clientY: number }) => boolean;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
-  const html = useMemo(() => highlight(text, lang), [text, lang]);
   // through the browser's own editing command, so ⌘Z undoes it like typing
   const apply = (el: HTMLTextAreaElement, e: Edit) => {
     el.setSelectionRange(e.from, e.to);
@@ -104,7 +106,7 @@ export function CodeEditor({ text, lang, busy, onChange, onSave }: {
   return (
     <div className="code-edit nodrag">
       {/* the extra line break gives a last empty line its height */}
-      <pre className="code-text" aria-hidden dangerouslySetInnerHTML={{ __html: html + "\n" }} />
+      <pre ref={preRef} className="code-text" aria-hidden dangerouslySetInnerHTML={{ __html: html + "\n" }} />
       <textarea
         ref={ref}
         className="code-input"
@@ -117,6 +119,15 @@ export function CodeEditor({ text, lang, busy, onChange, onSave }: {
         readOnly={busy}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
+        // as in an editor, a plain click places the cursor and ⌘/Ctrl-click follows a call
+        onMouseDown={(e) => {
+          if (!(e.metaKey || e.ctrlKey)) return;
+          const under = document.elementsFromPoint(e.clientX, e.clientY).find((el) => el.closest("[data-link]"));
+          if (under && onLink({ target: under, clientX: e.clientX, clientY: e.clientY })) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
       />
     </div>
   );

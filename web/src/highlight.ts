@@ -4,7 +4,10 @@ const KW = new Set("const let var function class new typeof instanceof interface
 const RE_PY = /(#[^\n]*)|("""[\s\S]*?"""|'''[\s\S]*?'''|[rbfu]?"(?:\\.|[^"\\\n])*"|[rbfu]?'(?:\\.|[^'\\\n])*')|(\b\d[\d_.]*\b)|([A-Za-z_]\w*)|(@\w+)/g;
 const RE_C = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|(\b\d[\d_.]*\b)|([A-Za-z_$][\w$]*)|(@\w+|#\s*\w+)/g;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-export function highlight(text: string, lang: string) {
+/** Colour code as HTML. `links` turns the names that start at these offsets of `text` into links:
+ * the value is the link's index, put on the token as `data-link`, with `title` as its tooltip; an
+ * AI-made link is marked `tk-ai`. */
+export function highlight(text: string, lang: string, links?: Map<number, { index: number; title: string; ai?: boolean }>) {
   const re = lang === "python" ? RE_PY : RE_C;
   re.lastIndex = 0;
   let out = "";
@@ -22,7 +25,10 @@ export function highlight(text: string, lang: string) {
       const w = m[4];
       const call = /^\s*\(/.test(text.slice(last, last + 40));
       const cls = CTL.has(w) ? "tk-ctl" : KW.has(w) ? "tk-kw" : call ? "tk-fn" : /^[A-Z]/.test(w) ? "tk-type" : "tk-var";
-      out += `<span class="${cls}">${t}</span>`;
+      const link = links?.get(m.index);
+      out += link
+        ? `<span class="${cls} tk-link${link.ai ? " tk-ai" : ""}" data-link="${link.index}" title="${esc(link.title)}">${t}</span>`
+        : `<span class="${cls}">${t}</span>`;
     }
   }
   return out + esc(text.slice(last));

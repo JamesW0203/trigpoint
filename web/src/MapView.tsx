@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Background,
   Controls,
@@ -17,9 +17,10 @@ import {
   useStore,
   useStoreApi,
 } from "@xyflow/react";
-import { api, type AiNoteRow, type ChangeStatus, type ModuleNode, type Overview, type SymbolRow, type Tier } from "./api";
+import { api, type AiNoteRow, type CallerSite, type ChangeStatus, type LinkTarget, type ModuleNode, type Overview, type SourceFile, type SymbolRow, type Tier } from "./api";
 import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
+import { CODE_PAD, landingIn, placeLinks, type Def, type LinkSpot } from "./links";
 import { t, useLang } from "./i18n";
 import { appId, buildGeo, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
@@ -196,47 +197,43 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
 
 /* ---- the code level ------------------------------------------------------- */
 
-/** File texts for the code level, for the index the map was drawn from: a new index (files
- * changed, re-indexed) starts a new cache. A failed load is dropped from the cache, so the file
+/** File texts and their links for the code level, for the map they were drawn on: a new map
+ * (re-indexed, or calls re-resolved) starts a new cache. A failed load is dropped from the cache, so the file
  * loads again the next time a block of it is drawn. */
-let sources = { indexedAt: 0, files: new Map<string, Promise<string>>() };
-function sourceOf(file: string, indexedAt: number) {
-  if (sources.indexedAt !== indexedAt) sources = { indexedAt, files: new Map() };
+let sources = { rev: 0, files: new Map<string, Promise<SourceFile>>() };
+/** One per map loaded: the links in a file change without a re-index (the precise pass, AI notes). */
+let mapRevs = 0;
+function sourceOf(file: string, rev: number) {
+  if (sources.rev !== rev) sources = { rev, files: new Map() };
   const cache = sources.files;
   let p = cache.get(file);
   if (!p) {
-    p = api.source(file).then((r) => r.text);
+    p = api.source(file);
     p.catch(() => cache.delete(file));
     cache.set(file, p);
   }
   return p;
 }
-/** A block was saved: the server re-indexed and sent the file's new text, so the code level has it
- * at once for the new index instead of loading it again. */
-function savedSource(file: string, text: string, indexedAt: number) {
-  if (sources.indexedAt !== indexedAt) sources = { indexedAt, files: new Map() };
-  sources.files.set(file, Promise.resolve(text));
-}
-/** A file's text: null while loading, false when it could not be loaded. A new index of the same
- * file keeps the old text until the new one is in, so a card being edited is not torn down (and
- * its text box does not lose the cursor) when the map reloads after a save. */
-function useFileText(file: string | undefined, indexedAt: number) {
-  // `at`: the index the text is from (it lags `indexedAt` while the new one loads)
-  const [got, setGot] = useState<{ text: string | null | false; at: number }>({ text: null, at: 0 });
+/** A file's text and the calls in it: null while loading, false when it could not be loaded. A new
+ * map of the same file keeps what it had until the new one is in, so a card being edited is not torn
+ * down (and its text box does not lose the cursor) when the map reloads after a save. `at`: the index
+ * the shown text is from (it lags the map's while the new one loads). */
+function useFile(file: string | undefined, rev: number, indexedAt: number) {
+  const [got, setGot] = useState<{ src: SourceFile | null | false; at: number }>({ src: null, at: 0 });
   const shownFile = useRef(file);
   useEffect(() => {
     if (!file) return;
     let live = true;
-    if (shownFile.current !== file) setGot({ text: null, at: 0 });
+    if (shownFile.current !== file) setGot({ src: null, at: 0 });
     shownFile.current = file;
-    sourceOf(file, indexedAt).then(
-      (text) => live && setGot({ text, at: indexedAt }),
-      () => live && setGot({ text: false, at: indexedAt }),
+    sourceOf(file, rev).then(
+      (src) => live && setGot({ src, at: indexedAt }),
+      () => live && setGot({ src: false, at: indexedAt }),
     );
     return () => {
       live = false;
     };
-  }, [file, indexedAt]);
+  }, [file, rev, indexedAt]);
   return got;
 }
 
@@ -244,15 +241,15 @@ function useFileText(file: string | undefined, indexedAt: number) {
 function useBlockLines(data: MapData) {
   // zoomed so far out that a line of code is under 1.5px: draw no code (a locked level may get here)
   const legible = useStore((st) => st.transform[2] * LINE >= 1.5);
-  const { text, at } = useFileText(legible ? (data.fileOf as string | undefined) : undefined, data.indexedAt as number);
+  const { src, at } = useFile(legible ? (data.fileOf as string | undefined) : undefined, data.rev as number, data.indexedAt as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
   // a card loaded before zooming out draws no code either
   const lines = useMemo(
-    () => (!legible ? null : typeof text === "string" ? text.split("\n").slice(start - 1, end) : text),
-    [legible, text, start, end],
+    () => (!legible ? null : src ? src.text.split("\n").slice(start - 1, end) : src),
+    [legible, src, start, end],
   );
-  return { start, end, lines, legible, textAt: at };
+  return { start, end, lines, legible, links: src ? src.links : null, textAt: at };
 }
 
 /** The function level: each class or function is a class-diagram box; under its name, its code
@@ -293,14 +290,41 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
 /** The code level: an editor-like card per block, its real code at the map's scale. The one
  * selected card is an editor: its text takes the mouse (select, type), its tab drags the card. */
 const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
-  useLang();
+  const lang = useLang();
   const { g, dim, moved } = data;
   const k = kindOf(g);
   const file = data.fileOf as string | undefined;
-  const { start, end, lines, legible, textAt } = useBlockLines(data);
+  const { start, end, lines, legible, links, textAt } = useBlockLines(data);
   const ed = useCodeEdit(g.id, file, start, end, legible && Array.isArray(lines) && data.change !== "deleted" ? lines : null, textAt);
   const shown = ed.text === null ? null : ed.text.split("\n");
-  const html = useMemo(() => (ed.text !== null && !ed.editable ? highlight(ed.text, (data.lang as string) ?? "") : ""), [ed.text, ed.editable, data.lang]);
+  const nav = useContext(CodeNav);
+  // calls lead to their definitions, and a definition's own name to who calls it (on the code as
+  // it is in the file: not on an unsaved edit, whose lines the index has not seen)
+  const placed = useMemo(() => {
+    if (!lines || !links || ed.dirty) return null;
+    const defs: Def[] = [...(g.sym ? [g.sym] : []), ...(data.members ?? [])];
+    return placeLinks(lines, start, links, defs);
+  }, [lines, links, ed.dirty, start, g.sym, data.members, lang]); // eslint-disable-line react-hooks/exhaustive-deps -- lang: the titles
+  const html = useMemo(
+    () => (ed.text !== null ? highlight(ed.text, (data.lang as string) ?? "", placed?.marks) : ""),
+    [ed.text, data.lang, placed],
+  );
+  const follow = (target: EventTarget | null, x: number, y: number) => {
+    const el = target instanceof Element ? target.closest("[data-link]") : null;
+    const spot = el && placed?.spots[Number(el.getAttribute("data-link"))];
+    if (!spot) return false;
+    nav.follow(spot, x, y);
+    return true;
+  };
+  // arriving here from a link: scroll the line into the card and light it up
+  const textRef = useRef<HTMLPreElement>(null);
+  const land = nav.landing?.block === g.id ? nav.landing : null;
+  const landAt = land ? Math.max(0, Math.min(land.line, end) - start) : -1;
+  useEffect(() => {
+    const body = textRef.current?.closest(".code-body");
+    if (!land || !body) return;
+    body.scrollTop = landingIn(landAt, g.h, end - start + 1).scrollTop;
+  }, [land?.seq, !!shown]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${ed.editable ? " editing" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
       <div className="code-tab">
@@ -311,10 +335,26 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
       </div>
       <Scroll className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
+        {land && shown && <div key={land.seq} className="code-land" style={{ top: CODE_PAD + landAt * LINE }} />}
         {ed.editable ? (
-          <CodeEditor text={ed.text!} lang={(data.lang as string) ?? ""} busy={ed.busy} onChange={ed.setText} onSave={ed.submit} />
+          <CodeEditor
+            preRef={textRef}
+            text={ed.text!}
+            html={html}
+            busy={ed.busy}
+            onChange={ed.setText}
+            onSave={ed.submit}
+            onLink={(e) => follow(e.target, e.clientX, e.clientY)}
+          />
         ) : shown ? (
-          <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} />
+          <pre
+            ref={textRef}
+            className="code-text"
+            dangerouslySetInnerHTML={{ __html: html }}
+            onClick={(e) => {
+              if (follow(e.target, e.clientX, e.clientY)) e.stopPropagation(); // a link is not a click on the card: it doesn't select it
+            }}
+          />
         ) : (
           <pre className="code-text muted">
             {!legible
@@ -333,6 +373,18 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
 });
 
 const nodeTypes = { frame: Frame, item: Item, block: Block, code: Code };
+
+/** Where a link landed: the block and the line to show in it (seq repeats a landing). */
+interface Landing {
+  block: string;
+  line: number;
+  seq: number;
+}
+/** What the code cards need from the map to follow links. */
+const CodeNav = createContext<{ landing: Landing | null; follow: (spot: LinkSpot, x: number, y: number) => void }>({
+  landing: null,
+  follow: () => {},
+});
 
 /* ------------------------------------------------------------------------- */
 /* edges                                                                      */
@@ -423,7 +475,24 @@ interface Menu {
   x: number;
   y: number;
   ids: string[]; // empty: the menu of the empty canvas
+  /** instead of block actions: places a link can lead to, under a heading */
+  jumps?: { title: string; items: Jump[] };
 }
+
+/** A place a link leads to: a definition, or a call site of one. */
+interface Jump {
+  id: string;
+  line: number;
+  label: string;
+  where: string;
+  tag?: string;
+}
+
+const toJump = (x: LinkTarget): Jump => ({ id: x.id, line: x.line, label: x.name, where: `${x.file}:${x.line}`, tag: x.ai ? "AI" : undefined });
+const fromCaller = (c: CallerSite): Jump => ({
+  id: c.caller, line: c.line, label: c.caller_name, where: `${c.file}:${c.line}`,
+  tag: c.tier === "inferred" ? "AI" : c.tier === "resolved" ? undefined : "?",
+});
 
 const FADE_MS = 360;
 
@@ -538,6 +607,9 @@ function TheMap({
   // ---- what the comparison changed, per folder, file and block (once per map) -----------------
   const changes = useMemo(() => mapChanges(geo, overview.comparison), [geo, overview]);
 
+  // a new map (re-indexed, precise pass done, AI notes landed) loads the files' texts and links anew
+  const srcRev = useMemo(() => ++mapRevs, [overview]);
+
   // ---- the nodes of this level (only when the level or the map changes) -------------------
   const laid = useMemo(() => {
     const ir = itemRank(level);
@@ -563,6 +635,7 @@ function TheMap({
       }
       const data: MapData = { g, color, ai, change };
       if (g.kind === "block") {
+        data.rev = srcRev;
         data.indexedAt = overview.summary.indexed_at;
         data.members = extra.members.get(id);
         const mod = g.sym?.module ?? g.parent!;
@@ -596,7 +669,7 @@ function TheMap({
     };
     geo.roots.forEach(visit);
     return out;
-  }, [geo, level, extra, overview, changes, lang]); // eslint-disable-line react-hooks/exhaustive-deps -- lang: the texts in it
+  }, [geo, level, extra, overview, changes, lang, srcRev]); // eslint-disable-line react-hooks/exhaustive-deps -- lang: the texts in it
 
   const byId = useMemo(() => new Map(laid.map((n) => [n.id, n])), [laid]);
   // the app knows a file's top-level-code block as the file itself: where the file is a frame
@@ -803,6 +876,68 @@ function TheMap({
     [geo, level, show],
   );
 
+  // ---- following links in the code: to a definition, or to a call site ------------------------
+  const [landing, setLanding] = useState<Landing | null>(null);
+  /** where each jump came from, for "back" */
+  const [trail, setTrail] = useState<{ x: number; y: number; zoom: number; lock: number | null; selection: string[]; landing: Landing | null }[]>([]);
+  const goTo = useCallback(
+    (id: string, line: number) => {
+      // a file's own code (a module id) is its top-level-code block, when the file has one
+      const at0 = geo.blockOf(id);
+      const block = at0 && geo.nodes.get(at0)!.kind !== "block" && geo.nodes.has(id + TOP) ? id + TOP : at0;
+      const r = block && absOf(block);
+      if (!block || !r) return flash(t("这个定义不在地图上（可能在隐藏的测试文件里）", "That definition is not on the map (in a hidden test file?)"));
+      const [x, y, zoom0] = store.getState().transform;
+      setTrail((tr) => [...tr.slice(-49), { x, y, zoom: zoom0, lock, selection: selRef.current, landing }]);
+      // top-level code of a file that also has functions is drawn on no block: show the file
+      if (geo.nodes.get(block)!.kind !== "block") return show([block], MAX_LEVEL);
+      const g = geo.nodes.get(block)!;
+      const start = g.sym?.line ?? 1;
+      const end = g.sym?.end_line ?? g.loc;
+      const at = landingIn(Math.max(0, Math.min(line, end) - start), r[3], end - start + 1);
+      const el = wrap.current;
+      const W = el?.clientWidth ?? 800;
+      const zoom = Math.min(Math.max(zoom0, geo.K[MAX_LEVEL] * 1.12), MAX_ZOOM);
+      // the card's left edge stays in view when it is wider than the window
+      rf.setCenter(r[0] + Math.min(r[2] / 2, (W / 2 - 40) / zoom), r[1] + at.y, { zoom, duration: 450 });
+      setLock((l) => (l !== null && l < MAX_LEVEL ? MAX_LEVEL : l));
+      setLanding((ld) => ({ block, line, seq: (ld?.seq ?? 0) + 1 }));
+      onSelect([block]);
+    },
+    [geo, absOf, show, flash, store, lock, landing, rf, onSelect],
+  );
+  const back = useCallback(() => {
+    const last = trail[trail.length - 1];
+    if (!last) return;
+    setTrail(trail.slice(0, -1));
+    rf.setViewport({ x: last.x, y: last.y, zoom: last.zoom }, { duration: 400 });
+    setLock(last.lock);
+    setLanding(last.landing && { ...last.landing, seq: (landing?.seq ?? 0) + 1 });
+    onSelect(last.selection);
+  }, [trail, rf, landing, onSelect]);
+  const follow = useCallback(
+    (spot: LinkSpot, x: number, y: number) => {
+      setMenu(null);
+      if (spot.kind === "call") {
+        const { link } = spot;
+        if (link.targets.length === 1) return goTo(link.targets[0].id, link.targets[0].line);
+        const title = link.tier === "unresolved"
+          ? t(`叫 ${link.name} 的定义（静态分析不能确定是哪个）`, `Definitions named ${link.name} (static analysis can't tell which)`)
+          : t(`${link.name} 可能是这些之一`, `${link.name} may be one of these`);
+        return setMenu({ x, y, ids: [], jumps: { title, items: link.targets.map(toJump) } });
+      }
+      api.callers(spot.id).then(
+        (cs) =>
+          cs.length
+            ? setMenu({ x, y, ids: [], jumps: { title: t(`谁调用了 ${spot.name}（${cs.length}）`, `Who calls ${spot.name} (${cs.length})`), items: cs.map(fromCaller) } })
+            : flash(t(`没找到调用 ${spot.name} 的地方`, `Found no calls to ${spot.name}`)),
+        () => flash(t("读取调用者失败", "Could not load the callers")),
+      );
+    },
+    [goTo, flash],
+  );
+  const nav = useMemo(() => ({ landing, follow }), [landing, follow]);
+
   // ---- selection and dragging come in as React Flow changes ----------------
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
@@ -854,7 +989,10 @@ function TheMap({
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (e.key === "Escape") {
+      if (e.altKey && e.key === "ArrowLeft" && trail.length) { // with nothing to go back to, it stays the browser's
+        e.preventDefault();
+        back();
+      } else if (e.key === "Escape") {
         setMenu(null);
         onSelect([]);
       } else if (e.shiftKey && e.code === "Digit1") {
@@ -875,7 +1013,7 @@ function TheMap({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selection, items, onSelect, show, zoomToLevel, copyPaths, geo, level]);
+  }, [selection, items, onSelect, show, zoomToLevel, copyPaths, geo, level, back, trail]);
 
   const selIds = present(selection);
   const multi = selIds.length > 1;
@@ -891,7 +1029,6 @@ function TheMap({
           if (e.message.startsWith("409 ")) api.reindex().then(onEdited, () => undefined);
           throw e;
         });
-        savedSource(r.file, saved.text, saved.indexed_at);
         onEdited();
         return saved.indexed_at;
       },
@@ -901,6 +1038,7 @@ function TheMap({
 
   return (
     <div ref={wrap} className={`tp-map lv-${level} ${fading ? "fading" : ""}`} style={{ "--code-tab": `${CARD_HEAD * CODE_K}px` } as CSSProperties}>
+      <CodeNav.Provider value={nav}>
       <EditContext.Provider value={edit}>
       <ReactFlow
         nodes={nodes}
@@ -968,6 +1106,7 @@ function TheMap({
         </NodeToolbar>
       </ReactFlow>
       </EditContext.Provider>
+      </CodeNav.Provider>
       <Ladder
         K={geo.K}
         level={level}
@@ -987,7 +1126,19 @@ function TheMap({
           style={{ left: menu.x, top: menu.y }}
           onContextMenu={(e) => e.preventDefault()}
         >
-          {menu.ids.length ? (
+          {menu.jumps ? (
+            <>
+              <div className="ctx-title">{menu.jumps.title}</div>
+              <div className="ctx-jumps">
+                {menu.jumps.items.map((j, i) => (
+                  <button key={i} onClick={() => { setMenu(null); goTo(j.id, j.line); }}>
+                    <span className="mono">{j.label}{j.tag && <i className="ctx-tag">{j.tag}</i>}</span>
+                    <kbd>{j.where}</kbd>
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : menu.ids.length ? (
             <>
               {menu.ids.length === 1 && level < MAX_LEVEL && !isFrame(byId.get(menu.ids[0])) && (
                 <button onClick={() => { setMenu(null); enter(menu.ids[0]); }}>{t("进入下一级", "Go a level deeper")}<kbd>{t("双击", "double-click")}</kbd></button>
@@ -1011,6 +1162,11 @@ function TheMap({
             </>
           )}
         </div>
+      )}
+      {trail.length > 0 && (
+        <button className="map-back" onClick={back} title={t("回到跳转之前的地方", "Back to where you jumped from")}>
+          ← {t("返回", "Back")} <kbd>Alt ←</kbd>
+        </button>
       )}
       {toast && <div className="map-toast">{toast}</div>}
     </div>

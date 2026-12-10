@@ -323,9 +323,17 @@ def create_app(project: Project) -> FastAPI:
         if not known:
             raise HTTPException(404, f"unknown file {file}")
         try:
-            return {"file": file, "text": graph.read_source(project.root, file)}
+            text = graph.read_source(project.root, file)
         except (OSError, ValueError) as e:
             raise HTTPException(404, str(e)) from e
+        return {"file": file, "text": text, "links": graph.file_links(project.store, file)}
+
+    @app.get("/api/callers/{sid:path}")
+    def callers(sid: str):
+        """Every call site that may lead to a symbol, for "who calls this" on the code level."""
+        if not project.store.symbol(sid):
+            raise HTTPException(404, f"unknown symbol {sid}")
+        return graph.callers_of(project.store, sid)
 
     @app.post("/api/source/edit")
     def edit_source(body: Edit, request: Request):
@@ -348,7 +356,7 @@ def create_app(project: Project) -> FastAPI:
             raise HTTPException(404, str(e)) from e
         project.ensure_index(force=True)  # it did change, even where the mtime is too coarse to tell
         project.start_precise()
-        return {"indexed_at": project.store.summary()["indexed_at"], "text": graph.read_source(project.root, body.file)}
+        return {"indexed_at": project.store.summary()["indexed_at"]}
 
     @app.get("/api/symbol/{sid:path}")
     def symbol(sid: str):

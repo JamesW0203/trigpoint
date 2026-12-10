@@ -620,10 +620,6 @@ NEARBY_KINDS = {"dispatch", "registry", "http", "event"}
 NEARBY_LINES = 5
 
 
-def _short_name(sid: str) -> str:
-    return sid.replace("::", ".").replace("#", ".").split(".")[-1]
-
-
 # import statements in the languages Trigpoint indexes (Python, JS/TS, C/C++)
 IMPORT_LINE = re.compile(r"\s*(from\s+\S+\s+import\b|import\b|#\s*include\b|export\s+.*\bfrom\s+['\"]|"
                          r"(const|let|var)\s+.*=\s*require\s*\()")
@@ -646,7 +642,7 @@ def _inside_import(lines: list[str], line: int, reach: int = 200) -> bool:
 def _names_target(lines: list[str], line: int, span: tuple[int, int], dst: str, kind: str) -> int | None:
     """The line that names the target: the cited one, or for tables and events the nearest one
     within a few lines inside `from`. That line is what the UI shows as evidence."""
-    name = _short_name(dst)
+    name = graph.short_name(dst)
     pat = re.compile(rf"(?<![A-Za-z0-9_$]){re.escape(name)}(?![A-Za-z0-9_$])")
     if pat.search(lines[line - 1]):
         return line
@@ -702,7 +698,7 @@ def _check_module(data: dict, mod: dict, symbols: list[dict], summarize: list[st
         if line is None or (cut is not None and line > cut):
             continue  # the cited code has nothing to do with the target
         if store.query("SELECT 1 FROM call_sites WHERE module=? AND line=? AND name=? LIMIT 1",
-                       (mod["id"], line, _short_name(dst))):
+                       (mod["id"], line, graph.short_name(dst))):
             continue  # a direct call static analysis recorded: only a pick among its candidates may settle it
         if IMPORT_LINE.match(lines[line - 1]) or _inside_import(lines, line):
             continue  # an import: static analysis already has that edge
