@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { t } from "./i18n";
 
 /** pinned or tucked, remembered per panel */
 export function usePinned(name: string): [boolean, (on: boolean) => void] {
@@ -84,6 +85,13 @@ export function clampWidth(w: number, { min, share }: WidthRange, windowWidth: n
   return Math.round(Math.min(Math.max(w, min), max));
 }
 
+/** The width to store after the edge asks for `wanted`, or null when the panel would look the same
+ * (it is already at a limit): nothing changes on screen, so a width saved on a wider window stays. */
+export function resized(shown: number, wanted: number, range: WidthRange, windowWidth: number) {
+  const next = clampWidth(wanted, range, windowWidth);
+  return next === shown ? null : next;
+}
+
 /** a panel's width, remembered per panel */
 export function useWidth(name: string, range: WidthRange): [number, (w: number) => void] {
   const key = `trigpoint.width.${name}`;
@@ -103,13 +111,17 @@ export function useWidth(name: string, range: WidthRange): [number, (w: number) 
  * back to the default; with the focus on it, the arrow keys nudge it. */
 function Edge({ side, width, range, onResize }: { side: "left" | "right"; width: number; range: WidthRange; onResize: (w: number) => void }) {
   const drag = useRef<{ x: number; w: number }>(undefined);
-  const fit = (w: number) => onResize(clampWidth(w, range, window.innerWidth));
+  const fit = (w: number) => {
+    const next = resized(width, w, range, window.innerWidth);
+    if (next !== null) onResize(next);
+  };
   const grow = side === "left" ? 1 : -1; // the left panel's edge moves right to grow it
   return (
     <div
       className="dock-edge"
       role="separator"
       aria-orientation="vertical"
+      aria-label={t("拖动调整宽度，双击恢复默认", "Drag to resize, double-click to reset")}
       aria-valuenow={width}
       aria-valuemin={range.min}
       aria-valuemax={Math.max(range.min, Math.floor(window.innerWidth * range.share))}
@@ -134,7 +146,7 @@ function Edge({ side, width, range, onResize }: { side: "left" | "right"; width:
         drag.current = undefined;
         document.body.classList.remove("resizing");
       }}
-      onDoubleClick={() => onResize(clampWidth(range.initial, range, window.innerWidth))}
+      onDoubleClick={() => onResize(range.initial)} // the default isn't stored; Dock fits it to the window
       onKeyDown={(e: KeyboardEvent) => {
         const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
         if (!d) return;

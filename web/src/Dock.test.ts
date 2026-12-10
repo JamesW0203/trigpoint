@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampWidth } from "./Dock";
+import { clampWidth, resized } from "./Dock";
 
 const range = { initial: 420, min: 320, share: 0.45 };
 
@@ -12,5 +12,17 @@ describe("a panel's width", () => {
 
   it("keeps its minimum on a window too narrow for its share", () => {
     expect(clampWidth(500, range, 600)).toBe(320);
+  });
+});
+
+describe("resizing", () => {
+  it("stores nothing when the panel is already at the limit, so a wider saved width survives", () => {
+    expect(resized(320, 280, range, 2000)).toBeNull();
+    expect(resized(320, 400, range, 600)).toBeNull();
+  });
+
+  it("stores the clamped width otherwise", () => {
+    expect(resized(420, 500, range, 2000)).toBe(500);
+    expect(resized(420, 5000, range, 2000)).toBe(900);
   });
 });
