@@ -228,11 +228,11 @@ def test_code_level_edit_writes_the_block_back_and_reindexes(sample_root, tmp_pa
     before = c.get("/api/status").json()["summary"]["indexed_at"]
     r = c.post("/api/source/edit", json=body, headers=h)
     assert r.status_code == 200
-    assert "    log(payload)\r\n    return payload\r\n" in gw.read_text(newline="")
+    assert "    log(payload)\r\n    return payload\r\n" in gw.read_bytes().decode()
     assert "log(payload)" in r.json()["text"] and r.json()["indexed_at"] > before
     after = c.get("/api/symbol/shop.payments.gateway.charge").json()
     assert after["end_line"] == end + 1  # re-indexed: the map's line numbers follow
     # the same save again: those lines no longer read `old`, so nothing is overwritten
     assert c.post("/api/source/edit", json=body, headers=h).status_code == 409
-    assert gw.read_text(newline="").count("log(payload)") == 1
+    assert gw.read_bytes().decode().count("log(payload)") == 1
     assert c.post("/api/source/edit", json={**body, "file": "../etc/passwd"}, headers=h).status_code == 404
