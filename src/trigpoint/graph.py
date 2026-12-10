@@ -275,10 +275,15 @@ def callers_of(store: IndexStore, sid: str) -> list[dict]:
         "WHERE c.tier IN ('resolved', 'ambiguous') AND instr(char(10) || c.targets || char(10), char(10) || ? || char(10)) "
         "ORDER BY m.file, c.line", (sid,))
     out = [{"caller": r["caller"], "file": r["file"], "line": r["line"], "tier": r["tier"]} for r in rows]
+    at = {(x["file"], x["line"]): x for x in out}
     for r in store.query("SELECT src, line, note FROM edges WHERE source='ai' AND dst=? ORDER BY line", (sid,)):
         note = json.loads(r["note"] or "{}")
         file = note.get("file") or (store.symbol(note.get("module", "")) or {}).get("file")
-        if file:
+        if not file:
+            continue
+        if (file, r["line"]) in at:  # the AI picked this among a static call's candidates: one call, AI's pick
+            at[(file, r["line"])]["tier"] = "inferred"
+        else:
             out.append({"caller": r["src"], "file": file, "line": r["line"], "tier": "inferred"})
     names = _targets(store, {x["caller"] for x in out})
     for x in out:

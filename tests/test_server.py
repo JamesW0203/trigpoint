@@ -92,6 +92,9 @@ def test_code_links_follow_ai_picks(sample_root):
     assert any(x["tier"] == "inferred" and x["name"] == "Base" and x["col"] == -1 for x in links)
     inferred = c.get("/api/callers/shop.models.Base").json()
     assert {"caller": "shop.api.checkout", "caller_name": "checkout", "file": "shop/api.py", "line": 7, "tier": "inferred"} in inferred
+    # a pick is the static call it settles, not a second caller
+    record = c.get("/api/callers/shop.payments.gateway.record").json()
+    assert [(x["file"], x["line"], x["tier"]) for x in record if x["file"] == "shop/api.py"] == [("shop/api.py", 8, "inferred")]
 
 
 def test_language_switch(sample_root):
