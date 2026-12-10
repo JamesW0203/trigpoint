@@ -306,10 +306,15 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   const landAt = land ? Math.max(0, Math.min(land.line, end) - start) : -1;
   useEffect(() => {
     const body = textRef.current?.parentElement;
-    // once per landing: a card drawn again later (zoomed or panned back) keeps where the user scrolled it
-    if (!land || !body || land === scrolledTo) return;
-    body.scrollTop = landingIn(landAt, g.h, end - start + 1).scrollTop;
-    scrolledTo = land;
+    if (!body) return;
+    // a card drawn again (zoomed or panned back) opens where it was left; a new landing scrolls it once
+    if (land && land !== scrolledTo) {
+      body.scrollTop = landingIn(landAt, g.h, end - start + 1).scrollTop;
+      scrolledTo = land;
+    } else body.scrollTop = cardScroll.get(g.id) ?? 0;
+    const keep = () => cardScroll.set(g.id, body.scrollTop);
+    body.addEventListener("scroll", keep, { passive: true });
+    return () => body.removeEventListener("scroll", keep);
   }, [land?.seq, !!shown]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
@@ -355,6 +360,8 @@ const nodeTypes = { frame: Frame, item: Item, block: Block, code: Code };
 
 /** the last landing a code card scrolled to */
 let scrolledTo: Landing | null = null;
+/** where each code card's code was scrolled to, so a card drawn again opens there */
+const cardScroll = new Map<string, number>();
 
 /** Where a link landed: the block and the line to show in it (seq repeats a landing). */
 interface Landing {
