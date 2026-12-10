@@ -22,7 +22,7 @@ import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
 import { CODE_PAD, landingIn, placeLinks, type Def, type LinkSpot } from "./links";
 import { t, useLang } from "./i18n";
-import { appId, buildGeo, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
+import { appId, buildGeo, flowMarks, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
 import { CodeEditor, EditContext, EditStatus, useCodeEdit, type EditRequest } from "./CodeEditor";
 import { Pin } from "./Icons";
@@ -73,6 +73,8 @@ type MapData = {
   moved?: boolean;
   /** what the comparison did to it, when comparing: drawn as a coloured glow */
   change?: ChangeStatus;
+  /** the steps of a flow from the Q&A that it holds: numbered badges */
+  steps?: number[];
 } & Record<string, unknown>;
 
 /** The classes that make a changed node glow in its change's colour. */
@@ -117,6 +119,14 @@ function Scroll({ children, className }: { children: React.ReactNode; className?
   );
 }
 
+/** A flow's step numbers on a block, at the same size on screen at every zoom. */
+const Steps = ({ steps }: { steps?: number[] }) =>
+  steps?.length ? (
+    <div className="steps" title={t(`流程第 ${steps.join("、")} 步`, `Flow step ${steps.join(", ")}`)}>
+      {steps.map((n) => <b key={n}>{n}</b>)}
+    </div>
+  ) : null;
+
 const Shadows = ({ rects, color }: { rects?: MapData["shadows"]; color: string }) =>
   rects?.length ? (
     <>
@@ -144,6 +154,7 @@ const Frame = memo(function Frame({ data, selected }: NodeProps<MapNode>) {
         </span>
         <span className="frame-meta">{ai?.title ? `${g.label} · ${meta}` : meta}</span>
       </div>
+      <Steps steps={data.steps} />
       <Handles />
     </div>
   );
@@ -190,6 +201,7 @@ const Item = memo(function Item({ data, selected }: NodeProps<MapNode>) {
           </ul>
         </Scroll>
       </Screen>
+      <Steps steps={data.steps} />
       <Handles />
     </div>
   );
@@ -282,6 +294,7 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
           )}
         </Scroll>
       </Screen>
+      <Steps steps={data.steps} />
       <Handles />
     </div>
   );
@@ -376,6 +389,7 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
           </pre>
         )}
       </Scroll>
+      <Steps steps={data.steps} />
       <Handles />
     </div>
   );
@@ -441,8 +455,11 @@ interface Props {
   storeKey: string;
   /** AI notes that landed after the map was loaded: shown in place */
   aiNotes: Record<string, AiNoteRow>;
-  /** fly to this id (a directory, file, class, function or method); seq repeats a request */
-  flyTo: { id: string; seq: number } | null;
+  /** fly to these ids (directories, files, classes, functions or methods); seq repeats a request */
+  flyTo: { ids: string[]; seq: number } | null;
+  /** the steps of a flow from the Q&A, in order: numbered on their blocks while the selection is
+   * only blocks that hold its steps */
+  flow: string[] | null;
   onSelect: (ids: string[]) => void;
   /** ask the AI about these blocks (switches to the Q&A panel) */
   onAsk: (ids: string[]) => void;
@@ -523,7 +540,7 @@ export function MapView(props: Props) {
 }
 
 function TheMap({
-  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, onSelect: appSelect, onAsk: appAsk, onEdited,
+  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, flow, onSelect: appSelect, onAsk: appAsk, onEdited,
 }: Props & { geo: Geo; overview: Overview }) {
   const lang = useLang();
   const onSelect = useCallback((ids: string[]) => appSelect(ids.map(appId)), [appSelect]);
@@ -761,14 +778,16 @@ function TheMap({
   const styled = useMemo(() => {
     // a selected method is drawn on its class's block; a selected block, zoomed out, on its file
     const sel = new Set(selection.map(drawnAs));
+    const steps = flowMarks(flow ?? [], selection, drawnAs);
     return laid.map((n) => {
       const note = aiNotes[n.id];
       const dim = focus !== null && !isFrame(n) && !focus.near.has(n.id);
-      const data = note || dim || offsets[n.id] ? { ...n.data, ai: note ?? n.data.ai, dim, moved: !!offsets[n.id] } : n.data;
+      const step = steps.get(n.id)?.sort((a, b) => a - b);
+      const data = note || dim || offsets[n.id] || step ? { ...n.data, ai: note ?? n.data.ai, dim, moved: !!offsets[n.id], steps: step } : n.data;
       // a block moves only once it is selected: dragging an unselected block draws a selection box
       return { ...n, selected: sel.has(n.id), draggable: sel.has(n.id), data };
     });
-  }, [laid, selection, aiNotes, focus, offsets, drawnAs]);
+  }, [laid, selection, aiNotes, focus, offsets, drawnAs, flow]);
 
   const nodes = useMemo(
     () =>
@@ -847,10 +866,11 @@ function TheMap({
   );
   useEffect(() => {
     if (!flyTo) return;
-    const target = geo.blockOf(flyTo.id) ?? (geo.nodes.has(flyTo.id) ? flyTo.id : null);
-    if (!target) return;
-    const g = geo.nodes.get(target)!;
-    show([target], g.kind === "block" ? 3 : g.kind === "file" ? 2 : 1);
+    const targets = [...new Set(flyTo.ids.map((id) => geo.blockOf(id) ?? (geo.nodes.has(id) ? id : null)))].filter((x): x is string => !!x);
+    if (!targets.length) return;
+    const g = geo.nodes.get(targets[0])!;
+    // several (a whole flow): fit them all, at whatever level that is
+    show(targets, targets.length > 1 ? 1 : g.kind === "block" ? 3 : g.kind === "file" ? 2 : 1);
   }, [flyTo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- actions on a selection ---------------------------------------------

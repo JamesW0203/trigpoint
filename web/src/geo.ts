@@ -445,3 +445,16 @@ export function levelEdges(
     weight: Object.values(e.tiers).reduce((a, b) => a + (b ?? 0), 0),
   }));
 }
+
+/** A flow's step numbers by the block each step is drawn as at this level (a method on its class,
+ * a function zoomed out on its file), or none unless every selected block that is drawn holds a
+ * step. Ids not drawn (a hidden test file) neither get a number nor clear the others. */
+export function flowMarks(flow: string[], selection: string[], drawnAs: (id: string) => string | undefined): Map<string, number[]> {
+  const steps = new Map<string, number[]>();
+  flow.forEach((id, i) => {
+    const at = drawnAs(id);
+    if (at) steps.set(at, [...(steps.get(at) ?? []), i + 1]);
+  });
+  const drawn = selection.map(drawnAs).filter((x): x is string => !!x);
+  return drawn.length && drawn.every((id) => steps.has(id)) ? steps : new Map();
+}

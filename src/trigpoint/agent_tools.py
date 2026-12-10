@@ -3,6 +3,8 @@
 * Read tools (``tp_search_symbols`` …) answer from the index; the backend's
   plugin (a pi extension, or an MCP server for Claude Code) forwards each call
   to the local Trigpoint server.
+* ``tp_show_flow`` is forwarded like them: the server checks the flow and
+  hands it to the Q&A panel, which draws it as a card.
 * Submit tools (``tp_submit_*``) are how the AI layer gets structured answers
   from any model: their parameters are the answer's JSON schema. The plugin
   checks the arguments against it (an invalid answer goes back to the model as a
@@ -69,11 +71,31 @@ READ_TOOLS: list[dict] = [
     },
 ]
 
+# Not a read tool, but forwarded the same way: the Q&A panel shows the checked flow as a card.
+SHOW_FLOW = "tp_show_flow"
+FLOW_TOOL: dict = {
+    "name": SHOW_FLOW, "label": "Show flow",
+    "description": ("Show the user a flow card: the steps, in order, that data or a request goes through, from where "
+                    "it comes in to where the result comes out. Each step is a function, method or class; the user "
+                    "clicks a step to fly the code map to it. Call it once, after reading the code, when the user asks "
+                    "how something flows or what the steps of a process are. Trigpoint checks every id (unknown ids "
+                    "come back with suggestions: fix them and call again) and checks each hop against the static "
+                    "call graph; it tells you which hops static analysis does not show."),
+    "promptSnippet": "Show the steps of a flow as a clickable card",
+    "parameters": {"type": "object", "required": ["title", "steps"], "additionalProperties": False, "properties": {
+        "title": _str("What flows, in the user's language, e.g. \"一次结账请求\" or \"A checkout request\""),
+        "steps": {"type": "array", "description": "2 to 20 steps, in the order the data goes through them",
+                  "items": {"type": "object", "required": ["id", "note"], "additionalProperties": False, "properties": {
+                      "id": _str("Symbol id, as the tp_* tools give it"),
+                      "note": _str("What happens to the data in this step, one short line in the user's language")}}}}},
+}
+
 SUBMIT_MODULE = "tp_submit_module"
 SUBMIT_GROUPS = "tp_submit_groups"
 
 SUBMIT_TOOL_NAMES = [SUBMIT_MODULE, SUBMIT_GROUPS]
 READ_TOOL_NAMES = [t["name"] for t in READ_TOOLS]
+QA_TOOL_NAMES = READ_TOOL_NAMES + [SHOW_FLOW]  # what the Q&A agent gets
 
 
 def _submit_tools() -> list[dict]:
@@ -95,7 +117,7 @@ def _submit_tools() -> list[dict]:
 
 
 def specs(names: list[str]) -> list[dict]:
-    known = {t["name"]: t for t in READ_TOOLS + _submit_tools()}
+    known = {t["name"]: t for t in READ_TOOLS + [FLOW_TOOL] + _submit_tools()}
     return [{"kind": "read", **known[n]} for n in names]
 
 

@@ -711,3 +711,44 @@ aside {
 }
 .lang-switch span { padding: 2px 8px; border-radius: 999px; color: var(--muted); }
 .lang-switch span.on { background: var(--accent); color: #fff; font-weight: 600; }
+
+/* ---- flow cards in the Q&A, and their step numbers on the map ---------------------------- */
+.flow-card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); margin: 4px 0 12px; overflow: hidden; }
+.flow-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 10px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+}
+.flow-title { font-weight: 600; font-size: 13px; }
+.flow-head .link { white-space: nowrap; }
+.flow-steps { list-style: none; margin: 0; padding: 6px; }
+.flow-step {
+  display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left;
+  padding: 5px 6px; border: 1px solid transparent; border-radius: 7px; background: none; color: inherit; cursor: pointer; font: inherit;
+}
+.flow-step:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.flow-step.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.flow-n {
+  flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 11px; font-weight: 600; color: #fff; background: var(--accent); margin-top: 1px;
+}
+.flow-body { display: flex; flex-direction: column; min-width: 0; }
+.flow-name { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; color: var(--accent); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent); text-underline-offset: 2px; }
+.flow-name small { margin-left: 6px; color: var(--muted); font-size: 11px; text-decoration: none; display: inline-block; }
+.flow-note { font-size: 12px; color: var(--muted); line-height: 1.45; }
+/* the link between two steps: a short line in the edge's style, with what backs it */
+.flow-hop { display: flex; align-items: center; gap: 6px; height: 16px; margin-left: 15px; font-size: 10.5px; color: var(--muted); }
+.flow-hop i { width: 0; height: 100%; border-left: 2px solid var(--edge-resolved); }
+.flow-hop.hop-ambiguous i { border-left: 2px dashed var(--edge-ambiguous); }
+.flow-hop.hop-inferred i { border-left: 2px dotted var(--edge-inferred); }
+.flow-hop.hop-none i { border-left: 2px dotted var(--error); }
+.flow-hop.hop-none { color: var(--error); }
+
+.steps {
+  position: absolute; right: calc(6px * var(--inv)); top: calc(6px * var(--inv)); z-index: 3; display: flex; gap: calc(3px * var(--inv));
+  pointer-events: none;
+}
+.steps b {
+  min-width: calc(20px * var(--inv)); height: calc(20px * var(--inv)); padding: 0 calc(5px * var(--inv)); border-radius: calc(10px * var(--inv));
+  display: grid; place-items: center; font-size: calc(11.5px * var(--inv)); color: #fff; background: var(--accent);
+  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--node-bg);
+}

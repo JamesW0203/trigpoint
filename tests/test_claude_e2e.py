@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from trigpoint import config
+from trigpoint import agent_tools, config
 
 CLAUDE = os.environ.get("TRIGPOINT_E2E_CLAUDE")
 CLAUDE = shutil.which(CLAUDE) or CLAUDE if CLAUDE else None
@@ -94,9 +94,8 @@ def test_claude_code_answers_with_trigpoint_tools_and_the_users_context(sample_r
     assert "shop.payments.gateway.charge" in "".join(e.get("delta", "") for e in events)
     assert events[-1]["type"] == "done"
     declared = {t["name"] for t in mock_api.LOG[0]["tools"]} - {"DeferredToolPlaceholder"}  # Claude Code's own
-    # Trigpoint's read tools, and Skill to load the user's skills: no shell, no edits
-    assert declared == {"Skill"} | {f"mcp__trigpoint__{n}" for n in
-                                    ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies"]}
+    # Trigpoint's read tools and its flow card, and Skill to load the user's skills: no shell, no edits
+    assert declared == {"Skill"} | {f"mcp__trigpoint__{n}" for n in agent_tools.QA_TOOL_NAMES}
     sent = str(mock_api.LOG[0])
     assert "MARKER-PROJECT" in sent and "MARKER-GLOBAL" in sent and "MARKER-SKILL" in sent
     assert "Trigpoint" in str(mock_api.LOG[0]["system"])  # our system prompt

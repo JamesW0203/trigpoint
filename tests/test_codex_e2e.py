@@ -18,7 +18,7 @@ from trigpoint import agent_tools, config
 CODEX = os.environ.get("TRIGPOINT_E2E_CODEX")
 CODEX = shutil.which(CODEX) or CODEX if CODEX else None
 pytestmark = pytest.mark.skipif(not CODEX, reason="set TRIGPOINT_E2E_CODEX to a codex binary")
-READ_TOOLS = ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies"]
+READ_TOOLS = ["tp_search_symbols", "tp_get_symbol", "tp_read_file", "tp_grep", "tp_module_dependencies", "tp_show_flow"]
 
 
 @pytest.fixture(params=["plain", "code"])

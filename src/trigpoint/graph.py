@@ -372,3 +372,57 @@ def search(store: IndexStore, q: str, limit: int = 30) -> list[dict]:
         "ORDER BY (name = ?) DESC, (name LIKE ?) DESC, length(id) LIMIT ?",
         (like, like, q, f"{q}%", limit),
     )
+
+
+_TIER_RANK = {"resolved": 0, "ambiguous": 1, "inferred": 2}
+
+
+def _weaker(a: str, b: str) -> str:
+    return a if _TIER_RANK.get(a, 9) >= _TIER_RANK.get(b, 9) else b
+
+
+# how an id continues into what is nested in it: Python and JS/TS members (`a.b`), a JS/TS or
+# C/C++ file's symbols (`src/x.ts#f`), C++ members (`x.cpp#ns::A::f`); each with the next byte up
+_NESTED = ((".", "/"), ("#", "$"), ("::", ":;"))
+
+
+def _under(col: str, sid: str) -> tuple[str, tuple]:
+    """SQL for ``col`` being ``sid`` or nested in it, on the column's index: ranges compared byte
+    for byte, so ``foo.x`` is not nested in ``Foo``."""
+    ranges = " OR ".join(f"({col}>=? AND {col}<?)" for _ in _NESTED)
+    return f"({col}=? OR {ranges})", (sid, *(sid + s for pair in _NESTED for s in pair))
+
+
+def flow_hop(store: IndexStore, a: str, b: str) -> dict:
+    """What the call graph says about one step of a flow, from ``a`` to ``b``. A step that is a
+    class or function stands for the code nested in it too (its methods, inner functions).
+
+    ``call``: ``a`` calls ``b``. ``return``: ``b`` calls ``a`` (often the data going back to
+    the caller, but which way the data goes, the edge doesn't say).
+    ``via``: one function calls both (in which order, the edges don't say), which is how most
+    pipelines chain their steps. ``none``: static analysis sees no link; only the agent says so.
+    ``tier``: for a call or a return, the strongest edge between the two (one proven call is
+    enough); for ``via``, the weaker of the caller's two edges.
+    """
+    def best(src: str, dst: str) -> str | None:
+        (ws, ps), (wd, pd) = _under("src", src), _under("dst", dst)
+        rows = store.query(f"SELECT tier FROM edges WHERE kind='calls' AND {ws} AND {wd}", ps + pd)
+        return min((r["tier"] for r in rows), key=lambda t: _TIER_RANK.get(t, 9), default=None)
+
+    def callers(sid: str) -> dict[str, str]:
+        where, params = _under("dst", sid)
+        out: dict[str, str] = {}
+        for r in store.query(f"SELECT src, tier FROM edges WHERE kind='calls' AND {where}", params):
+            out[r["src"]] = min(out.get(r["src"], r["tier"]), r["tier"], key=lambda t: _TIER_RANK.get(t, 9))
+        return out
+
+    if (tier := best(a, b)):
+        return {"kind": "call", "tier": tier}
+    if (tier := best(b, a)):
+        return {"kind": "return", "tier": tier}
+    ca, cb = callers(a), callers(b)
+    both = [(_weaker(ca[v], cb[v]), v) for v in ca.keys() & cb.keys()]
+    if both:
+        tier, via = min(both, key=lambda x: (_TIER_RANK.get(x[0], 9), x[1]))
+        return {"kind": "via", "via": via, "tier": tier}
+    return {"kind": "none"}

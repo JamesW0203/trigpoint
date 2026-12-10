@@ -762,3 +762,36 @@ def test_the_schema_check_covers_what_the_answers_use():
         "$.calls[0].confidence: must be one of ['high', 'medium', 'low']",
         "$.calls[0].site: expected integer", "$.calls[0].x: not allowed"]
     assert agent_tools.check_answer(agent_tools.SUBMIT_GROUPS, []) == ["$: expected object"]
+
+
+def test_a_flow_card_goes_from_claude_code_through_the_server_to_the_page(sample_root, tmp_path, claude_cli):
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    from trigpoint.server import Project, create_app
+
+    config.choose_agent("claude-code", None, None)
+    project = Project(sample_root)
+    project.ensure_index()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    project.agent.base_url = f"http://127.0.0.1:{port}"
+    server = uvicorn.Server(uvicorn.Config(create_app(project), host="127.0.0.1", port=port, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    while not server.started:
+        time.sleep(0.05)
+    try:
+        config.grant_consent(project.root)
+        events = list(project.agent.ask("结账的 flow 怎么走？"))
+    finally:
+        project.agent.shutdown()
+        server.should_exit = True
+    # the wrong id went back to the agent and showed nothing; the fixed flow is one card, before the text
+    assert [e["type"] for e in events if e["type"] != "usage"] == ["flow", "text_delta", "done"], events
+    card = events[0]
+    assert card["title"] == "一次结账" and [s["name"] for s in card["steps"]] == ["checkout", "charge", "compute", "record"]
+    assert [h["kind"] for h in card["hops"]] == ["call", "call", "via"]
