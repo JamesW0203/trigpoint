@@ -21,7 +21,7 @@ import { api, type AiNoteRow, type ChangeStatus, type ModuleNode, type Overview,
 import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
 import { t, useLang } from "./i18n";
-import { appId, buildGeo, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
+import { appId, buildGeo, flowMarks, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
 import { Pin } from "./Icons";
 
@@ -672,14 +672,7 @@ function TheMap({
   const styled = useMemo(() => {
     // a selected method is drawn on its class's block; a selected block, zoomed out, on its file
     const sel = new Set(selection.map(drawnAs));
-    // a flow's step numbers, on the block each step is drawn as at this level (a method on its
-    // class, a function zoomed out on its file), while every selected block holds a step
-    const steps = new Map<string, number[]>();
-    (flow ?? []).forEach((id, i) => {
-      const at = drawnAs(id);
-      if (at) steps.set(at, [...(steps.get(at) ?? []), i + 1]);
-    });
-    if (!sel.size || [...sel].some((id) => !id || !steps.has(id))) steps.clear();
+    const steps = flowMarks(flow ?? [], selection, drawnAs);
     return laid.map((n) => {
       const note = aiNotes[n.id];
       const dim = focus !== null && !isFrame(n) && !focus.near.has(n.id);

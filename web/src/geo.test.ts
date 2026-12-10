@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ModuleNode, Overview, SymbolRow } from "./api";
-import { appId, buildGeo, fitZoom, HYST, MIN_PX, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
+import { appId, buildGeo, flowMarks, fitZoom, HYST, MIN_PX, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
 
 const mod = (id: string, file: string, group: string | null, loc: number): ModuleNode => ({
   id, label: id.split(".").pop()!, group, file, loc, doc: "", main: [], classes: 0, functions: 0,
@@ -202,5 +202,23 @@ describe("levelEdges", () => {
     const g = buildGeo(o, () => true);
     expect(pairs(levelEdges(g, o, 3, (id) => g.nodes.has(id), true, true))).toEqual({ [`app${TOP}>app.models.helper`]: "resolved" });
     expect(shownAs(g, "app" + TOP, 2)).toBe("app");
+  });
+});
+
+describe("a flow's step numbers on the map", () => {
+  // methods are drawn on their class; the test file is hidden
+  const drawn: Record<string, string> = { "a.f": "a.f", "a.C.m": "a.C", "a.C": "a.C", "b.g": "b.g" };
+  const drawnAs = (id: string) => drawn[id];
+  const flow = ["t.test_f", "a.f", "a.C.m", "b.g", "a.f"];
+  it("number every step's block while only steps are selected", () => {
+    expect([...flowMarks(flow, flow, drawnAs)]).toEqual([["a.f", [2, 5]], ["a.C", [3]], ["b.g", [4]]]);
+    expect(flowMarks(flow, ["a.C"], drawnAs).get("a.C")).toEqual([3]); // the class, clicked on the map
+  });
+  it("go away once something else is selected, or nothing is", () => {
+    expect(flowMarks(flow, ["a.f", "x.other"], (id) => drawn[id] ?? (id === "x.other" ? "x.other" : undefined)).size).toBe(0);
+    expect(flowMarks(flow, [], drawnAs).size).toBe(0);
+  });
+  it("stay when a selected step is not drawn (a hidden test file)", () => {
+    expect(flowMarks(flow, ["t.test_f", "a.f"], drawnAs).get("a.f")).toEqual([2, 5]);
   });
 });
