@@ -109,8 +109,18 @@ main { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidd
 .dock-right .dock-rail { border-left: 1px solid var(--line); }
 .dock-rail i { width: 3px; height: 32px; border-radius: 2px; background: var(--line); transition: background .15s; }
 .dock.tucked:hover .dock-rail i { background: var(--accent); }
-.dock-panel { display: flex; min-height: 0; }
+.dock-panel { display: flex; min-height: 0; position: relative; }
 .dock-panel > * { height: 100%; }
+.dock-panel > :first-child { flex: 1; min-width: 0; }
+/* the drag handle on a panel's inner edge: a thin hit strip over the border, lit while in use */
+.dock-edge { position: absolute; top: 0; bottom: 0; width: 7px; z-index: 5; cursor: col-resize; touch-action: none; outline: none; }
+.dock-left .dock-edge { right: -4px; }
+.dock-right .dock-edge { left: -4px; }
+.dock-edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; transition: background .15s; }
+.dock-edge:hover::after, .dock-edge:focus-visible::after, body.resizing .dock-edge::after { left: 2px; width: 3px; background: var(--accent); }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing .dock.tucked .dock-panel { transition: none; }
+body.resizing .map { pointer-events: none; }
 .dock.tucked .dock-panel { position: absolute; top: 0; bottom: 0; transition: transform .2s ease, box-shadow .2s; }
 .dock-left.tucked .dock-panel { left: 0; transform: translateX(-100%); }
 .dock-right.tucked .dock-panel { right: 0; transform: translateX(100%); }
@@ -123,7 +133,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; overflow: hidd
 .pin-btn.on { color: var(--text); }
 .map { flex: 1; position: relative; min-width: 0; }
 aside {
-  width: 420px; flex: none; display: flex; flex-direction: column; min-height: 0;
+  flex: none; display: flex; flex-direction: column; min-height: 0;
   background: var(--panel); border-left: 1px solid var(--line);
 }
 .tabs { display: flex; border-bottom: 1px solid var(--line); }
@@ -563,7 +573,7 @@ aside {
   :root { --chg-added: #3fb950; --chg-modified: #f2a33a; --chg-deleted: #f85149; }
 }
 .explorer {
-  width: 264px; flex: none; display: flex; flex-direction: column; min-height: 0; position: relative;
+  flex: none; display: flex; flex-direction: column; min-height: 0; position: relative;
   background: var(--panel); border-right: 1px solid var(--line);
 }
 .ex-section { position: relative; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
