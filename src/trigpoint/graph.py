@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
@@ -194,9 +195,114 @@ def read_source(root: Path, rel: str, start: int = 1, end: int | None = None) ->
     path = (root / rel).resolve()
     if root.resolve() not in path.parents and path != root.resolve():
         raise ValueError("path outside repository")
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    # line breaks as the index counts them: not splitlines(), a form feed in code is not one
+    lines = re.split(r"\r?\n", path.read_text(encoding="utf-8", errors="replace"))
     end = len(lines) if end is None else min(end, len(lines))
     return "\n".join(lines[max(0, start - 1):end])
+
+
+LINK_LIMIT = 30  # candidates listed for a call too common to resolve (an unresolved site)
+CALLERS_BY_NAME = 100  # calls of a name too common to resolve, listed under "who calls this"
+
+
+def _targets(store: IndexStore, ids: set[str]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    ids_l = sorted(ids)
+    for i in range(0, len(ids_l), 500):  # SQLite caps the number of parameters
+        chunk = ids_l[i:i + 500]
+        for r in store.query(f"SELECT id, name, kind, file, line FROM symbols WHERE id IN ({','.join('?' * len(chunk))})",
+                             tuple(chunk)):
+            out[r["id"]] = r
+    return out
+
+
+def file_links(store: IndexStore, file: str) -> list[dict]:
+    """Every call in a file that leads somewhere in the repo, for click-to-definition on the code level.
+
+    One entry per call site: where it is (line, the callee's name token and its column), how sure
+    the index is (tier), and where it may lead. A resolved site leads to one definition, an
+    ambiguous one to its few candidates; when the AI layer pinned an ambiguous site to one of them,
+    that one is marked ``ai`` and comes first. An unresolved site (too common a name) lists the repo's
+    definitions of that name. References the AI layer found that are not calls (a function passed by
+    name, a string dispatch) come as tier ``inferred``. External calls lead nowhere and are left out.
+    """
+    mods = [r["id"] for r in store.query("SELECT id FROM symbols WHERE kind='module' AND file=?", (file,))]
+    if not mods:
+        return []
+    marks = ",".join("?" * len(mods))
+    sites = store.query(f"SELECT caller, line, col, name, tier, targets FROM call_sites WHERE module IN ({marks}) "
+                        "AND tier != 'external' ORDER BY line, col", tuple(mods))
+    ai = [{**r, "note": json.loads(r["note"] or "{}")} for r in store.query(
+        f"SELECT src, dst, line, note FROM edges WHERE source='ai' AND json_extract(note, '$.module') IN ({marks})",
+        tuple(mods))]
+    picks = {(r["src"], r["line"], r["note"].get("name")): r["dst"] for r in ai if r["note"].get("type") == "pick"}
+    by_name: dict[str, list[str]] = {}
+    for name in {s["name"] for s in sites if s["tier"] == "unresolved" and s["name"]}:
+        by_name[name] = [r["id"] for r in store.query(
+            "SELECT id FROM symbols WHERE name=? AND kind != 'module' ORDER BY length(id), id LIMIT ?", (name, LINK_LIMIT))]
+    raw = []
+    for s in sites:
+        ids = [t for t in (s["targets"] or "").split("\n") if t] if s["tier"] != "unresolved" else by_name.get(s["name"], [])
+        pick = picks.get((s["caller"], s["line"], s["name"]))
+        # an unresolved site's pick need not be among the names listed; a re-tiered one may be stale
+        if pick in ids or (pick and s["tier"] == "unresolved"):
+            ids = [pick] + [t for t in ids if t != pick]
+        if ids:
+            raw.append((s["line"], s["col"], s["name"], s["tier"], ids, pick))
+    for r in ai:
+        if r["note"].get("type") == "link":
+            raw.append((r["line"], -1, short_name(r["dst"]), "inferred", [r["dst"]], r["dst"]))
+    info = _targets(store, {t for x in raw for t in x[4]})
+    out = []
+    for line, col, name, tier, ids, pick in raw:
+        targets = [{**info[t], "ai": t == pick} for t in ids if t in info]
+        if targets:
+            out.append({"line": line, "col": col, "name": name, "tier": tier, "targets": targets})
+    return out
+
+
+def short_name(sid: str) -> str:
+    """A symbol's own name from its id (``pkg.mod.Class.run``, ``a/b.ts#Class.run`` and
+    ``a/b.cpp#ns::Class::run`` → ``run``)."""
+    return sid.replace("::", ".").replace("#", ".").split(".")[-1]
+
+
+def callers_of(store: IndexStore, sid: str) -> list[dict]:
+    """Every call site that may lead to this symbol: where it is and in which definition, for
+    "who calls this" on the code level. Calls of its name too common to resolve (``unresolved``)
+    are listed as such; the AI layer's inferred references are included."""
+    rows = store.query(
+        "SELECT c.caller, c.line, c.tier, m.file FROM call_sites c JOIN symbols m ON m.id = c.module "
+        "WHERE (c.tier IN ('resolved', 'ambiguous') AND instr(char(10) || c.targets || char(10), char(10) || ? || char(10))) "
+        "OR (c.tier = 'unresolved' AND c.name = ?) ORDER BY m.file, c.line", (sid, short_name(sid)))
+    out: list[dict] = []
+    at: dict[tuple, dict] = {}
+    by_name = 0
+    for r in rows:  # one entry per call, however many calls of it share a line
+        key = (r["caller"], r["file"], r["line"])
+        if r["tier"] == "unresolved":
+            by_name += 1
+            if by_name > CALLERS_BY_NAME:  # a name like `get`: the first ones are enough to see the pattern
+                continue
+        if key not in at:
+            at[key] = {"caller": r["caller"], "file": r["file"], "line": r["line"], "tier": r["tier"]}
+            out.append(at[key])
+    for r in store.query("SELECT src, line, note FROM edges WHERE source='ai' AND dst=? ORDER BY line", (sid,)):
+        note = json.loads(r["note"] or "{}")
+        file = note.get("file") or (store.symbol(note.get("module", "")) or {}).get("file")
+        if not file:
+            continue
+        key = (r["src"], file, r["line"])
+        if key in at:  # the AI picked this among a static call's candidates: one call, AI's pick
+            at[key]["tier"] = "inferred"
+        else:
+            at[key] = {"caller": r["src"], "file": file, "line": r["line"], "tier": "inferred"}
+            out.append(at[key])
+    names = _targets(store, {x["caller"] for x in out})
+    for x in out:
+        c = names.get(x["caller"])
+        x["caller_name"] = c["name"] if c else short_name(x["caller"])
+    return out
 
 
 def symbol_detail(store: IndexStore, root: Path, sid: str) -> dict | None:

@@ -53,6 +53,66 @@ def test_module_symbol_search(sample_root):
     assert c.get("/api/source/nope.py").status_code == 404
 
 
+def test_code_links_and_callers(sample_root):
+    c = client_for(sample_root)
+    links = {(x["line"], x["name"]): x for x in c.get("/api/source/shop/api.py").json()["links"]}
+    # a resolved call leads to its one definition, with where it is
+    charge = links[(9, "charge")]
+    assert charge["tier"] == "resolved"
+    assert [(t["id"], t["file"], t["line"]) for t in charge["targets"]] == [("shop.payments.gateway.charge", "shop/payments/gateway.py", 7)]
+    # an ambiguous one to each candidate
+    assert {t["id"] for t in links[(8, "record")]["targets"]} == {"shop.payments.fees.Refund.record", "shop.payments.gateway.record"}
+    assert all(x["targets"] for x in links.values())
+    callers = c.get("/api/callers/shop.payments.gateway.charge").json()
+    assert {(x["caller"], x["caller_name"], x["file"], x["line"]) for x in callers} == {("shop.api.checkout", "checkout", "shop/api.py", 9)}
+    assert c.get("/api/callers/nope").status_code == 404
+
+
+def test_short_name_and_line_breaks(tmp_path):
+    from trigpoint import graph
+    assert graph.short_name("a/b.cpp#ns::Class::run") == graph.short_name("pkg.mod.Class.run") == graph.short_name("a/b.ts#Class.run") == "run"
+    # lines as the index counts them: a form feed is not a line break, CRLF is
+    (tmp_path / "f.py").write_bytes(b"a = 1\r\n\x0c\nb = 2\nc = 3\n")
+    assert graph.read_source(tmp_path, "f.py", 3, 3) == "b = 2"
+
+
+def test_unresolved_calls_link_by_name(sample_root):
+    from trigpoint.indexer.model import CallSite
+    project = Project(sample_root)
+    project.ensure_index()
+    # a call too common to resolve, twice on one line: listed under every definition of its name
+    sites = project.store.call_sites() + [CallSite("shop.api", "shop.api.checkout", 8, 4, "record", "unresolved", []),
+                                          CallSite("shop.api", "shop.api.checkout", 8, 20, "record", "unresolved", [])]
+    project.store.replace_calls(sites)
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    unresolved = [x for x in c.get("/api/source/shop/api.py").json()["links"] if x["tier"] == "unresolved"]
+    assert len(unresolved) == 2
+    assert {t["id"] for t in unresolved[0]["targets"]} == {"shop.payments.fees.Refund.record", "shop.payments.gateway.record"}
+    callers = c.get("/api/callers/shop.payments.gateway.record").json()
+    assert [(x["file"], x["line"]) for x in callers if x["file"] == "shop/api.py"] == [("shop/api.py", 8)]  # one entry per line
+
+
+def test_code_links_follow_ai_picks(sample_root):
+    project = Project(sample_root)
+    project.ensure_index()
+    project.store.replace_ai([], [
+        {"src": "shop.api.checkout", "dst": "shop.payments.gateway.record", "line": 8,
+         "note": {"type": "pick", "module": "shop.api", "file": "shop/api.py", "line": 8, "name": "record"}},
+        {"src": "shop.api.checkout", "dst": "shop.models.Base", "line": 7,
+         "note": {"type": "link", "module": "shop.api", "file": "shop/api.py", "line": 7}},
+    ])
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    links = c.get("/api/source/shop/api.py").json()["links"]
+    record = next(x for x in links if x["name"] == "record")
+    assert [(t["id"], t["ai"]) for t in record["targets"]][0] == ("shop.payments.gateway.record", True)
+    assert any(x["tier"] == "inferred" and x["name"] == "Base" and x["col"] == -1 for x in links)
+    inferred = c.get("/api/callers/shop.models.Base").json()
+    assert {"caller": "shop.api.checkout", "caller_name": "checkout", "file": "shop/api.py", "line": 7, "tier": "inferred"} in inferred
+    # a pick is the static call it settles, not a second caller
+    record = c.get("/api/callers/shop.payments.gateway.record").json()
+    assert [(x["file"], x["line"], x["tier"]) for x in record if x["file"] == "shop/api.py"] == [("shop/api.py", 8, "inferred")]
+
+
 def test_language_switch(sample_root):
     c = client_for(sample_root)
     assert c.get("/api/status").json()["lang"] == "zh"
