@@ -24,6 +24,7 @@ import { CODE_PAD, landingIn, placeLinks, type Def, type LinkSpot } from "./link
 import { t, useLang } from "./i18n";
 import { appId, buildGeo, flowMarks, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
+import { CodeEditor, EditContext, EditStatus, useCodeEdit, type EditRequest } from "./CodeEditor";
 import { Pin } from "./Icons";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
@@ -225,29 +226,34 @@ function sourceOf(file: string, rev: number) {
   }
   return p;
 }
-/** A file's text and the calls in it: null while loading, false when it could not be loaded. */
-function useFile(file: string | undefined, rev: number) {
-  const [text, setText] = useState<SourceFile | null | false>(null);
+/** A file's text and the calls in it: null while loading, false when it could not be loaded. A new
+ * map of the same file keeps what it had until the new one is in, so a card being edited is not torn
+ * down (and its text box does not lose the cursor) when the map reloads after a save. `at`: the index
+ * the shown text is from (it lags the map's while the new one loads). */
+function useFile(file: string | undefined, rev: number, indexedAt: number) {
+  const [got, setGot] = useState<{ src: SourceFile | null | false; at: number }>({ src: null, at: 0 });
+  const shownFile = useRef(file);
   useEffect(() => {
     if (!file) return;
     let live = true;
-    setText(null);
+    if (shownFile.current !== file) setGot({ src: null, at: 0 });
+    shownFile.current = file;
     sourceOf(file, rev).then(
-      (t) => live && setText(t),
-      () => live && setText(false),
+      (src) => live && setGot({ src, at: indexedAt }),
+      () => live && setGot({ src: false, at: indexedAt }),
     );
     return () => {
       live = false;
     };
-  }, [file, rev]);
-  return text;
+  }, [file, rev, indexedAt]);
+  return got;
 }
 
 /** The lines of a block's code, once its file has loaded: null while loading, false on failure. */
 function useBlockLines(data: MapData) {
   // zoomed so far out that a line of code is under 1.5px: draw no code (a locked level may get here)
   const legible = useStore((st) => st.transform[2] * LINE >= 1.5);
-  const src = useFile(legible ? (data.fileOf as string | undefined) : undefined, data.rev as number);
+  const { src, at } = useFile(legible ? (data.fileOf as string | undefined) : undefined, data.rev as number, data.indexedAt as number);
   const start = data.g.sym?.line ?? 1;
   const end = data.g.sym?.end_line ?? data.g.loc;
   // a card loaded before zooming out draws no code either
@@ -255,7 +261,7 @@ function useBlockLines(data: MapData) {
     () => (!legible ? null : src ? src.text.split("\n").slice(start - 1, end) : src),
     [legible, src, start, end],
   );
-  return { start, end, lines, legible, links: src ? src.links : null };
+  return { start, end, lines, legible, links: src ? src.links : null, textAt: at };
 }
 
 /** The function level: each class or function is a class-diagram box; under its name, its code
@@ -294,31 +300,41 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
   );
 });
 
-/** The code level: an editor-like card per block, its real code at the map's scale. */
+/** The code level: an editor-like card per block, its real code at the map's scale. The one
+ * selected card is an editor: its text takes the mouse (select, type), its tab drags the card. */
 const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   const lang = useLang();
   const { g, dim, moved } = data;
   const k = kindOf(g);
   const file = data.fileOf as string | undefined;
-  const { start, end, lines, legible, links } = useBlockLines(data);
-  const shown = lines || null;
+  const { start, end, lines, legible, links, textAt } = useBlockLines(data);
+  const ed = useCodeEdit(g.id, file, start, end, legible && Array.isArray(lines) && data.change !== "deleted" ? lines : null, textAt);
+  const shown = ed.text === null ? null : ed.text.split("\n");
   const nav = useContext(CodeNav);
-  // calls lead to their definitions, and a definition's own name to who calls it
+  // calls lead to their definitions, and a definition's own name to who calls it (on the code as
+  // it is in the file: not on an unsaved edit, whose lines the index has not seen)
   const placed = useMemo(() => {
-    if (!shown || !links) return null;
+    if (!lines || !links || ed.dirty) return null;
     const defs: Def[] = [...(g.sym ? [g.sym] : []), ...(data.members ?? [])];
-    return placeLinks(shown, start, links, defs);
-  }, [shown, links, start, g.sym, data.members, lang]); // eslint-disable-line react-hooks/exhaustive-deps -- lang: the titles
+    return placeLinks(lines, start, links, defs);
+  }, [lines, links, ed.dirty, start, g.sym, data.members, lang]); // eslint-disable-line react-hooks/exhaustive-deps -- lang: the titles
   const html = useMemo(
-    () => (shown ? highlight(shown.join("\n"), (data.lang as string) ?? "", placed?.marks) : ""),
-    [shown, data.lang, placed],
+    () => (ed.text !== null ? highlight(ed.text, (data.lang as string) ?? "", placed?.marks) : ""),
+    [ed.text, data.lang, placed],
   );
+  const follow = (target: EventTarget | null, x: number, y: number) => {
+    const el = target instanceof Element ? target.closest("[data-link]") : null;
+    const spot = el && placed?.spots[Number(el.getAttribute("data-link"))];
+    if (!spot) return false;
+    nav.follow(spot, x, y);
+    return true;
+  };
   // arriving here from a link: scroll the line into the card and light it up
   const textRef = useRef<HTMLPreElement>(null);
   const land = nav.landing?.block === g.id ? nav.landing : null;
   const landAt = land ? Math.max(0, Math.min(land.line, end) - start) : -1;
   useEffect(() => {
-    const body = textRef.current?.parentElement;
+    const body = textRef.current?.closest<HTMLElement>(".code-body"); // the editor nests its code one deeper
     if (!body) return;
     // a card drawn again (zoomed or panned back) opens where it was left; a new landing scrolls it once
     if (land && land !== scrolledTo) {
@@ -331,26 +347,34 @@ const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
     return () => body.removeEventListener("scroll", keep);
   }, [land?.seq, !!shown]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
-    <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
+    <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${ed.editable ? " editing" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
       <div className="code-tab">
         <b style={{ color: k.color }}>{k.icon}</b>
         <span className="mono">{g.label}</span>
         <small>{file} · {t(`第 ${start}–${end} 行`, `lines ${start}–${end}`)}</small>
+        <EditStatus ed={ed} />
       </div>
       <Scroll className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
         {land && shown && <div key={land.seq} className="code-land" style={{ top: CODE_PAD + landAt * LINE }} />}
-        {shown ? (
+        {ed.editable ? (
+          <CodeEditor
+            preRef={textRef}
+            text={ed.text!}
+            html={html}
+            lang={(data.lang as string) ?? ""}
+            busy={ed.busy}
+            onChange={ed.setText}
+            onSave={ed.submit}
+            onLink={(e) => follow(e.target, e.clientX, e.clientY)}
+          />
+        ) : shown ? (
           <pre
             ref={textRef}
             className="code-text"
             dangerouslySetInnerHTML={{ __html: html }}
             onClick={(e) => {
-              const el = e.target instanceof Element ? e.target.closest("[data-link]") : null;
-              const spot = el && placed?.spots[Number(el.getAttribute("data-link"))];
-              if (!spot) return;
-              e.stopPropagation(); // a link is not a click on the card: it doesn't select it
-              nav.follow(spot, e.clientX, e.clientY);
+              if (follow(e.target, e.clientX, e.clientY)) e.stopPropagation(); // a link is not a click on the card: it doesn't select it
             }}
           />
         ) : (
@@ -439,6 +463,8 @@ interface Props {
   onSelect: (ids: string[]) => void;
   /** ask the AI about these blocks (switches to the Q&A panel) */
   onAsk: (ids: string[]) => void;
+  /** the code was edited and saved, and the server re-indexed: load the map again */
+  onEdited: () => void;
 }
 
 /** How far the user dragged a block from its home. Stored as an offset, so it survives a re-index. */
@@ -514,7 +540,7 @@ export function MapView(props: Props) {
 }
 
 function TheMap({
-  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, flow, onSelect: appSelect, onAsk: appAsk,
+  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, flow, onSelect: appSelect, onAsk: appAsk, onEdited,
 }: Props & { geo: Geo; overview: Overview }) {
   const lang = useLang();
   const onSelect = useCallback((ids: string[]) => appSelect(ids.map(appId)), [appSelect]);
@@ -641,6 +667,7 @@ function TheMap({
       const data: MapData = { g, color, ai, change };
       if (g.kind === "block") {
         data.rev = srcRev;
+        data.indexedAt = overview.summary.indexed_at;
         data.members = extra.members.get(id);
         const mod = g.sym?.module ?? g.parent!;
         data.lang = extra.lang.get(mod);
@@ -1025,9 +1052,28 @@ function TheMap({
   const selIds = present(selection);
   const multi = selIds.length > 1;
 
+  // ---- editing: the one selected card at the code level ------------------------
+  const editing = level >= 4 && selIds.length === 1 ? selIds[0] : null;
+  const edit = useMemo(
+    () => ({
+      editing,
+      save: async (r: EditRequest) => {
+        const saved = await api.editSource(r).catch((e: Error) => {
+          // changed elsewhere: load the new code under the edit, which the next save may overwrite
+          if (e.message.startsWith("409 ")) api.reindex().then(onEdited, () => undefined);
+          throw e;
+        });
+        onEdited();
+        return saved.indexed_at;
+      },
+    }),
+    [editing, onEdited],
+  );
+
   return (
     <div ref={wrap} className={`tp-map lv-${level} ${fading ? "fading" : ""}`} style={{ "--code-tab": `${CARD_HEAD * CODE_K}px` } as CSSProperties}>
       <CodeNav.Provider value={nav}>
+      <EditContext.Provider value={edit}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -1035,7 +1081,7 @@ function TheMap({
         onNodesChange={onNodesChange}
         onlyRenderVisibleElements
         onNodeClick={() => setMenu(null)}
-        onNodeDoubleClick={(_, n) => enter(n.id)}
+        onNodeDoubleClick={(e, n) => !typing(e.target) && enter(n.id)}
         onNodeMouseEnter={(_, n) => level >= 3 && !isFrame(n) && setHover(n.id)}
         onNodeMouseLeave={() => setHover(null)}
         onPaneClick={() => {
@@ -1093,6 +1139,7 @@ function TheMap({
           {anyMoved(selIds) && <button onClick={() => putBack(selIds)}>{t("放回原处", "Put back")}</button>}
         </NodeToolbar>
       </ReactFlow>
+      </EditContext.Provider>
       </CodeNav.Provider>
       <Ladder
         K={geo.K}

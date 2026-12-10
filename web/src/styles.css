@@ -531,8 +531,26 @@ aside {
 }
 @keyframes code-land { from { background: color-mix(in srgb, var(--accent) 45%, transparent); } }
 .code-body pre { margin: 0; font: 13px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; tab-size: 4; }
-.code-gut { flex: none; padding: 0 10px 0 8px; text-align: right; color: var(--ed-gutter); user-select: none; }
+.code-gut { flex: none; padding: 0 10px 0 8px; text-align: right; color: var(--ed-gutter); user-select: none; position: sticky; left: 0; z-index: 1; background: var(--ed-bg); }
 .code-text { flex: 1 0 auto; color: var(--ed-fg); padding-right: 12px; }
+/* the selected card's editor: a transparent textarea exactly over the highlighted code */
+.code-edit { position: relative; flex: 1 0 auto; cursor: text; }
+.code-edit .code-text { display: block; }
+.code-input {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0 12px 0 0; border: 0; outline: 0;
+  resize: none; overflow: hidden; background: transparent; color: transparent; caret-color: var(--ed-fg);
+  font: 13px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; tab-size: 4; letter-spacing: normal;
+}
+.code-input::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); color: transparent; }
+.edit-status { flex: none; margin-left: auto; font-style: normal; color: var(--accent); }
+.edit-status.err { flex: 0 1 auto; color: var(--chg-deleted, #d33); overflow: hidden; text-overflow: ellipsis; }
+.edit-status.acts { display: flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+.edit-status.acts span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.edit-btn {
+  flex: none; margin-left: .5em; padding: .1em .5em; font: inherit; font-size: .92em; color: var(--ed-fg); cursor: pointer;
+  background: var(--ed-bg); border: 1px solid var(--ed-line); border-radius: 4px;
+}
+.edit-btn:hover { border-color: var(--accent); }
 .tk-kw { color: var(--tk-kw); } .tk-ctl { color: var(--tk-ctl); } .tk-str { color: var(--tk-str); } .tk-num { color: var(--tk-num); }
 .tk-com { color: var(--tk-com); font-style: italic; } .tk-fn { color: var(--tk-fn); } .tk-type { color: var(--tk-type); }
 .tk-var { color: var(--tk-var); } .tk-meta { color: var(--tk-meta); }

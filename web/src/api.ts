@@ -438,6 +438,10 @@ export const api = {
   /** a whole file's text, for the code level of the map */
   source: (file: string) => get<SourceFile>(`/api/source/${file.split("/").map(enc).join("/")}`),
   callers: (id: string) => get<CallerSite[]>(`/api/callers/${enc(id)}`),
+  /** write a block's edited code into its file (lines start..end must still read `old`); the server
+   * re-indexes and answers with the new index */
+  editSource: (r: { file: string; start: number; end: number; old: string; text: string }) =>
+    post<{ indexed_at: number }>("/api/source/edit", r),
   symbol: (id: string) => get<SymbolDetail>(`/api/symbol/${enc(id)}`),
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}`),
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),

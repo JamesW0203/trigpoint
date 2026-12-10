@@ -26,6 +26,7 @@ from trigpoint.adapters.git_cli import GitCli
 from trigpoint.adapters.github_cli import GhPullRequests
 from trigpoint.adapters.plain_directory import PlainDirectory
 from trigpoint.agent import Agent, AgentUnavailable
+from trigpoint.i18n import tr
 from trigpoint.indexer import IndexStore, file_signature, index_repository, python_ast
 from trigpoint.precise import Precise
 from trigpoint.workspace.model import (
@@ -69,6 +70,15 @@ class Choose(BaseModel):
 class Explain(BaseModel):
     id: str
     again: bool = False  # retry after a failure
+
+
+class Edit(BaseModel):
+    """Lines ``start``..``end`` of ``file`` read ``old`` on the page; write ``text`` in their place."""
+    file: str
+    start: int
+    end: int
+    old: str
+    text: str
 
 
 class SwitchBranch(BaseModel):
@@ -324,6 +334,27 @@ def create_app(project: Project) -> FastAPI:
         if not project.store.symbol(sid):
             raise HTTPException(404, f"unknown symbol {sid}")
         return graph.callers_of(project.store, sid)
+
+    @app.post("/api/source/edit")
+    def edit_source(body: Edit, request: Request):
+        """The code level's editor saves a block: write it into the working-tree file (no commit),
+        then re-index, so the map and its line numbers follow the new code."""
+        _require_local_header(request)
+        known = project.store.query("SELECT 1 FROM symbols WHERE kind='module' AND file=? LIMIT 1", (body.file,))
+        if not known:
+            raise HTTPException(404, f"unknown file {body.file}")
+        try:
+            graph.replace_lines(project.root, body.file, body.start, body.end, body.old, body.text)
+        except graph.EditConflict as e:
+            raise HTTPException(409, tr("这段代码在别处被改过了，没有保存。", "This code was changed elsewhere, so it was not saved.")) from e
+        except UnicodeDecodeError as e:
+            raise HTTPException(422, tr(f"{body.file} 不是 UTF-8 文本，不能在这里改",
+                                        f"{body.file} is not UTF-8 text and cannot be edited here")) from e
+        except (OSError, ValueError) as e:
+            raise HTTPException(404, str(e)) from e
+        project.ensure_index(force=True)  # it did change, even where the mtime is too coarse to tell
+        project.start_precise()
+        return {"indexed_at": project.store.summary()["indexed_at"]}
 
     @app.get("/api/symbol/{sid:path}")
     def symbol(sid: str):

@@ -11,6 +11,7 @@ import {
   type Status,
   type WorkspaceInfo,
 } from "./api";
+import { dropDrafts } from "./CodeEditor";
 import { isTestModule, MapView } from "./MapView";
 import { FilePanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
 import { AiBox } from "./Ai";
@@ -70,7 +71,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   // AI notes that landed since the map was loaded: laid over it without a new layout
   const [aiNotes, setAiNotes] = useState<Record<string, AiNoteRow>>({});
-  const [symRev, setSymRev] = useState(0); // some module did: refetch the selected symbol's neighbours
+  const [symRev, setSymRev] = useState(0); // some module or edit did: refetch the selected symbol
   const landedAt = useRef<Record<string, number>>({});
   // the explorer: the repository's files and branch, what the map is compared against, and a file
   // opened in the tree that has no block on the map (README, config…)
@@ -99,6 +100,7 @@ export function App() {
       setSelection([]);
       setTreeOnly(null);
       setFlyTo(null);
+      dropDrafts(); // unsaved edits too: saving one now would write it onto the other branch
     }
     lastHead.current = head;
     setWorkspace(ws);
@@ -186,6 +188,11 @@ export function App() {
     },
     [status?.summary.indexed_at, load, overview],
   );
+  /** Code was edited on the map and saved: the map and the selected symbol's code are out of date. */
+  const edited = useCallback(() => {
+    setSymRev((v) => v + 1);
+    load();
+  }, [load]);
   /** The note the page already has for `id`: landed this session, or carried by the overview. */
   const knownNote = (id: string): AiNoteRow | undefined => {
     if (aiNotes[id]) return aiNotes[id];
@@ -472,6 +479,7 @@ export function App() {
               flow={flow}
               onSelect={setSelection}
               onAsk={ask}
+              onEdited={edited}
             />
           </ReactFlowProvider>
           <div className="legend">

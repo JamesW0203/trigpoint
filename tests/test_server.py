@@ -269,3 +269,57 @@ def test_the_page_is_never_taken_from_the_browser_cache(sample_root):
     for path in ("/", "/some/client/route"):
         r = c.get(path)
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+
+
+def test_code_level_edit_writes_the_block_back_and_reindexes(sample_root, tmp_path):
+    import shutil
+    root = tmp_path / "repo"
+    shutil.copytree(sample_root, root)
+    gw = root / "shop/payments/gateway.py"
+    gw.write_bytes(gw.read_bytes().replace(b"\n", b"\r\n"))  # a CRLF file stays CRLF
+    c = client_for(root)
+    h = {"X-Trigpoint": "1"}
+    sym = c.get("/api/symbol/shop.payments.gateway.charge").json()
+    start, end = sym["line"], sym["end_line"]
+    old = "\n".join(c.get("/api/source/shop/payments/gateway.py").json()["text"].split("\n")[start - 1:end])
+    new = old.replace("    return payload", "    log(payload)\n    return payload")
+    body = {"file": "shop/payments/gateway.py", "start": start, "end": end, "old": old, "text": new}
+    assert c.post("/api/source/edit", json=body).status_code == 403  # the page's header is required
+    before = c.get("/api/status").json()["summary"]["indexed_at"]
+    r = c.post("/api/source/edit", json=body, headers=h)
+    assert r.status_code == 200
+    assert "    log(payload)\r\n    return payload\r\n" in gw.read_bytes().decode()
+    assert r.json()["indexed_at"] > before
+    after = c.get("/api/symbol/shop.payments.gateway.charge").json()
+    assert after["end_line"] == end + 1  # re-indexed: the map's line numbers follow
+    # the same save again: those lines no longer read `old`, so nothing is overwritten
+    assert c.post("/api/source/edit", json=body, headers=h).status_code == 409
+    assert gw.read_bytes().decode().count("log(payload)") == 1
+    assert c.post("/api/source/edit", json={**body, "file": "../etc/passwd"}, headers=h).status_code == 404
+
+
+def test_code_level_edit_line_numbers_match_the_index_and_bad_files_are_refused(sample_root, tmp_path):
+    import shutil
+    from trigpoint import graph
+    root = tmp_path / "repo"
+    shutil.copytree(sample_root, root)
+    gw = root / "shop/payments/gateway.py"
+    gw.write_text("# page one\f page two\n" + gw.read_text())  # a form feed is no line break for the indexer
+    c = client_for(root)
+    h = {"X-Trigpoint": "1"}
+    sym = c.get("/api/symbol/shop.payments.gateway.charge").json()
+    start, end = sym["line"], sym["end_line"]
+    lines = c.get("/api/source/shop/payments/gateway.py").json()["text"].split("\n")
+    assert lines[start - 1].startswith("def charge")  # the code level and the index count lines alike
+    old = "\n".join(lines[start - 1:end])
+    body = {"file": "shop/payments/gateway.py", "start": start, "end": end, "old": old, "text": old + "  # ok"}
+    assert c.post("/api/source/edit", json=body, headers=h).status_code == 200
+    # a file that is not UTF-8 would be mangled: refused, untouched
+    latin = root / "shop/models.py"
+    latin.write_bytes(latin.read_bytes() + "# caf\xe9\n".encode("latin-1"))
+    c.post("/api/reindex", headers=h)
+    raw = latin.read_bytes()
+    r = c.post("/api/source/edit", json={"file": "shop/models.py", "start": 1, "end": 1, "old": "", "text": "x"}, headers=h)
+    assert r.status_code == 422 and latin.read_bytes() == raw
+    with pytest.raises(ValueError):
+        graph.replace_lines(root, "../outside.py", 1, 1, "", "x")
