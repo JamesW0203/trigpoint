@@ -182,3 +182,13 @@ def test_a_hop_counts_nested_code_by_exact_prefix_only(project):
                        "('src/a.ts#Foo.run.inner', 'src/b.ts#go', 'calls', 'resolved', 1)")
     assert graph.flow_hop(store, "src/a.ts#Foo.run", "src/b.ts#go") == {"kind": "call", "tier": "resolved"}
     assert graph.flow_hop(store, "src/a.ts#foo.run", "src/b.ts#go") == {"kind": "none"}  # not the same name
+
+
+def test_a_hop_between_classes_counts_calls_to_their_methods(project):
+    from trigpoint import graph
+
+    store = project.store
+    assert graph.flow_hop(store, "shop.models.Order", "shop.models.Base") == {"kind": "call", "tier": "resolved"}
+    # checkout calls Order (resolved) and Refund.record (ambiguous): the weaker edge counts
+    assert graph.flow_hop(store, "shop.models.Order", "shop.payments.fees.Refund") == {
+        "kind": "via", "via": "shop.api.checkout", "tier": "ambiguous"}

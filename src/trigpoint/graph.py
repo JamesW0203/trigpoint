@@ -243,30 +243,40 @@ def _weaker(a: str, b: str) -> str:
     return a if _TIER_RANK.get(a, 9) >= _TIER_RANK.get(b, 9) else b
 
 
-def flow_hop(store: IndexStore, a: str, b: str) -> dict:
-    """What the call graph says about one step of a flow, from ``a`` to ``b``.
+def _under(col: str, sid: str) -> tuple[str, tuple]:
+    """SQL for ``col`` being ``sid`` or nested in it (``sid.x``), on the column's index: a range
+    compared byte for byte ('/' follows '.'), so ``foo.x`` is not nested in ``Foo``."""
+    return f"({col}=? OR ({col}>=? AND {col}<?))", (sid, sid + ".", sid + "/")
 
-    ``call``: ``a`` (or code nested in it) calls ``b``. ``return``: ``b`` calls ``a``, so the data
-    goes back to the caller. ``via``: one function calls both (in which order, the
-    edges don't say), which is how most pipelines chain their steps. ``none``: static analysis sees no link; only the agent
-    says so. ``tier`` is the weakest edge the hop rests on.
+
+def flow_hop(store: IndexStore, a: str, b: str) -> dict:
+    """What the call graph says about one step of a flow, from ``a`` to ``b``. A step that is a
+    class or function stands for the code nested in it too (its methods, inner functions).
+
+    ``call``: ``a`` calls ``b``. ``return``: ``b`` calls ``a``, so the data goes back to the caller.
+    ``via``: one function calls both (in which order, the edges don't say), which is how most
+    pipelines chain their steps. ``none``: static analysis sees no link; only the agent says so.
+    ``tier`` is the weakest edge the hop rests on.
     """
     def best(src: str, dst: str) -> str | None:
-        rows = store.query(
-            # a prefix compared exactly: LIKE ignores case, and Foo.x is not nested in foo
-            "SELECT tier FROM edges WHERE kind='calls' AND (src=? OR substr(src, 1, ?)=?) "
-            "AND (dst=? OR substr(dst, 1, ?)=?)",
-            (src, len(src) + 1, src + ".", dst, len(dst) + 1, dst + "."))
+        (ws, ps), (wd, pd) = _under("src", src), _under("dst", dst)
+        rows = store.query(f"SELECT tier FROM edges WHERE kind='calls' AND {ws} AND {wd}", ps + pd)
         return min((r["tier"] for r in rows), key=lambda t: _TIER_RANK.get(t, 9), default=None)
+
+    def callers(sid: str) -> dict[str, str]:
+        where, params = _under("dst", sid)
+        out: dict[str, str] = {}
+        for r in store.query(f"SELECT src, tier FROM edges WHERE kind='calls' AND {where}", params):
+            out[r["src"]] = min(out.get(r["src"], r["tier"]), r["tier"], key=lambda t: _TIER_RANK.get(t, 9))
+        return out
 
     if (tier := best(a, b)):
         return {"kind": "call", "tier": tier}
     if (tier := best(b, a)):
         return {"kind": "return", "tier": tier}
-    rows = store.query(
-        "SELECT DISTINCT x.src AS via, x.tier AS ta, y.tier AS tb FROM edges x "
-        "JOIN edges y ON x.src = y.src AND y.kind='calls' WHERE x.kind='calls' AND x.dst=? AND y.dst=?", (a, b))
-    if rows:
-        r = min(rows, key=lambda r: (_TIER_RANK.get(_weaker(r["ta"], r["tb"]), 9), r["via"]))
-        return {"kind": "via", "via": r["via"], "tier": _weaker(r["ta"], r["tb"])}
+    ca, cb = callers(a), callers(b)
+    both = [(_weaker(ca[v], cb[v]), v) for v in ca.keys() & cb.keys()]
+    if both:
+        tier, via = min(both, key=lambda x: (_TIER_RANK.get(x[0], 9), x[1]))
+        return {"kind": "via", "via": via, "tier": tier}
     return {"kind": "none"}

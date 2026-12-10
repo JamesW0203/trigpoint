@@ -280,14 +280,8 @@ export function App() {
     [setSelected, fly, known],
   );
 
-  /** The steps of the flow card last used: numbered on the map while only its steps are selected. */
+  /** The steps of the flow card last used: the map numbers them while only its steps are selected. */
   const [flow, setFlow] = useState<string[] | null>(null);
-  const marks = useMemo(() => {
-    if (!flow || !selection.length || !selection.every((id) => flow.includes(id))) return null;
-    const m: Record<string, number[]> = {};
-    flow.forEach((id, i) => (m[id] ??= []).push(i + 1));
-    return m;
-  }, [flow, selection]);
   /** Links in the Q&A: fly and select on the map, and leave the conversation on screen. */
   const chatLinks = useMemo(
     () => ({
@@ -445,7 +439,7 @@ export function App() {
               storeKey={`trigpoint.map:${status?.root ?? ""}`}
               aiNotes={aiNotes}
               flyTo={flyTo}
-              marks={marks}
+              flow={flow}
               onSelect={setSelection}
               onAsk={ask}
             />

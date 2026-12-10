@@ -374,8 +374,9 @@ interface Props {
   aiNotes: Record<string, AiNoteRow>;
   /** fly to these ids (directories, files, classes, functions or methods); seq repeats a request */
   flyTo: { ids: string[]; seq: number } | null;
-  /** step numbers of a flow from the Q&A, by id: drawn as badges on the blocks */
-  marks: Record<string, number[]> | null;
+  /** the steps of a flow from the Q&A, in order: numbered on their blocks while the selection is
+   * only blocks that hold its steps */
+  flow: string[] | null;
   onSelect: (ids: string[]) => void;
   /** ask the AI about these blocks (switches to the Q&A panel) */
   onAsk: (ids: string[]) => void;
@@ -437,7 +438,7 @@ export function MapView(props: Props) {
 }
 
 function TheMap({
-  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, marks, onSelect: appSelect, onAsk: appAsk,
+  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, flow, onSelect: appSelect, onAsk: appAsk,
 }: Props & { geo: Geo; overview: Overview }) {
   const lang = useLang();
   const onSelect = useCallback((ids: string[]) => appSelect(ids.map(appId)), [appSelect]);
@@ -671,12 +672,14 @@ function TheMap({
   const styled = useMemo(() => {
     // a selected method is drawn on its class's block; a selected block, zoomed out, on its file
     const sel = new Set(selection.map(drawnAs));
-    // a flow's step numbers, on the block each step is drawn as at this level
+    // a flow's step numbers, on the block each step is drawn as at this level (a method on its
+    // class, a function zoomed out on its file), while every selected block holds a step
     const steps = new Map<string, number[]>();
-    for (const [id, ns] of Object.entries(marks ?? {})) {
+    (flow ?? []).forEach((id, i) => {
       const at = drawnAs(id);
-      if (at) steps.set(at, [...(steps.get(at) ?? []), ...ns]);
-    }
+      if (at) steps.set(at, [...(steps.get(at) ?? []), i + 1]);
+    });
+    if (!sel.size || [...sel].some((id) => !id || !steps.has(id))) steps.clear();
     return laid.map((n) => {
       const note = aiNotes[n.id];
       const dim = focus !== null && !isFrame(n) && !focus.near.has(n.id);
@@ -685,7 +688,7 @@ function TheMap({
       // a block moves only once it is selected: dragging an unselected block draws a selection box
       return { ...n, selected: sel.has(n.id), draggable: sel.has(n.id), data };
     });
-  }, [laid, selection, aiNotes, focus, offsets, drawnAs, marks]);
+  }, [laid, selection, aiNotes, focus, offsets, drawnAs, flow]);
 
   const nodes = useMemo(
     () =>
