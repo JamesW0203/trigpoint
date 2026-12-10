@@ -236,3 +236,30 @@ def test_code_level_edit_writes_the_block_back_and_reindexes(sample_root, tmp_pa
     assert c.post("/api/source/edit", json=body, headers=h).status_code == 409
     assert gw.read_bytes().decode().count("log(payload)") == 1
     assert c.post("/api/source/edit", json={**body, "file": "../etc/passwd"}, headers=h).status_code == 404
+
+
+def test_code_level_edit_line_numbers_match_the_index_and_bad_files_are_refused(sample_root, tmp_path):
+    import shutil
+    from trigpoint import graph
+    root = tmp_path / "repo"
+    shutil.copytree(sample_root, root)
+    gw = root / "shop/payments/gateway.py"
+    gw.write_text("# page one\f page two\n" + gw.read_text())  # a form feed is no line break for the indexer
+    c = client_for(root)
+    h = {"X-Trigpoint": "1"}
+    sym = c.get("/api/symbol/shop.payments.gateway.charge").json()
+    start, end = sym["line"], sym["end_line"]
+    lines = c.get("/api/source/shop/payments/gateway.py").json()["text"].split("\n")
+    assert lines[start - 1].startswith("def charge")  # the code level and the index count lines alike
+    old = "\n".join(lines[start - 1:end])
+    body = {"file": "shop/payments/gateway.py", "start": start, "end": end, "old": old, "text": old + "  # ok"}
+    assert c.post("/api/source/edit", json=body, headers=h).status_code == 200
+    # a file that is not UTF-8 would be mangled: refused, untouched
+    latin = root / "shop/models.py"
+    latin.write_bytes(latin.read_bytes() + "# caf\xe9\n".encode("latin-1"))
+    c.post("/api/reindex", headers=h)
+    raw = latin.read_bytes()
+    r = c.post("/api/source/edit", json={"file": "shop/models.py", "start": 1, "end": 1, "old": "", "text": "x"}, headers=h)
+    assert r.status_code == 422 and latin.read_bytes() == raw
+    with pytest.raises(ValueError):
+        graph.replace_lines(root, "../outside.py", 1, 1, "", "x")

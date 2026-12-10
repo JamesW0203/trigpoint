@@ -195,7 +195,11 @@ def read_source(root: Path, rel: str, start: int = 1, end: int | None = None) ->
     path = (root / rel).resolve()
     if root.resolve() not in path.parents and path != root.resolve():
         raise ValueError("path outside repository")
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    # lines as the indexer numbers them: split at "\n" only (a form feed or U+2028 is no line
+    # break), the same lines `replace_lines` edits
+    lines = [x.removesuffix("\r") for x in path.read_text(encoding="utf-8", errors="replace").split("\n")]
+    if lines[-1] == "":
+        lines.pop()  # the newline at the end of the file ends the last line, it starts none
     end = len(lines) if end is None else min(end, len(lines))
     return "\n".join(lines[max(0, start - 1):end])
 

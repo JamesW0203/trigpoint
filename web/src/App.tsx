@@ -11,6 +11,7 @@ import {
   type Status,
   type WorkspaceInfo,
 } from "./api";
+import { dropDrafts } from "./CodeEditor";
 import { isTestModule, MapView } from "./MapView";
 import { FilePanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
 import { AiBox } from "./Ai";
@@ -199,6 +200,7 @@ export function App() {
       setError(null);
       try {
         setWorkspace((await run()).workspace);
+        dropDrafts(); // the code on the map is another branch's now
         return true;
       } catch (e) {
         setError(detail(e));

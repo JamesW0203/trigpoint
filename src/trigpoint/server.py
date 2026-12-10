@@ -346,7 +346,7 @@ def create_app(project: Project) -> FastAPI:
                                         f"{body.file} is not UTF-8 text and cannot be edited here")) from e
         except (OSError, ValueError) as e:
             raise HTTPException(404, str(e)) from e
-        project.ensure_index()
+        project.ensure_index(force=True)  # it did change, even where the mtime is too coarse to tell
         project.start_precise()
         return {"indexed_at": project.store.summary()["indexed_at"], "text": graph.read_source(project.root, body.file)}
 

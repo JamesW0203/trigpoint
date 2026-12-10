@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { highlight } from "./highlight";
 import { t } from "./i18n";
+import { enter, tab, unitOf, type Edit } from "./indent";
 
 /** What a block's editor sends to be saved: its lines as loaded, and the text to put there. */
 export interface EditRequest {
@@ -24,6 +25,13 @@ const drafts = new Map<string, string>();
 /** Saved edits waiting for the re-indexed map, by block id: the code the edit was made on. Until
  * the new code arrives the card keeps showing the edit, so it does not flash back to the old code. */
 const landing = new Map<string, string>();
+
+/** The working tree switched to another branch or pull request: unsaved edits belong to the code
+ * that was there, so they go (saving one now would write it onto the other branch). */
+export function dropDrafts() {
+  drafts.clear();
+  landing.clear();
+}
 
 type SaveState = { saving: true } | { error: string } | null;
 
@@ -70,8 +78,6 @@ export function EditStatus({ dirty, state }: { dirty: boolean; state: SaveState 
   return null;
 }
 
-const indentOf = (line: string) => /^[ \t]*/.exec(line)![0];
-
 export function CodeEditor({ text, lang, busy, onChange, onSave }: {
   text: string;
   lang: string;
@@ -83,7 +89,11 @@ export function CodeEditor({ text, lang, busy, onChange, onSave }: {
   const ref = useRef<HTMLTextAreaElement>(null);
   const html = useMemo(() => highlight(text, lang), [text, lang]);
   // through the browser's own editing command, so ⌘Z undoes it like typing
-  const insert = (s: string) => document.execCommand("insertText", false, s);
+  const apply = (el: HTMLTextAreaElement, e: Edit) => {
+    el.setSelectionRange(e.from, e.to);
+    document.execCommand("insertText", false, e.text);
+    el.setSelectionRange(e.selStart, e.selEnd);
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
@@ -93,22 +103,10 @@ export function CodeEditor({ text, lang, busy, onChange, onSave }: {
       el.blur();
     } else if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
-      const unit = indentOf(text.split("\n").find((l) => /^[ \t]+\S/.test(l)) ?? "").startsWith("\t") ? "\t" : "    ";
-      const { selectionStart: a, selectionEnd: b, value } = el;
-      const from = value.lastIndexOf("\n", a - 1) + 1;
-      if (a === b && !e.shiftKey) return void insert(unit);
-      // a selection (or ⇧Tab): indent or outdent each of its lines
-      const to = b > a && value[b - 1] === "\n" ? b - 1 : b;
-      const block = value.slice(from, to).split("\n");
-      const out = block.map((l) => (e.shiftKey ? l.replace(unit === "\t" ? /^\t/ : /^ {1,4}/, "") : unit + l)).join("\n");
-      el.setSelectionRange(from, to);
-      insert(out);
-      el.setSelectionRange(from, from + out.length);
-    } else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.nativeEvent.isComposing) {
+      apply(el, tab(el.value, el.selectionStart, el.selectionEnd, e.shiftKey, unitOf(text)));
+    } else if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      const { selectionStart: a, value } = el;
-      const line = value.slice(value.lastIndexOf("\n", a - 1) + 1, a);
-      insert("\n" + indentOf(line) + (/[:{[(]\s*$/.test(line) ? (indentOf(line).includes("\t") ? "\t" : "    ") : ""));
+      apply(el, enter(el.value, el.selectionStart, el.selectionEnd));
     }
   };
   return (
