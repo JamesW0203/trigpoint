@@ -53,6 +53,39 @@ def test_module_symbol_search(sample_root):
     assert c.get("/api/source/nope.py").status_code == 404
 
 
+def test_code_links_and_callers(sample_root):
+    c = client_for(sample_root)
+    links = {(x["line"], x["name"]): x for x in c.get("/api/source/shop/api.py").json()["links"]}
+    # a resolved call leads to its one definition, with where it is
+    charge = links[(9, "charge")]
+    assert charge["tier"] == "resolved"
+    assert [(t["id"], t["file"], t["line"]) for t in charge["targets"]] == [("shop.payments.gateway.charge", "shop/payments/gateway.py", 7)]
+    # an ambiguous one to each candidate
+    assert {t["id"] for t in links[(8, "record")]["targets"]} == {"shop.payments.fees.Refund.record", "shop.payments.gateway.record"}
+    assert all(x["targets"] for x in links.values())
+    callers = c.get("/api/callers/shop.payments.gateway.charge").json()
+    assert {(x["caller"], x["caller_name"], x["file"], x["line"]) for x in callers} == {("shop.api.checkout", "checkout", "shop/api.py", 9)}
+    assert c.get("/api/callers/nope").status_code == 404
+
+
+def test_code_links_follow_ai_picks(sample_root):
+    project = Project(sample_root)
+    project.ensure_index()
+    project.store.replace_ai([], [
+        {"src": "shop.api.checkout", "dst": "shop.payments.gateway.record", "line": 8,
+         "note": {"type": "pick", "module": "shop.api", "file": "shop/api.py", "line": 8, "name": "record"}},
+        {"src": "shop.api.checkout", "dst": "shop.models.Base", "line": 7,
+         "note": {"type": "link", "module": "shop.api", "file": "shop/api.py", "line": 7}},
+    ])
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    links = c.get("/api/source/shop/api.py").json()["links"]
+    record = next(x for x in links if x["name"] == "record")
+    assert [(t["id"], t["ai"]) for t in record["targets"]][0] == ("shop.payments.gateway.record", True)
+    assert any(x["tier"] == "inferred" and x["name"] == "Base" and x["col"] == -1 for x in links)
+    inferred = c.get("/api/callers/shop.models.Base").json()
+    assert {"caller": "shop.api.checkout", "caller_name": "checkout", "file": "shop/api.py", "line": 7, "tier": "inferred"} in inferred
+
+
 def test_language_switch(sample_root):
     c = client_for(sample_root)
     assert c.get("/api/status").json()["lang"] == "zh"

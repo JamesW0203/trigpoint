@@ -380,6 +380,16 @@ aside {
 }
 .ctx-menu button { display: flex; justify-content: space-between; gap: 16px; text-align: left; }
 .ctx-menu kbd { color: var(--muted); font: 11px ui-monospace, monospace; }
+.ctx-title { padding: 4px 8px 6px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); margin-bottom: 4px; max-width: 420px; }
+.ctx-jumps { display: flex; flex-direction: column; max-height: 50vh; overflow: auto; }
+.ctx-tag { font-style: normal; font-size: 10px; margin-left: 6px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--edge-inferred); color: var(--edge-inferred); }
+.map-back {
+  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px; cursor: pointer;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / .12);
+}
+.map-back:hover { border-color: var(--accent); }
+.map-back kbd { color: var(--muted); font: 11px ui-monospace, monospace; }
 .map-toast {
   position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 20;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font-size: 13px;
@@ -498,7 +508,16 @@ aside {
 }
 .code-tab b { font: 600 .96em ui-monospace, monospace; }
 .code-tab small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
-.code-body { flex: 1; min-height: 0; display: flex; align-items: flex-start; padding-top: 6px; }
+.code-body { position: relative; flex: 1; min-height: 0; display: flex; align-items: flex-start; padding-top: 6px; } /* padding: links.ts CODE_PAD */
+/* click-to-definition: a call or a definition's name is a link, underlined under the pointer */
+.code-text .tk-link { cursor: pointer; }
+.code-text .tk-link:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* the line a link landed on: lit up, then fading to a faint mark */
+.code-land {
+  position: absolute; left: 0; right: 0; height: 18px; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 14%, transparent); animation: code-land 1.6s ease-out;
+}
+@keyframes code-land { from { background: color-mix(in srgb, var(--accent) 45%, transparent); } }
 .code-body pre { margin: 0; font: 13px/18px ui-monospace, "SF Mono", Menlo, Consolas, monospace; white-space: pre; tab-size: 4; }
 .code-gut { flex: none; padding: 0 10px 0 8px; text-align: right; color: var(--ed-gutter); user-select: none; }
 .code-text { flex: 1 0 auto; color: var(--ed-fg); padding-right: 12px; }

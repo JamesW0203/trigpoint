@@ -262,6 +262,44 @@ export interface FileText {
 }
 
 /** A class or function: a block of the map (top-level ones), or a member listed inside one. */
+/** A definition a call in the code can lead to. */
+export interface LinkTarget {
+  id: string;
+  name: string;
+  kind: string;
+  file: string;
+  line: number;
+  /** the AI layer pinned the call to this candidate */
+  ai: boolean;
+}
+
+/** A call in a file that leads to code in the repo (click-to-definition on the code level). */
+export interface CodeLink {
+  line: number;
+  /** of the callee's name token; -1 when unknown (a reference the AI layer found) */
+  col: number;
+  name: string;
+  /** resolved: one target; ambiguous: a few candidates; unresolved: every definition of that name;
+   * inferred: a reference the AI layer found */
+  tier: Tier | "unresolved";
+  targets: LinkTarget[];
+}
+
+export interface SourceFile {
+  file: string;
+  text: string;
+  links: CodeLink[];
+}
+
+/** A call site that may lead to a symbol ("who calls this"). */
+export interface CallerSite {
+  caller: string;
+  caller_name: string;
+  file: string;
+  line: number;
+  tier: Tier;
+}
+
 export interface SymbolRow {
   id: string;
   label: string;
@@ -375,7 +413,8 @@ export const api = {
   openPullRequest: (n: number) =>
     post<{ pull_request: PullRequestInfo; base: string; workspace: WorkspaceInfo; summary: Summary }>(`/api/pull-requests/${n}/open`),
   /** a whole file's text, for the code level of the map */
-  source: (file: string) => get<{ file: string; text: string }>(`/api/source/${file.split("/").map(enc).join("/")}`),
+  source: (file: string) => get<SourceFile>(`/api/source/${file.split("/").map(enc).join("/")}`),
+  callers: (id: string) => get<CallerSite[]>(`/api/callers/${enc(id)}`),
   symbol: (id: string) => get<SymbolDetail>(`/api/symbol/${enc(id)}`),
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}`),
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),
