@@ -23,6 +23,7 @@ import { highlight } from "./highlight";
 import { t, useLang } from "./i18n";
 import { appId, buildGeo, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
+import { CodeEditor, EditContext, EditStatus, useCodeEdit, type EditRequest } from "./CodeEditor";
 import { Pin } from "./Icons";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
@@ -210,13 +211,23 @@ function sourceOf(file: string, indexedAt: number) {
   }
   return p;
 }
-/** A file's text: null while loading, false when it could not be loaded. */
+/** A block was saved: the server re-indexed and sent the file's new text, so the code level has it
+ * at once for the new index instead of loading it again. */
+function savedSource(file: string, text: string, indexedAt: number) {
+  if (sources.indexedAt !== indexedAt) sources = { indexedAt, files: new Map() };
+  sources.files.set(file, Promise.resolve(text));
+}
+/** A file's text: null while loading, false when it could not be loaded. A new index of the same
+ * file keeps the old text until the new one is in, so a card being edited is not torn down (and
+ * its text box does not lose the cursor) when the map reloads after a save. */
 function useFileText(file: string | undefined, indexedAt: number) {
   const [text, setText] = useState<string | null | false>(null);
+  const shownFile = useRef(file);
   useEffect(() => {
     if (!file) return;
     let live = true;
-    setText(null);
+    if (shownFile.current !== file) setText(null);
+    shownFile.current = file;
     sourceOf(file, indexedAt).then(
       (t) => live && setText(t),
       () => live && setText(false),
@@ -278,25 +289,30 @@ const Block = memo(function Block({ data, selected }: NodeProps<MapNode>) {
   );
 });
 
-/** The code level: an editor-like card per block, its real code at the map's scale. */
+/** The code level: an editor-like card per block, its real code at the map's scale. The one
+ * selected card is an editor: its text takes the mouse (select, type), its tab drags the card. */
 const Code = memo(function Code({ data, selected }: NodeProps<MapNode>) {
   useLang();
   const { g, dim, moved } = data;
   const k = kindOf(g);
   const file = data.fileOf as string | undefined;
   const { start, end, lines, legible } = useBlockLines(data);
-  const shown = lines || null;
-  const html = useMemo(() => (shown ? highlight(shown.join("\n"), (data.lang as string) ?? "") : ""), [shown, data.lang]);
+  const ed = useCodeEdit(g.id, file, start, end, legible && Array.isArray(lines) && data.change !== "deleted" ? lines : null);
+  const shown = ed.text === null ? null : ed.text.split("\n");
+  const html = useMemo(() => (ed.text !== null && !ed.editable ? highlight(ed.text, (data.lang as string) ?? "") : ""), [ed.text, ed.editable, data.lang]);
   return (
-    <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
+    <div className={`code-card ${selected ? "sel" : ""} ${dim ? "dim" : ""} ${moved ? "moved" : ""}${ed.editable ? " editing" : ""}${chg(data)}`} style={{ "--c": k.color } as CSSProperties}>
       <div className="code-tab">
         <b style={{ color: k.color }}>{k.icon}</b>
         <span className="mono">{g.label}</span>
         <small>{file} · {t(`第 ${start}–${end} 行`, `lines ${start}–${end}`)}</small>
+        <EditStatus dirty={ed.dirty} state={ed.state} />
       </div>
       <Scroll className="code-body">
         <pre className="code-gut">{shown ? shown.map((_, i) => start + i).join("\n") : ""}</pre>
-        {shown ? (
+        {ed.editable ? (
+          <CodeEditor text={ed.text!} lang={(data.lang as string) ?? ""} busy={ed.busy} onChange={ed.setText} onSave={ed.submit} />
+        ) : shown ? (
           <pre className="code-text" dangerouslySetInnerHTML={{ __html: html }} />
         ) : (
           <pre className="code-text muted">
@@ -363,6 +379,8 @@ interface Props {
   onSelect: (ids: string[]) => void;
   /** ask the AI about these blocks (switches to the Q&A panel) */
   onAsk: (ids: string[]) => void;
+  /** the code was edited and saved, and the server re-indexed: load the map again */
+  onEdited: () => void;
 }
 
 /** How far the user dragged a block from its home. Stored as an offset, so it survives a re-index. */
@@ -421,7 +439,7 @@ export function MapView(props: Props) {
 }
 
 function TheMap({
-  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, onSelect: appSelect, onAsk: appAsk,
+  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, onSelect: appSelect, onAsk: appAsk, onEdited,
 }: Props & { geo: Geo; overview: Overview }) {
   const lang = useLang();
   const onSelect = useCallback((ids: string[]) => appSelect(ids.map(appId)), [appSelect]);
@@ -861,8 +879,27 @@ function TheMap({
   const selIds = present(selection);
   const multi = selIds.length > 1;
 
+  // ---- editing: the one selected card at the code level ------------------------
+  const editing = level >= 4 && selIds.length === 1 ? selIds[0] : null;
+  const edit = useMemo(
+    () => ({
+      editing,
+      save: async (r: EditRequest) => {
+        const saved = await api.editSource(r).catch((e: Error) => {
+          // changed elsewhere: load the new code under the edit, which the next save may overwrite
+          if (e.message.startsWith("409 ")) api.reindex().then(onEdited, () => undefined);
+          throw e;
+        });
+        savedSource(r.file, saved.text, saved.indexed_at);
+        onEdited();
+      },
+    }),
+    [editing, onEdited],
+  );
+
   return (
     <div ref={wrap} className={`tp-map lv-${level} ${fading ? "fading" : ""}`} style={{ "--code-tab": `${CARD_HEAD * CODE_K}px` } as CSSProperties}>
+      <EditContext.Provider value={edit}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -870,7 +907,7 @@ function TheMap({
         onNodesChange={onNodesChange}
         onlyRenderVisibleElements
         onNodeClick={() => setMenu(null)}
-        onNodeDoubleClick={(_, n) => enter(n.id)}
+        onNodeDoubleClick={(e, n) => !typing(e.target) && enter(n.id)}
         onNodeMouseEnter={(_, n) => level >= 3 && !isFrame(n) && setHover(n.id)}
         onNodeMouseLeave={() => setHover(null)}
         onPaneClick={() => {
@@ -928,6 +965,7 @@ function TheMap({
           {anyMoved(selIds) && <button onClick={() => putBack(selIds)}>{t("放回原处", "Put back")}</button>}
         </NodeToolbar>
       </ReactFlow>
+      </EditContext.Provider>
       <Ladder
         K={geo.K}
         level={level}

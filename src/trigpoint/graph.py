@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
@@ -197,6 +198,31 @@ def read_source(root: Path, rel: str, start: int = 1, end: int | None = None) ->
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     end = len(lines) if end is None else min(end, len(lines))
     return "\n".join(lines[max(0, start - 1):end])
+
+
+class EditConflict(Exception):
+    """The lines to replace are no longer what the page showed: the file changed since."""
+
+
+def replace_lines(root: Path, rel: str, start: int, end: int, old: str, new: str) -> None:
+    """Write ``new`` over lines ``start``..``end`` (1-based, inclusive) of a file in the working
+    tree, but only if those lines still read ``old`` (as `read_source` gave them). The file keeps
+    its line endings; nothing is committed."""
+    path = (root / rel).resolve()
+    if root.resolve() not in path.parents:
+        raise ValueError("path outside repository")
+    raw = path.read_bytes().decode("utf-8")  # a file that is not UTF-8 is not edited (it would be mangled)
+    lines = raw.split("\n")  # a CRLF file keeps its "\r" on each line
+    if not (1 <= start <= end <= len(lines)) or "\n".join(x.removesuffix("\r") for x in lines[start - 1:end]) != old:
+        raise EditConflict(f"{rel}:{start}-{end} changed since it was loaded")
+    put = new.replace("\r\n", "\n").split("\n")
+    crlf = [x.endswith("\r") for x in lines[start - 1:end]]
+    ends = ["\r" if crlf[0] else ""] * (len(put) - 1) + ["\r" if crlf[-1] else ""]
+    lines[start - 1:end] = [x + e for x, e in zip(put, ends)]
+    tmp = path.with_name(f".{path.name}.trigpoint-edit")
+    tmp.write_bytes("\n".join(lines).encode("utf-8"))
+    tmp.chmod(path.stat().st_mode & 0o7777)
+    os.replace(tmp, path)
 
 
 def symbol_detail(store: IndexStore, root: Path, sid: str) -> dict | None:

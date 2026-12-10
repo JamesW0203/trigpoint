@@ -174,7 +174,7 @@ export function SymbolPanel({ id, onPick, ai, rev }: { id: string; onPick: (id: 
     return () => {
       live = false;
     };
-  }, [id, rev]); // rev: new AI edges landed
+  }, [id, rev]); // rev: new AI edges landed, or code was edited
   if (err) return <div className="detail error">{err}</div>;
   if (!d || d.id !== id) return <div className="detail muted">{t("加载中…", "Loading…")}</div>;
   const kindLabel =

@@ -376,6 +376,10 @@ export const api = {
     post<{ pull_request: PullRequestInfo; base: string; workspace: WorkspaceInfo; summary: Summary }>(`/api/pull-requests/${n}/open`),
   /** a whole file's text, for the code level of the map */
   source: (file: string) => get<{ file: string; text: string }>(`/api/source/${file.split("/").map(enc).join("/")}`),
+  /** write a block's edited code into its file (lines start..end must still read `old`); the server
+   * re-indexes and sends the file's new text */
+  editSource: (r: { file: string; start: number; end: number; old: string; text: string }) =>
+    post<{ indexed_at: number; text: string }>("/api/source/edit", r),
   symbol: (id: string) => get<SymbolDetail>(`/api/symbol/${enc(id)}`),
   search: (q: string) => get<SearchHit[]>(`/api/search?q=${enc(q)}`),
   reindex: () => post<{ reindexed: boolean; summary: Summary }>("/api/reindex"),
