@@ -153,6 +153,17 @@ describe("buildGeo", () => {
     expect([same.x, same.y]).toEqual([before.x, before.y]);
   });
 
+  it("keeps source order when a reverse call chain costs over 30% more room", () => {
+    const graph = topLevelFiles();
+    graph.nodes = [mod("app", "app.py", null, 50)];
+    graph.symbols = Array.from({ length: 10 }, (_, index) => sym(`app.fn${index}`, "app", index * 5 + 1, index * 5 + 5));
+    const sourceOrder = buildGeo(graph, () => true);
+    graph.symbol_edges = graph.symbols.slice(1).map((caller, index) => ({
+      id: caller.id, source: caller.id, target: graph.symbols[index].id, tiers: { resolved: 1 },
+    }));
+    expect(buildGeo(graph, () => true).abs).toEqual(sourceOrder.abs);
+  });
+
   it("keeps a cycle in place when an AI pick changes the order of aggregated file edges", () => {
     const graph = topLevelFiles();
     const cycle = [resolvedEdge("lib", "sdk"), resolvedEdge("sdk", "lib")];
@@ -189,17 +200,24 @@ describe("buildGeo", () => {
     expect(targetTop).toBe(top);
   });
 
-  it("fits a shared entry point and its callees without growing empty space around their code", () => {
+  it.each([15, 16])("fits %i linked files, keeping the flow when the minimum sizes cannot fit", (count) => {
     const graph = topLevelFiles();
-    graph.nodes = Array.from({ length: 15 }, (_, index) => mod(`file${index}`, `file${index}.py`, null, 30));
+    graph.nodes = Array.from({ length: count }, (_, index) => mod(`file${index}`, `file${index}.py`, null, 30));
     graph.edges = graph.nodes.slice(1).map((node) => resolvedEdge("file0", node.id));
     const map = buildGeo(graph, () => true);
     const rectangles = map.roots.map((id) => map.abs.get(id)!);
+    expect(rectangles).toHaveLength(count);
     const zoom = fitZoom(rectangles);
     rectangles.forEach(([left, top, width, height], index) => {
-      expect(width * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
-      expect(height * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
-      expect(width).toBeLessThan(4 * map.abs.get(map.roots[index] + TOP)![2]);
+      if (count === 15) {
+        expect(width * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
+        expect(height * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
+        expect(width).toBeLessThan(4 * map.abs.get(map.roots[index] + TOP)![2]);
+      } else if (index > 0) {
+        expect(left).toBeGreaterThan(rectangles[0][0] + rectangles[0][2]);
+      }
+      expect((left + width) * zoom).toBeLessThanOrEqual(800);
+      expect((top + height) * zoom).toBeLessThanOrEqual(700);
       for (const [otherLeft, otherTop, otherWidth, otherHeight] of rectangles.slice(index + 1)) {
         expect(left + width <= otherLeft || otherLeft + otherWidth <= left || top + height <= otherTop || otherTop + otherHeight <= top).toBe(true);
       }

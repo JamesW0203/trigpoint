@@ -47,6 +47,14 @@ describe("flowGroups", () => {
     expect(group.w / group.h).toBeLessThan(1.6);
   });
 
+  it("lays out a fan-out wider than the JavaScript argument limit", () => {
+    const sizes = Array.from({ length: 130_000 }, () => card);
+    const links = sizes.slice(1).map((_, index) => link(0, index + 1));
+    const group = flowGroups(sizes, links, 10, 30, 1.3).groups[0];
+    expect(group.pos).toHaveLength(sizes.length);
+    expect(group.pos.every(([left, top]) => left >= 0 && top >= 0 && left + card[0] <= group.w && top + card[1] <= group.h)).toBe(true);
+  });
+
   it("keeps a long chain compact when each step also calls a shared helper", () => {
     const sizes = Array.from({ length: 600 }, () => card);
     const chain = sizes.slice(1).map((_, index) => link(index, index + 1));

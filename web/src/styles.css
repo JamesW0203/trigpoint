@@ -435,7 +435,6 @@ aside {
 }
 .frame-file { border-style: dashed; background: color-mix(in srgb, var(--c) 4%, transparent); }
 .frame-top { border-width: calc(2.2px * var(--inv)); border-color: color-mix(in srgb, var(--c) 60%, transparent); }
-.frame.sel { border-color: var(--accent); box-shadow: 0 0 0 calc(2px * var(--inv)) var(--accent) inset !important; }
 /* A frame's name reads at the same size on screen at every zoom, like a place name on a map: zoomed
    out its band grows past the frame's head into the top of the frame rather than shrink the name. */
 .frame-head {
@@ -705,7 +704,7 @@ aside {
   border-style: dashed; opacity: .78; background: color-mix(in srgb, var(--chg-deleted) 10%, var(--node-bg));
 }
 /* the selection glows the same way, in the accent colour (a filter, so it adds to a change's glow) */
-.item.sel, .block.sel, .code-card.sel {
+.frame.sel, .item.sel, .block.sel, .code-card.sel {
   border-color: var(--accent);
   filter:
     drop-shadow(0 0 calc(2px * var(--inv)) color-mix(in srgb, var(--accent) 70%, transparent))

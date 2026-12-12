@@ -143,8 +143,10 @@ function orderedColumns(members: number[], edges: Link[]): number[][] {
       if (--left[s] === 0) queue.push(s);
     }
   }
-  for (let v = 0; v < n; v++) {
-    if (!preds[v].length && succs[v].length) column[v] = Math.min(...succs[v].map((s) => column[s])) - 1;
+  for (let entry = 0; entry < n; entry++) {
+    if (preds[entry].length || !succs[entry].length) continue;
+    const firstCallee = succs[entry].reduce((first, target) => Math.min(first, column[target]), Infinity);
+    column[entry] = firstCallee - 1;
   }
   const used = [...new Set(column)].sort((a, b) => a - b);
   const dense = new Map(used.map((c, i) => [c, i]));
@@ -268,9 +270,12 @@ function layered(
   let cx = 0;
   for (let c = 0; c < ncol; c++) {
     stripsOf[c].forEach((s, i) => {
-      const w = Math.max(...strips[s].map((v) => size[v][0]));
-      for (const v of strips[s]) x[v] = cx;
-      cx += w + (i + 1 < stripsOf[c].length ? gap : columnGap);
+      let width = 0;
+      for (const member of strips[s]) {
+        x[member] = cx;
+        width = Math.max(width, size[member][0]);
+      }
+      cx += width + (i + 1 < stripsOf[c].length ? gap : columnGap);
     });
   }
 
@@ -303,12 +308,16 @@ function layered(
   }
 
   // ---- a flow too wide for the box's shape wraps into rows, like a line of text ------------------
-  const spans = order.map((col) => ({
-    x0: Math.min(...col.map((v) => x[v])),
-    x1: Math.max(...col.map((v) => x[v] + size[v][0])),
-    y0: Math.min(...col.map((v) => y[v])),
-    y1: Math.max(...col.map((v) => y[v] + size[v][1])),
-  }));
+  const spans = order.map((column) => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const member of column) {
+      x0 = Math.min(x0, x[member]);
+      x1 = Math.max(x1, x[member] + size[member][0]);
+      y0 = Math.min(y0, y[member]);
+      y1 = Math.max(y1, y[member] + size[member][1]);
+    }
+    return { x0, x1, y0, y1 };
+  });
   const rowsOf = (width: number) => {
     const placed: { start: number; end: number; dx: number; dy: number }[] = [];
     let top = 0, widest = 0;
