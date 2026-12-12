@@ -457,7 +457,6 @@ aside {
   transition: opacity .15s;
 }
 .item-file { background: color-mix(in srgb, var(--c) 7%, var(--node-bg)); }
-.item.sel, .block.sel, .code-card.sel { outline: calc(3px * var(--inv)) solid var(--accent); outline-offset: calc(2px * var(--inv)); }
 .item.dim, .block.dim, .code-card.dim { opacity: .3; }
 .item.moved, .block.moved, .code-card.moved { box-shadow: 0 calc(8px * var(--inv)) calc(24px * var(--inv)) rgb(0 0 0 / .25); }
 .shadow {
@@ -682,26 +681,35 @@ aside {
 .qp-detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--muted); }
 .qp-note { padding: 8px; font-size: 12px; }
 
-/* ---- what a comparison changed glows in its colour on the map --------------------------- */
+/* ---- a glow, like the glow effect in a slide tool: the colour is strongest at the box's edge and
+   fades out over a few pixels, with no ring around it. Three soft shadows of growing blur and
+   falling strength make the fade; sizes are screen pixels at every zoom. ----------------------- */
 .chg-added { --g: var(--chg-added); }
 .chg-modified { --g: var(--chg-modified); }
 .chg-deleted { --g: var(--chg-deleted); }
 .item.chg, .block.chg, .code-card.chg {
   border-color: var(--g);
-  box-shadow: 0 0 0 calc(2px * var(--inv)) var(--g),
-    0 0 calc(22px * var(--inv)) calc(4px * var(--inv)) color-mix(in srgb, var(--g) 55%, transparent);
+  box-shadow:
+    0 0 calc(3px * var(--inv)) color-mix(in srgb, var(--g) 60%, transparent),
+    0 0 calc(8px * var(--inv)) color-mix(in srgb, var(--g) 32%, transparent),
+    0 0 calc(14px * var(--inv)) color-mix(in srgb, var(--g) 14%, transparent);
 }
 .frame.chg {
-  border-color: var(--g);
-  box-shadow: 0 0 calc(26px * var(--inv)) calc(2px * var(--inv)) color-mix(in srgb, var(--g) 40%, transparent);
+  border-color: color-mix(in srgb, var(--g) 75%, transparent);
+  box-shadow:
+    0 0 calc(5px * var(--inv)) color-mix(in srgb, var(--g) 35%, transparent),
+    0 0 calc(12px * var(--inv)) color-mix(in srgb, var(--g) 14%, transparent);
 }
 /* a deleted file: a ghost where it was */
 .item.chg-deleted, .block.chg-deleted, .code-card.chg-deleted {
   border-style: dashed; opacity: .78; background: color-mix(in srgb, var(--chg-deleted) 10%, var(--node-bg));
 }
-/* the selection glows as well */
+/* the selection glows the same way, in the accent colour (a filter, so it adds to a change's glow) */
 .item.sel, .block.sel, .code-card.sel {
-  filter: drop-shadow(0 0 calc(10px * var(--inv)) color-mix(in srgb, var(--accent) 70%, transparent));
+  border-color: var(--accent);
+  filter:
+    drop-shadow(0 0 calc(2px * var(--inv)) color-mix(in srgb, var(--accent) 70%, transparent))
+    drop-shadow(0 0 calc(7px * var(--inv)) color-mix(in srgb, var(--accent) 35%, transparent));
 }
 
 /* 中 / EN */
