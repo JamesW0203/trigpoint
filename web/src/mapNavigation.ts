@@ -1,6 +1,6 @@
 import type { Viewport } from "@xyflow/react";
 import type { SymbolRow } from "./api";
-import { TOP, type Geo } from "./geo";
+import { HYST, TOP, type Geo } from "./geo";
 import { landingIn } from "./links";
 
 export interface MapRequest {
@@ -46,10 +46,16 @@ export function stepView(history: ViewHistory, direction: "back" | "forward"): V
   const from = history[direction];
   if (!from.length) return history;
   const opposite = direction === "back" ? "forward" : "back";
+  const target = from[from.length - 1];
+  const landing = target.landing;
+  const previous = history.current.landing;
+  const current = landing && landing !== previous
+    ? { ...target, landing: { ...landing, seq: Math.max(landing.seq, previous?.seq ?? 0) + 1 } }
+    : target;
   return {
     ...history,
     [direction]: from.slice(0, -1),
-    current: from[from.length - 1],
+    current,
     [opposite]: [...history[opposite], history.current],
   };
 }
@@ -75,6 +81,10 @@ export function chatLanding(request: MapRequest, geo: Geo, symbols: SymbolRow[])
 }
 
 export const CHAT_ZOOM = 1.1;
+
+export function landingAtZoom(landing: Landing | null, zoom: number) {
+  return landing?.fromChat && zoom < CHAT_ZOOM * HYST ? null : landing;
+}
 
 export function codeCenter(
   [left, top, width, height]: readonly [number, number, number, number],

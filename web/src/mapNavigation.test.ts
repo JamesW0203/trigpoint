@@ -4,12 +4,30 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ReactFlowProvider } from "@xyflow/react";
 import { MapControls } from "./MapView";
 import { setLang } from "./i18n";
-import { initialHistory, mapShortcut, recordView, stepView, type MapViewState } from "./mapNavigation";
+import { CHAT_ZOOM, initialHistory, landingAtZoom, mapShortcut, recordView, stepView, type MapViewState } from "./mapNavigation";
 
 const origin: MapViewState = { x: 26, y: -15, zoom: 0.05, lock: 2, selection: ["app"], landing: null };
 const code = { x: -340, y: 210, zoom: 1.1, lock: 4, selection: ["app.run"], landing: { block: "app.run", line: 7, seq: 1 } };
 
 describe("map view history", () => {
+  it("keeps the Chat landing through rounding and zooming in, then releases it on zoom out", () => {
+    const target = { ...code.landing, fromChat: true };
+    expect(landingAtZoom(target, CHAT_ZOOM - Number.EPSILON)).toBe(target);
+    expect(landingAtZoom(target, 1.15)).toBe(target);
+    expect(landingAtZoom(target, 1)).toBe(target);
+    expect(landingAtZoom(target, 0.8)).toBeNull();
+    expect(landingAtZoom(null, 1.15)).toBeNull();
+    expect(landingAtZoom(code.landing, 0.8)).toBe(code.landing);
+  });
+
+  it("issues a fresh scroll request when returning to a code line from the overview", () => {
+    const previous = stepView(recordView(initialHistory(origin), code), "back");
+    const revisited = stepView(previous, "forward");
+    expect(revisited.current.landing).not.toBe(code.landing);
+    expect(revisited.current.landing).toEqual({ ...code.landing, seq: 2 });
+    expect(code.landing.seq).toBe(1);
+  });
+
   it("starts at the fitted map and restores the viewport and code context both ways", () => {
     const start = initialHistory(origin);
     expect(stepView(start, "back")).toBe(start);
@@ -18,7 +36,9 @@ describe("map view history", () => {
     const previous = stepView(jumped, "back");
     expect(previous.current).toEqual(origin);
     expect(previous.back).toHaveLength(0);
-    expect(stepView(previous, "forward")).toEqual(jumped);
+    expect(stepView(previous, "forward")).toEqual({
+      ...jumped, current: { ...code, landing: { ...code.landing, seq: 2 } },
+    });
   });
 
   it("ignores a replay's move end, but a new pan or zoom discards the forward branch", () => {
@@ -43,9 +63,9 @@ describe("map view history", () => {
     const second = { ...code, landing: { ...code.landing, line: 310, seq: 2 } };
     const jumped = recordView(initialHistory(code), second);
     const back = stepView(jumped, "back");
-    expect(back.current).toEqual(code);
+    expect(back.current).toEqual({ ...code, landing: { ...code.landing, seq: 3 } });
     const replay = recordView(back, { ...code, landing: { ...code.landing, seq: 3 } });
-    expect(stepView(replay, "forward").current).toEqual(second);
+    expect(stepView(replay, "forward").current).toEqual({ ...second, landing: { ...second.landing, seq: 4 } });
   });
 });
 
