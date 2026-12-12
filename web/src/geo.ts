@@ -2,11 +2,14 @@
  * One map, laid out once, bottom-up (prototype 4's rules).
  *
  * Blocks (classes and functions) get their size from their code: height follows lines of code.
- * A file stacks its blocks in source order, in newspaper columns; directories and the repo pack
- * their children by size. Every level of the map is this same geometry seen from further away:
- * zooming only changes how much detail is drawn inside each box, never where a box is.
+ * The repo's top entries and the blocks of each file that call each other are laid out as a flow,
+ * callers left of what they call (see flow.ts), with the rest packed around them; a file keeps its
+ * other blocks in source order, in newspaper columns. Directories pack their children by size.
+ * Every level of the map is this same geometry seen from further away: zooming only changes how
+ * much detail is drawn inside each box, never where a box is.
  */
 import type { ModuleNode, Overview, SymbolRow, Tier } from "./api";
+import { flowGroups, flowOrder, type Link } from "./flow";
 
 export type Kind = "root" | "dir" | "file" | "block";
 
@@ -64,12 +67,15 @@ export const MIN_PX: [number, number][] = [[0, 0], [210, 120], [190, 110], [170,
 /** the map pane the directory level is fitted into, in pixels (a typical one; it only sets the
  * directory level's minimum) */
 const VIEW: [number, number] = [800, 700];
+const FIT_WIDTH = VIEW[0] * 0.92;
+const FIT_HEIGHT = VIEW[1] * 0.92;
+const zoomForSize = (width: number, height: number) => Math.min(FIT_WIDTH / width, FIT_HEIGHT / height);
 /** The zoom that fits these rectangles into the map pane, as the map does when it opens. */
 export function fitZoom(rs: [number, number, number, number][]) {
   if (!rs.length) return 1;
   const x = Math.min(...rs.map((r) => r[0])), y = Math.min(...rs.map((r) => r[1]));
   const w = Math.max(...rs.map((r) => r[0] + r[2])) - x, h = Math.max(...rs.map((r) => r[1] + r[3])) - y;
-  return Math.min((VIEW[0] * 0.92) / w, (VIEW[1] * 0.92) / h);
+  return zoomForSize(w, h);
 }
 /** the code level starts where 13px code is readable */
 export const CODE_K = 0.6;
@@ -212,6 +218,88 @@ function skyline(sizes: [number, number][], labels: string[], st: Style, aspect:
   return { pos, Wc, Hm };
 }
 
+/** the space between two columns of a flow, in gaps: room for the arrows */
+const FLOW_COLUMN_GAP = 2.2;
+/** In a file, a flow may take this much more room than the blocks in source order. Past it the
+ * file keeps source order: boxes nest, so room a flow wastes is multiplied at every level above it. */
+const FLOW_ROOM = 1.3;
+
+/** Pack whole pieces: in order, in newspaper columns, or by size (skyline). */
+function pack(sizes: [number, number][], labels: string[], st: Style, packer: "newspaper" | "skyline", aspect: number): Packed {
+  return packer === "newspaper" ? newspaper(sizes, st) : skyline(sizes, labels, st, aspect);
+}
+
+/**
+ * The children of one box: the groups that call each other as flows (see flow.ts), packed with the
+ * children linked to nothing, unless the flows would waste too much room.
+ */
+function arrange(
+  sizes: [number, number][], labels: string[], links: Link[], st: Style, packer: "newspaper" | "skyline", aspect: number,
+): Packed {
+  if (!links.length) return pack(sizes, labels, st, packer, aspect);
+  const { groups, alone } = flowGroups(sizes, links, st.gap, st.gap * FLOW_COLUMN_GAP, aspect);
+  const pieces = [
+    ...groups.map((g) => ({ first: g.members[0], w: g.w, h: g.h, group: g })),
+    ...alone.map((i) => ({ first: i, w: sizes[i][0], h: sizes[i][1], group: null })),
+  ].sort((a, b) => a.first - b.first);
+  const r = pack(pieces.map((p) => [p.w, p.h]), pieces.map((p) => labels[p.first]), st, packer, aspect);
+  // compared by the room each takes in the box's shape: a long thin flow costs its length squared
+  const fit = (p: Packed) => Math.max((p.Wc * p.Wc) / aspect, p.Hm * p.Hm * aspect);
+  if (packer === "newspaper") {
+    const tight = newspaper(sizes, st);
+    if (fit(r) > fit(tight) * FLOW_ROOM) return tight;
+  }
+  const pos: [number, number][] = new Array(sizes.length);
+  pieces.forEach((p, k) => {
+    const [x, y] = r.pos[k];
+    if (p.group) p.group.members.forEach((m, j) => (pos[m] = [x + p.group!.pos[j][0], y + p.group!.pos[j][1]]));
+    else pos[p.first] = [x, y];
+  });
+  return { pos, Wc: r.Wc, Hm: r.Hm };
+}
+
+function placeRoots(entries: GeoNode[], links: Link[]) {
+  if (!entries.length) return;
+  const [minWidth, minHeight] = MIN_PX[1];
+  const labels = entries.map((entry) => entry.label);
+  const packRoots = (sizes: [number, number][]) => arrange(sizes, labels, links, STYLE.root, "skyline", 1.4);
+  let sizes = entries.map((entry): [number, number] => [entry.w, entry.h]);
+  let layout = packRoots(sizes);
+  const zoom = zoomForSize(layout.Wc, layout.Hm);
+  if (sizes.some(([width, height]) => width * zoom < minWidth || height * zoom < minHeight)) {
+    sizes = sizes.map(([width, height]) => [Math.max(width, minWidth / zoom), Math.max(height, minHeight / zoom)]);
+    layout = packRoots(sizes);
+    if (zoomForSize(layout.Wc, layout.Hm) < zoom && fitRootRows(entries, links)) return;
+  }
+  entries.forEach((entry, index) => {
+    [entry.w, entry.h] = sizes[index];
+    [entry.x, entry.y] = layout.pos[index];
+  });
+}
+
+function fitRootRows(entries: GeoNode[], links: Link[]): boolean {
+  const gapPx = 10;
+  const [minWidth, minHeight] = MIN_PX[1];
+  const maxColumns = Math.floor((FIT_WIDTH + gapPx) / (minWidth + gapPx));
+  const maxRows = Math.floor((FIT_HEIGHT + gapPx) / (minHeight + gapPx));
+  if (entries.length > maxColumns * maxRows) return false;
+  const columns = Math.min(maxColumns, Math.ceil(Math.sqrt(entries.length * maxColumns / maxRows)));
+  const rows = Math.ceil(entries.length / columns);
+  const cellWidth = (FIT_WIDTH + gapPx) / columns - gapPx;
+  const cellHeight = (FIT_HEIGHT + gapPx) / rows - gapPx;
+  const widest = Math.max(...entries.map((entry) => entry.w));
+  const tallest = Math.max(...entries.map((entry) => entry.h));
+  const zoom = Math.min(cellWidth / widest, cellHeight / tallest);
+  flowOrder(entries.length, links).forEach((index, position) => {
+    const entry = entries[index];
+    entry.w = Math.max(entry.w, minWidth / zoom);
+    entry.h = Math.max(entry.h, minHeight / zoom);
+    entry.x = (position % columns) * (cellWidth + gapPx) / zoom;
+    entry.y = Math.floor(position / columns) * (cellHeight + gapPx) / zoom;
+  });
+  return true;
+}
+
 /* ------------------------------------------------------------------------- */
 /* building the map                                                           */
 /* ------------------------------------------------------------------------- */
@@ -262,12 +350,52 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
     if (n.kind === "file") n.rank = 1; // a file at the top is its own entry at the farthest level
   }
 
+  const blockOf = (sid: string): string | null => {
+    if (nodes.has(sid)) return sid;
+    let s: string | null | undefined = sid;
+    for (let i = 0; s && i < 50; i++) {
+      if (nodes.has(s)) return s;
+      s = symParent.get(s);
+    }
+    return null;
+  };
+
+  // The links that place children as flows: what static analysis proved (resolved calls, imports,
+  // inheritance), never candidates or AI picks, so the map moves only when the code does. Between
+  // the top entries of the repo (the files under each, folded onto it), and between the blocks of
+  // each file.
+  const linkWeight = new Map<string, Map<string, { a: string; b: string; weight: number }>>(); // per box ("" for the repo)
+  const addLink = (box: string, a: string, b: string, weight: number) => {
+    if (a === b || weight <= 0) return;
+    const m = linkWeight.get(box) ?? new Map();
+    const key = `${a}\n${b}`;
+    const l = m.get(key) ?? { a, b, weight: 0 };
+    l.weight += weight;
+    m.set(key, l);
+    linkWeight.set(box, m);
+  };
+  const topOf = (id: string) => {
+    let x = id;
+    while (nodes.get(x)!.parent) x = nodes.get(x)!.parent!;
+    return x;
+  };
+  for (const e of ov.edges) {
+    if (nodes.has(e.source) && nodes.has(e.target)) addLink("", topOf(e.source), topOf(e.target), e.imports + e.inherits + e.calls.resolved);
+  }
+  for (const e of ov.symbol_edges) {
+    const a = blockOf(e.source), b = blockOf(e.target);
+    const file = a && nodes.get(a)!.parent;
+    if (a && b && file && file === nodes.get(b)!.parent) addLink(file, a, b, e.tiers.resolved ?? 0);
+  }
+  const linksOf = (box: string, kids: string[]): Link[] => {
+    const at = new Map(kids.map((k, i) => [k, i]));
+    return [...(linkWeight.get(box)?.values() ?? [])].map((l) => ({ from: at.get(l.a)!, to: at.get(l.b)!, weight: l.weight }));
+  };
+
   // Lay out once at the code's own sizes, which fixes the switch points; then again with each
   // solid block at least big enough, at the zoom where its level starts, to show its name and
   // the line under it. The switch points stay those of the first layout, so the minimums do not
-  // feed back into them. The directory level starts at the zoom that fits the whole map, which
-  // the minimums change, so its own minimum is set from the layout before it.
-  const abs = new Map<string, [number, number, number, number]>();
+  // feed back into them.
   const layout = (min: (n: GeoNode) => [number, number]) => {
     const build = (id: string) => {
       const n = nodes.get(id)!;
@@ -290,7 +418,11 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
         return;
       }
       const sizes = kids.map((k) => [k.w, k.h] as [number, number]);
-      const r = n.kind === "file" ? newspaper(sizes, st) : skyline(sizes, kids.map((k) => k.label), st, 1.3);
+      // a directory packs its children by size: flows between folders of very different sizes leave
+      // most of the folder empty, and that grows every folder above it
+      const r = n.kind === "file"
+        ? arrange(sizes, kids.map((k) => k.label), linksOf(id, n.children), st, "newspaper", 1.25)
+        : skyline(sizes, kids.map((k) => k.label), st, 1.3);
       kids.forEach((k, i) => {
         k.x = st.pad + r.pos[i][0];
         k.y = st.head + r.pos[i][1];
@@ -301,22 +433,6 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
       n.loc = n.kind === "file" ? n.loc : kids.reduce((a, k) => a + k.loc, 0);
     };
     for (const id of roots) build(id);
-    const rootSizes = roots.map((id) => [nodes.get(id)!.w, nodes.get(id)!.h] as [number, number]);
-    if (roots.length) {
-      const r = skyline(rootSizes, roots.map((id) => nodes.get(id)!.label), STYLE.root, 1.4);
-      roots.forEach((id, i) => {
-        const n = nodes.get(id)!;
-        [n.x, n.y] = r.pos[i];
-      });
-    }
-    abs.clear();
-    const walk = (id: string, ox: number, oy: number) => {
-      const n = nodes.get(id)!;
-      const x = ox + n.x, y = oy + n.y;
-      abs.set(id, [x, y, n.w, n.h]);
-      for (const c of n.children) walk(c, x, y);
-    };
-    for (const id of roots) walk(id, 0, 0);
   };
   const none = (): [number, number] => [0, 0];
   layout(none);
@@ -336,33 +452,22 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
   for (let l = MAX_LEVEL; l >= 2; l--) K[l] = Math.min(K[l], (l === MAX_LEVEL ? MAX_ZOOM * 0.8 : K[l + 1] / 1.5));
 
   /** the smallest world size of a node: its level's minimum in pixels, at the zoom the level starts */
-  const minOf = (k1: number) => (n: GeoNode): [number, number] => {
-    if (n.kind === "block") return [MIN_PX[3][0] / K[3], MIN_PX[3][1] / K[3]];
-    let m: [number, number] = [0, 0];
-    if (n.kind === "file") m = [MIN_PX[2][0] / K[2], MIN_PX[2][1] / K[2]];
-    if (n.rank === 1 && k1) m = [Math.max(m[0], MIN_PX[1][0] / k1), Math.max(m[1], MIN_PX[1][1] / k1)];
-    return m;
-  };
-  layout(minOf(0));
-  // growing the small entries makes the whole map, and so its fit, a little smaller: once more
-  // if that took a visible but small bite. A big drop means the small entries now set the map's
-  // size (very many top entries cannot all fit the window); growing them again would only shrink
-  // the fit again, so the map stays as it is.
-  const fit = () => fitZoom(roots.map((id) => abs.get(id)!));
-  const k1 = fit();
-  layout(minOf(k1));
-  const k = fit();
-  if (k < k1 * 0.97 && k > k1 * 0.85) layout(minOf(k));
+  layout((node) => {
+    if (node.kind === "block") return [MIN_PX[3][0] / K[3], MIN_PX[3][1] / K[3]];
+    if (node.kind === "file") return [MIN_PX[2][0] / K[2], MIN_PX[2][1] / K[2]];
+    return [0, 0];
+  });
+  placeRoots(roots.map((id) => nodes.get(id)!), linksOf("", roots));
 
-  const blockOf = (sid: string): string | null => {
-    if (nodes.has(sid)) return sid;
-    let s: string | null | undefined = sid;
-    for (let i = 0; s && i < 50; i++) {
-      if (nodes.has(s)) return s;
-      s = symParent.get(s);
-    }
-    return null;
+  const abs = new Map<string, [number, number, number, number]>();
+  const walk = (id: string, offsetX: number, offsetY: number) => {
+    const node = nodes.get(id)!;
+    const left = offsetX + node.x, top = offsetY + node.y;
+    abs.set(id, [left, top, node.w, node.h]);
+    for (const child of node.children) walk(child, left, top);
   };
+  for (const id of roots) walk(id, 0, 0);
+
   return { nodes, roots, abs, K, blockOf };
 }
 

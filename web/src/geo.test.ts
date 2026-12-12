@@ -37,6 +37,16 @@ function overview(): Overview {
   };
 }
 
+function topLevelFiles(): Overview {
+  const nodes = ["app", "lib", "sdk"].map((name) => mod(name, `${name}.py`, null, 30));
+  return { ...overview(), nodes, groups: [], symbols: [], edges: [], symbol_edges: [] };
+}
+
+const resolvedEdge = (source: string, target: string, inferred = 0): Overview["edges"][number] => ({
+  id: `${source}->${target}`, source, target, tier: "resolved", imports: 0, inherits: 0,
+  calls: { resolved: 1, ambiguous: 0, inferred },
+});
+
 describe("buildGeo", () => {
   const geo = buildGeo(overview(), () => true);
 
@@ -121,6 +131,97 @@ describe("buildGeo", () => {
     expect(shownAs(geo, "app.api.views.index", 2)).toBe("app.api.views");
     expect(shownAs(geo, "app.api.views.index", 3)).toBe("app.api.views.index");
     expect(isItem(geo.nodes.get("pkg:app/api")!, 1)).toBe(false); // a nested directory is inside its top block
+  });
+
+  it("lays out calls as a flow: in a file, and between the repo's top entries", () => {
+    const ov = overview();
+    // detail calls index, though index comes first in the file; tests call the app
+    ov.symbol_edges = [{ id: "c", source: "app.api.views.detail", target: "app.api.views.index", tiers: { resolved: 2 } }];
+    ov.edges = [{
+      id: "t", source: "tests.test_models", target: "app.models", tier: "resolved", imports: 1, inherits: 0,
+      calls: { resolved: 3, ambiguous: 0, inferred: 0 },
+    }];
+    const g = buildGeo(ov, () => true);
+    const x = (id: string) => g.abs.get(id)![0];
+    expect(x("app.api.views.detail")).toBeLessThan(x("app.api.views.index"));
+    expect(g.nodes.get("app.api.views")!.children).toEqual(["app.api.views.index", "app.api.views.detail"]); // still source order
+    expect(x("pkg:tests") + g.nodes.get("pkg:tests")!.w).toBeLessThan(x("pkg:app"));
+    // candidates and AI picks never move blocks: the map changes only when the code does
+    ov.symbol_edges[0].tiers = { ambiguous: 2, inferred: 1 };
+    const same = buildGeo(ov, () => true).nodes.get("app.api.views.detail")!;
+    const before = geo.nodes.get("app.api.views.detail")!;
+    expect([same.x, same.y]).toEqual([before.x, before.y]);
+  });
+
+  it("keeps source order when a reverse call chain costs over 30% more room", () => {
+    const graph = topLevelFiles();
+    graph.nodes = [mod("app", "app.py", null, 50)];
+    graph.symbols = Array.from({ length: 10 }, (_, index) => sym(`app.fn${index}`, "app", index * 5 + 1, index * 5 + 5));
+    const sourceOrder = buildGeo(graph, () => true);
+    graph.symbol_edges = graph.symbols.slice(1).map((caller, index) => ({
+      id: caller.id, source: caller.id, target: graph.symbols[index].id, tiers: { resolved: 1 },
+    }));
+    expect(buildGeo(graph, () => true).abs).toEqual(sourceOrder.abs);
+  });
+
+  it("keeps a cycle in place when an AI pick changes the order of aggregated file edges", () => {
+    const graph = topLevelFiles();
+    const cycle = [resolvedEdge("lib", "sdk"), resolvedEdge("sdk", "lib")];
+    graph.edges = [resolvedEdge("app", "lib"), resolvedEdge("app", "sdk"), ...cycle];
+    const before = buildGeo(graph, () => true);
+    graph.edges = [resolvedEdge("app", "sdk", 1), resolvedEdge("app", "lib"), ...cycle];
+    const after = buildGeo(graph, () => true);
+    expect(after.abs).toEqual(before.abs);
+    expect(after.K).toEqual(before.K);
+  });
+
+  it("keeps three linked top-level files readable at the initial fit, in flow order", () => {
+    const graph = topLevelFiles();
+    graph.edges = [resolvedEdge("sdk", "lib"), resolvedEdge("lib", "app")];
+    const map = buildGeo(graph, () => true);
+    const rectangles = ["sdk", "lib", "app"].map((id) => map.abs.get(id)!);
+    const zoom = fitZoom(rectangles);
+    rectangles.forEach(([left, top, width, height], index) => {
+      expect(width * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
+      expect(height * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
+      if (!index) return;
+      const [prevLeft, prevTop, prevWidth, prevHeight] = rectangles[index - 1];
+      expect(left >= prevLeft + prevWidth || top >= prevTop + prevHeight).toBe(true);
+    });
+  });
+
+  it("does not insert an unrelated file between a caller and its callee when wrapping", () => {
+    const graph = topLevelFiles();
+    graph.edges = [resolvedEdge("lib", "app")];
+    const map = buildGeo(graph, () => true);
+    const [left, top, width] = map.abs.get("lib")!;
+    const [targetLeft, targetTop] = map.abs.get("app")!;
+    expect(targetLeft).toBeGreaterThan(left + width);
+    expect(targetTop).toBe(top);
+  });
+
+  it.each([15, 16])("fits %i linked files, keeping the flow when the minimum sizes cannot fit", (count) => {
+    const graph = topLevelFiles();
+    graph.nodes = Array.from({ length: count }, (_, index) => mod(`file${index}`, `file${index}.py`, null, 30));
+    graph.edges = graph.nodes.slice(1).map((node) => resolvedEdge("file0", node.id));
+    const map = buildGeo(graph, () => true);
+    const rectangles = map.roots.map((id) => map.abs.get(id)!);
+    expect(rectangles).toHaveLength(count);
+    const zoom = fitZoom(rectangles);
+    rectangles.forEach(([left, top, width, height], index) => {
+      if (count === 15) {
+        expect(width * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
+        expect(height * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
+        expect(width).toBeLessThan(4 * map.abs.get(map.roots[index] + TOP)![2]);
+      } else if (index > 0) {
+        expect(left).toBeGreaterThan(rectangles[0][0] + rectangles[0][2]);
+      }
+      expect((left + width) * zoom).toBeLessThanOrEqual(800);
+      expect((top + height) * zoom).toBeLessThanOrEqual(700);
+      for (const [otherLeft, otherTop, otherWidth, otherHeight] of rectangles.slice(index + 1)) {
+        expect(left + width <= otherLeft || otherLeft + otherWidth <= left || top + height <= otherTop || otherTop + otherHeight <= top).toBe(true);
+      }
+    });
   });
 
   it("drops hidden files and the directories they leave empty", () => {
