@@ -157,6 +157,8 @@ aside {
 .react-flow { --xy-background-color: var(--bg); }
 .react-flow__controls { box-shadow: none; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .react-flow__controls-button { background: var(--panel); border-bottom-color: var(--line); fill: var(--text); }
+.react-flow__controls-button.map-history { order: -1; border-bottom: 1px solid var(--line); }
+.react-flow__controls-button.react-flow__controls-fitview { border-bottom: none; }
 .react-flow__minimap { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 .react-flow__handle { opacity: 0; width: 4px; height: 4px; min-width: 0; min-height: 0; border: 0; }
 .lang { font-family: ui-monospace, monospace; font-size: 10px; padding: 0 4px; border-radius: 3px; background: var(--chip, #eee); }
@@ -393,13 +395,6 @@ aside {
 .ctx-title { padding: 4px 8px 6px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--line); margin-bottom: 4px; max-width: 420px; }
 .ctx-jumps { display: flex; flex-direction: column; max-height: 50vh; overflow: auto; }
 .ctx-tag { font-style: normal; font-size: 10px; margin-left: 6px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--edge-inferred); color: var(--edge-inferred); }
-.map-back {
-  position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px; cursor: pointer;
-  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: inherit; font-size: 13px;
-  box-shadow: 0 2px 8px rgb(0 0 0 / .12);
-}
-.map-back:hover { border-color: var(--accent); }
-.map-back kbd { color: var(--muted); font: 11px ui-monospace, monospace; }
 .map-toast {
   position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 20;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font-size: 13px;

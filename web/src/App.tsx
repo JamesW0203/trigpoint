@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { dropDrafts } from "./CodeEditor";
 import { isTestModule, MapView } from "./MapView";
+import type { MapRequest } from "./mapNavigation";
 import { FilePanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
 import { AiBox } from "./Ai";
 import { setLang, t, useLang, type Lang } from "./i18n";
@@ -51,8 +52,8 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
   // a request to fly the map to a block (from search, a link in an answer, or a panel)
-  const [flyTo, setFlyTo] = useState<{ ids: string[]; seq: number } | null>(null);
-  const fly = useCallback((...ids: string[]) => setFlyTo((f) => ({ ids, seq: (f?.seq ?? 0) + 1 })), []);
+  const [flyTo, setFlyTo] = useState<MapRequest | null>(null);
+  const fly = useCallback((id: string) => setFlyTo({ ids: [id] }), []);
   // one block, or a box selection; the detail panel follows a single selected block
   const [selection, setSelection] = useState<string[]>([]);
   const selected = selection.length === 1 ? selection[0] : null;
@@ -323,20 +324,20 @@ export function App() {
   const chatLinks = useMemo(
     () => ({
       linkTo: (text: string) => (overview ? linkTarget(text, known, overview) : null),
-      onPick: (id: string) => {
+      onPick: (id: string, line?: number) => {
         setSelected(id);
-        fly(id);
+        setFlyTo({ ids: [id], code: true, line });
       },
-      onFlow: (ids: string[], at: number | null) => {
+      onFlow: (ids: string[], at: number | null, line?: number) => {
         const here = [...new Set(ids.filter((id) => known.has(id)))];
         const pickIds = at === null ? here : here.filter((id) => id === ids[at]);
         if (!pickIds.length) return;
         setFlow(ids);
         setSelection(pickIds);
-        fly(...pickIds);
+        setFlyTo({ ids: pickIds, code: at !== null, line });
       },
     }),
-    [known, overview, setSelected, fly],
+    [known, overview, setSelected],
   );
 
   const dropDraft = useCallback(() => setDraft(null), []);
