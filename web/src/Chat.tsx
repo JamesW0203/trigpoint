@@ -99,11 +99,11 @@ const AUTH_ERROR = /401|403|authenticat|api[ _-]?key|x-api-key|unauthori[sz]ed|p
 /** Where an answer's links lead on the map: what the page passes down. */
 export interface MapLinks {
   /** the map id a piece of inline code names (a symbol id, a file path, path:line), or null */
-  linkTo: (text: string) => string | null;
+  linkTo: (text: string) => { id: string; line?: number } | null;
   /** fly the map to this id and select it; the conversation stays on screen */
-  onPick: (id: string) => void;
+  onPick: (id: string, line?: number) => void;
   /** a flow card's steps: number them on the map; `at` picks one step, null shows them all */
-  onFlow: (ids: string[], at: number | null) => void;
+  onFlow: (ids: string[], at: number | null, line?: number) => void;
   /** the map's selection, so a card can show which steps are selected */
   selection: string[];
 }
@@ -145,10 +145,10 @@ const AnswerText = memo(function AnswerText({ text, linkTo, onPick }: { text: st
   const components: Components = {
     code({ children, className }) {
       const inner = textOf(children);
-      const id = className ? null : linkTo(inner);
-      if (id) {
+      const target = className ? null : linkTo(inner);
+      if (target) {
         return (
-          <button className="code-link" title={t("在地图上找到它", "Find it on the map")} onClick={() => onPick(id)}>
+          <button className="code-link" title={t("在地图上找到它", "Find it on the map")} onClick={() => onPick(target.id, target.line)}>
             {inner}
           </button>
         );
@@ -230,7 +230,7 @@ export function FlowCard({ flow, onFlow, selection }: { flow: Flow } & Pick<MapL
                   {hop.kind === "via" ? <span>{t(`经 ${short(hop.via)}`, `via ${short(hop.via)}`)}</span> : hop.kind === "return" ? <span>{t("返回", "returns")}</span> : hop.kind === "none" ? <span>{t("未经静态验证", "not in static analysis")}</span> : null}
                 </div>
               )}
-              <button className={`flow-step ${selection.includes(s.id) ? "on" : ""}`} onClick={() => onFlow(ids, i)} title={`${s.id}\n${s.file}:${s.line}`}>
+              <button className={`flow-step ${selection.includes(s.id) ? "on" : ""}`} onClick={() => onFlow(ids, i, s.line)} title={`${s.id}\n${s.file}:${s.line}`}>
                 <span className="flow-n">{i + 1}</span>
                 <span className="flow-body">
                   <span className="flow-name">

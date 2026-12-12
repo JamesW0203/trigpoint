@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModuleNode, Overview, SymbolRow } from "./api";
+import { chatLanding, codeCenter } from "./mapNavigation";
+import { landingIn } from "./links";
 import { appId, buildGeo, flowMarks, fitZoom, HYST, MIN_PX, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
 
 const mod = (id: string, file: string, group: string | null, loc: number): ModuleNode => ({
@@ -36,6 +38,38 @@ function overview(): Overview {
     summary: {} as Overview["summary"],
   };
 }
+
+describe("Chat navigation", () => {
+  const data = overview();
+  const geo = buildGeo(data, () => true);
+  const target = (id: string, line?: number) => chatLanding({ ids: [id], code: true, line }, geo, data.symbols);
+
+  it("finds a method on its class, a flow step, a file line and a top-level script", () => {
+    expect(target("app.models.Order.total")).toEqual({ block: "app.models.Order", line: 10 });
+    expect(target("app.models.Order.total", 14)).toEqual({ block: "app.models.Order", line: 14 });
+    expect(target("app.models", 100)).toEqual({ block: "app.models.helper", line: 100 });
+    expect(target("app")).toEqual({ block: "app" + TOP, line: 1 });
+  });
+
+  it("keeps overview, search and multi-step requests on their existing fit path", () => {
+    expect(target("app.models")).toBeNull();
+    expect(target("pkg:app")).toBeNull();
+    expect(chatLanding({ ids: ["app.models.helper"] }, geo, data.symbols)).toBeNull();
+    expect(chatLanding({ ids: ["app.models.Order", "app.models.helper"], code: true }, geo, data.symbols)).toBeNull();
+  });
+
+  it("keeps the same readable scale and centers a deep line after in-card scrolling", () => {
+    const small = codeCenter([0, 0, 380, 100], 1, 3, 1, 1200);
+    const large = codeCenter([300, 400, 780, 3000], 51, 2050, 1900, 480);
+    expect(small.zoom).toBeCloseTo(1.1);
+    expect(large.zoom).toBe(small.zoom);
+    expect(small.x).toBe(190);
+    expect(240 + (300 - large.x) * large.zoom).toBeCloseTo(40);
+    const line = landingIn(1849, 3000, 2000);
+    expect(line.scrollTop).toBeGreaterThan(0);
+    expect(large.y).toBe(400 + line.y);
+  });
+});
 
 describe("buildGeo", () => {
   const geo = buildGeo(overview(), () => true);

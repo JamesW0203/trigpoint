@@ -1,6 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Background,
+  ControlButton,
   Controls,
   Handle,
   MarkerType,
@@ -13,6 +14,7 @@ import {
   type Node,
   type NodeChange,
   type NodeProps,
+  type Viewport,
   useReactFlow,
   useStore,
   useStoreApi,
@@ -21,6 +23,7 @@ import { api, type AiNoteRow, type CallerSite, type ChangeStatus, type LinkTarge
 import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
 import { CODE_PAD, landingIn, placeLinks, type Def, type LinkSpot } from "./links";
+import { CHAT_ZOOM, chatLanding, codeCenter, initialHistory, mapShortcut, recordView, sameViewport, stepView, type Landing, type MapRequest, type ViewHistory } from "./mapNavigation";
 import { t, useLang } from "./i18n";
 import { appId, buildGeo, flowMarks, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
@@ -402,12 +405,6 @@ let scrolledTo: Landing | null = null;
 /** where each code card's code was scrolled to, so a card drawn again opens there */
 const cardScroll = new Map<string, number>();
 
-/** Where a link landed: the block and the line to show in it (seq repeats a landing). */
-interface Landing {
-  block: string;
-  line: number;
-  seq: number;
-}
 /** What the code cards need from the map to follow links. */
 const CodeNav = createContext<{ landing: Landing | null; follow: (spot: LinkSpot, x: number, y: number) => void }>({
   landing: null,
@@ -455,8 +452,7 @@ interface Props {
   storeKey: string;
   /** AI notes that landed after the map was loaded: shown in place */
   aiNotes: Record<string, AiNoteRow>;
-  /** fly to these ids (directories, files, classes, functions or methods); seq repeats a request */
-  flyTo: { ids: string[]; seq: number } | null;
+  flyTo: MapRequest | null;
   /** the steps of a flow from the Q&A, in order: numbered on their blocks while the selection is
    * only blocks that hold its steps */
   flow: string[] | null;
@@ -564,7 +560,9 @@ function TheMap({
   );
   // the clutch: a locked level stays while zooming; unlocked, the level follows the scale again
   const [lock, setLock] = useState<number | null>(null);
-  const level = lock ?? scaleLevel;
+  const [landing, setLanding] = useState<Landing | null>(null);
+  const readingChat = useStore((state) => landing?.fromChat && state.transform[2] === CHAT_ZOOM);
+  const level = lock ?? (readingChat ? MAX_LEVEL : scaleLevel);
   useEffect(() => {
     const set = (z: number) => {
       wrap.current?.style.setProperty("--z", String(z));
@@ -799,6 +797,25 @@ function TheMap({
   );
 
   // ---- moving around the one map ---------------------------------------------------------
+  const [history, setHistory] = useState<ViewHistory | null>(null);
+  const jumping = useRef(false);
+  const finishMove = (viewport: Viewport) => {
+    if (!sameViewport(viewport, rf.getViewport())) return;
+    jumping.current = false;
+    const view = { ...viewport, lock, selection: appSelection, landing };
+    setHistory((previous) => previous ? recordView(previous, view) : initialHistory(view));
+  };
+  const restore = (direction: "back" | "forward") => {
+    if (!history || !history[direction].length) return;
+    const next = stepView(history, direction);
+    const view = next.current;
+    jumping.current = false;
+    setHistory(next);
+    rf.setViewport(view);
+    setLock(view.lock);
+    if (view.landing !== landing) setLanding(view.landing);
+    appSelect(view.selection);
+  };
   const absOf = useCallback(
     (id: string) => {
       const r = geo.abs.get(id);
@@ -829,7 +846,10 @@ function TheMap({
   );
   useEffect(() => {
     if (placed) return;
-    if (!flyTo) fitAll();
+    if (!flyTo) {
+      fitAll();
+      finishMove(rf.getViewport());
+    }
     setPlaced(true);
   }, [placed, fitAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -846,6 +866,7 @@ function TheMap({
       if (minLevel > 1) zoom = Math.max(zoom, Math.min(geo.K[minLevel] * 1.12, MAX_ZOOM));
       // a block taller than the window: show its top, where its name and first lines are
       const cy = y1 - y0 > (H * 0.9) / zoom ? y0 + (H * 0.45) / zoom : (y0 + y1) / 2;
+      jumping.current = true;
       rf.setCenter((x0 + x1) / 2, cy, { zoom, duration: 400 });
       // going somewhere on purpose (search, double-click, "go a level deeper"): a locked level
       // shifts to the level that shows it, and stays locked
@@ -864,14 +885,6 @@ function TheMap({
     },
     [rf, store, geo, fitAll],
   );
-  useEffect(() => {
-    if (!flyTo) return;
-    const targets = [...new Set(flyTo.ids.map((id) => geo.blockOf(id) ?? (geo.nodes.has(id) ? id : null)))].filter((x): x is string => !!x);
-    if (!targets.length) return;
-    const g = geo.nodes.get(targets[0])!;
-    // several (a whole flow): fit them all, at whatever level that is
-    show(targets, targets.length > 1 ? 1 : g.kind === "block" ? 3 : g.kind === "file" ? 2 : 1);
-  }, [flyTo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- actions on a selection ---------------------------------------------
   const present = useCallback((ids: string[]) => ids.filter((id) => byId.has(id)), [byId]);
@@ -911,44 +924,43 @@ function TheMap({
   );
 
   // ---- following links in the code: to a definition, or to a call site ------------------------
-  const [landing, setLanding] = useState<Landing | null>(null);
-  /** where each jump came from, for "back" */
-  const [trail, setTrail] = useState<{ x: number; y: number; zoom: number; lock: number | null; selection: string[]; landing: Landing | null }[]>([]);
   const goTo = useCallback(
-    (id: string, line: number) => {
+    (id: string, line: number, fromChat = false) => {
       // a file's own code (a module id) is its top-level-code block, when the file has one
       const at0 = geo.blockOf(id);
       const block = at0 && geo.nodes.get(at0)!.kind !== "block" && geo.nodes.has(id + TOP) ? id + TOP : at0;
       const r = block && absOf(block);
       if (!block || !r) return flash(t("这个定义不在地图上（可能在隐藏的测试文件里）", "That definition is not on the map (in a hidden test file?)"));
-      const [x, y, zoom0] = store.getState().transform;
-      setTrail((tr) => [...tr.slice(-49), { x, y, zoom: zoom0, lock, selection: selRef.current, landing }]);
       // top-level code of a file that also has functions is drawn on no block: show the file
       if (geo.nodes.get(block)!.kind !== "block") return show([block], MAX_LEVEL);
       const g = geo.nodes.get(block)!;
       const start = g.sym?.line ?? 1;
       const end = g.sym?.end_line ?? g.loc;
-      const at = landingIn(Math.max(0, Math.min(line, end) - start), r[3], end - start + 1);
-      const el = wrap.current;
-      const W = el?.clientWidth ?? 800;
-      const zoom = Math.min(Math.max(zoom0, geo.K[MAX_LEVEL] * 1.12), MAX_ZOOM);
-      // the card's left edge stays in view when it is wider than the window
-      rf.setCenter(r[0] + Math.min(r[2] / 2, (W / 2 - 40) / zoom), r[1] + at.y, { zoom, duration: 450 });
+      const zoom = fromChat ? CHAT_ZOOM : Math.min(Math.max(rf.getZoom(), geo.K[MAX_LEVEL] * 1.12), MAX_ZOOM);
+      const center = codeCenter(r, start, end, line, wrap.current?.clientWidth ?? 800, zoom);
+      jumping.current = true;
+      rf.setCenter(center.x, center.y, { zoom: center.zoom, duration: 450 });
       setLock((l) => (l !== null && l < MAX_LEVEL ? MAX_LEVEL : l));
-      setLanding((ld) => ({ block, line, seq: (ld?.seq ?? 0) + 1 }));
-      onSelect([block]);
+      setLanding((ld) => ({ block, line, seq: (ld?.seq ?? 0) + 1, fromChat }));
+      if (!fromChat || appSelection[0] === g.parent) onSelect([block]);
     },
-    [geo, absOf, show, flash, store, lock, landing, rf, onSelect],
+    [geo, absOf, show, flash, rf, onSelect, appSelection],
   );
-  const back = useCallback(() => {
-    const last = trail[trail.length - 1];
-    if (!last) return;
-    setTrail(trail.slice(0, -1));
-    rf.setViewport({ x: last.x, y: last.y, zoom: last.zoom }, { duration: 400 });
-    setLock(last.lock);
-    setLanding(last.landing && { ...last.landing, seq: (landing?.seq ?? 0) + 1 });
-    onSelect(last.selection);
-  }, [trail, rf, landing, onSelect]);
+  useEffect(() => {
+    if (!flyTo) return;
+    const target = chatLanding(flyTo, geo, overview.symbols);
+    if (target) return goTo(target.block, target.line, true);
+    const targets = [...new Set(flyTo.ids.map((id) => geo.blockOf(id)))].filter((id): id is string => !!id);
+    if (!targets.length) return;
+    const g = geo.nodes.get(targets[0])!;
+    show(targets, targets.length > 1 ? 1 : g.kind === "block" ? 3 : g.kind === "file" ? 2 : 1);
+  }, [flyTo]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (jumping.current) return;
+    setHistory((previous) => previous && {
+      ...previous, current: { ...previous.current, lock, selection: appSelection, landing },
+    });
+  }, [lock, appSelection, landing]);
   const follow = useCallback(
     (spot: LinkSpot, x: number, y: number) => {
       setMenu(null);
@@ -1022,32 +1034,29 @@ function TheMap({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
-      const mod = e.metaKey || e.ctrlKey;
-      if (e.altKey && e.key === "ArrowLeft" && trail.length) { // with nothing to go back to, it stays the browser's
-        e.preventDefault();
-        back();
-      } else if (e.key === "Escape") {
+      const action = mapShortcut(e);
+      if (action === "clear") {
         setMenu(null);
         onSelect([]);
-      } else if (e.shiftKey && e.code === "Digit1") {
+      } else if (action === "fit") {
         e.preventDefault();
         zoomToLevel(1);
-      } else if (e.shiftKey && e.code === "Digit2" && selection.length) {
+      } else if (action === "selection" && selection.length) {
         e.preventDefault();
         show(selection.map((id) => geo.blockOf(id) ?? id));
-      } else if (!mod && !e.shiftKey && !e.repeat && e.key.toLowerCase() === "l") {
+      } else if (action === "lock") {
         setLock((l) => (l === null ? level : null));
-      } else if (mod && e.key.toLowerCase() === "a") {
+      } else if (action === "all") {
         e.preventDefault();
         onSelect(items.map((n) => n.id));
-      } else if (mod && e.key.toLowerCase() === "c" && selection.length && !window.getSelection()?.toString()) {
+      } else if (action === "copy" && selection.length && !window.getSelection()?.toString()) {
         e.preventDefault();
         copyPaths(selection);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selection, items, onSelect, show, zoomToLevel, copyPaths, geo, level, back, trail]);
+  }, [selection, items, onSelect, show, zoomToLevel, copyPaths, geo, level]);
 
   const selIds = present(selection);
   const multi = selIds.length > 1;
@@ -1106,6 +1115,7 @@ function TheMap({
           boxing.current = false;
         }}
         onMoveStart={() => setMenu(null)}
+        onMoveEnd={(_, viewport) => finishMove(viewport)}
         // Figma-style: two-finger swipe / mouse wheel pans, pinch or ⌘/Ctrl + wheel zooms (and
         // crossing a mark on the scale switches the whole map to the next level),
         // a left drag on empty canvas draws a selection box (so does a macOS three-finger drag),
@@ -1124,7 +1134,7 @@ function TheMap({
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={24} size={1} color="var(--grid)" />
-        <Controls showInteractive={false} />
+        <MapControls history={history} onStep={restore} />
         <MiniMap pannable zoomable nodeColor={(n) => (isFrame(n) ? "transparent" : "var(--minimap-node)")} />
         <NodeToolbar nodeId={selIds} isVisible={multi && !menu} position={Position.Top} className="sel-bar">
           <span className="sel-count" title={t("选区内部的连线加粗高亮；和选区外相连的连线变淡", "Edges inside the selection are bold; edges leaving it fade")}>
@@ -1197,13 +1207,27 @@ function TheMap({
           )}
         </div>
       )}
-      {trail.length > 0 && (
-        <button className="map-back" onClick={back} title={t("回到跳转之前的地方", "Back to where you jumped from")}>
-          ← {t("返回", "Back")} <kbd>Alt ←</kbd>
-        </button>
-      )}
       {toast && <div className="map-toast">{toast}</div>}
     </div>
+  );
+}
+
+export function MapControls({ history, onStep }: { history: ViewHistory | null; onStep: (direction: "back" | "forward") => void }) {
+  return (
+    <Controls showInteractive={false}>
+      {(["back", "forward"] as const).map((direction) => {
+        const back = direction === "back";
+        const label = back ? t("后退", "Back") : t("前进", "Forward");
+        return (
+          <ControlButton key={direction} className="map-history" title={label} aria-label={label}
+            disabled={!history?.[direction].length} onClick={() => onStep(direction)}>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path transform={back ? undefined : "rotate(180 8 8)"} d="M7 1 0 8l7 7 1.5-1.5L4 9h12V7H4l4.5-4.5z" />
+            </svg>
+          </ControlButton>
+        );
+      })}
+    </Controls>
   );
 }
 

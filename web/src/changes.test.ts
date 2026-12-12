@@ -132,13 +132,13 @@ describe("links in answers", () => {
   const ov = overview();
   const known = new Set(["app.models", "app.models.Order.save", "src/ui/app.ts#App.render"]);
   it("lead to a symbol by its id, with or without ()", () => {
-    expect(linkTarget("app.models.Order.save()", known, ov)).toBe("app.models.Order.save");
-    expect(linkTarget("src/ui/app.ts#App.render", known, ov)).toBe("src/ui/app.ts#App.render");
+    expect(linkTarget("app.models.Order.save()", known, ov)).toEqual({ id: "app.models.Order.save" });
+    expect(linkTarget("src/ui/app.ts#App.render", known, ov)).toEqual({ id: "src/ui/app.ts#App.render" });
   });
   it("lead to a file by its path, with ./ or a line", () => {
-    expect(linkTarget("src/app/api/views.py", known, ov)).toBe("app.api.views");
-    expect(linkTarget("./lib/util.py:12", known, ov)).toBe("lib.util");
-    expect(linkTarget("lib/util.py:12-30", known, ov)).toBe("lib.util");
+    expect(linkTarget("src/app/api/views.py", known, ov)).toEqual({ id: "app.api.views" });
+    expect(linkTarget("./lib/util.py:12", known, ov)).toEqual({ id: "lib.util", line: 12 });
+    expect(linkTarget("lib/util.py:12-30", known, ov)).toEqual({ id: "lib.util", line: 12 });
   });
   it("lead nowhere for what the map doesn't have", () => {
     expect(linkTarget("os.path.join", known, ov)).toBeNull();

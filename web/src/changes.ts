@@ -130,9 +130,12 @@ export function pathForMapId(id: string, overview: Overview): { path: string; di
 
 /** The map id a piece of inline code in an answer leads to: a symbol id (`a.b.c()`, `src/x.ts#A.b`),
  * or a file path, maybe `./`-prefixed and with `:line` or `:start-end`; null when the map has none. */
-export function linkTarget(text: string, known: Set<string>, overview: Overview): string | null {
+export function linkTarget(text: string, known: Set<string>, overview: Overview): { id: string; line?: number } | null {
   const id = text.trim().replace(/\(\)$/, "");
-  if (known.has(id)) return id;
-  const path = id.replace(/^\.\//, "").replace(/:\d+(-\d+)?$/, "");
-  return /[/.]/.test(path) ? (mapIdsForPath(path, false, overview)[0] ?? null) : null;
+  if (known.has(id)) return { id };
+  const range = /:(\d+)(?:-\d+)?$/.exec(id);
+  const path = id.slice(0, range?.index).replace(/^\.\//, "");
+  const file = /[/.]/.test(path) && mapIdsForPath(path, false, overview)[0];
+  if (!file) return null;
+  return range ? { id: file, line: Number(range[1]) } : { id: file };
 }
