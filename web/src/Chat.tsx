@@ -230,7 +230,7 @@ export function FlowCard({ flow, onFlow, selection }: { flow: Flow } & Pick<MapL
                   {hop.kind === "via" ? <span>{t(`经 ${short(hop.via)}`, `via ${short(hop.via)}`)}</span> : hop.kind === "return" ? <span>{t("返回", "returns")}</span> : hop.kind === "none" ? <span>{t("未经静态验证", "not in static analysis")}</span> : null}
                 </div>
               )}
-              <button className={`flow-step ${selection.includes(s.id) ? "on" : ""}`} onClick={() => onFlow(ids, i, s.line)} title={`${s.id}\n${s.file}:${s.line}`}>
+              <button className={`flow-step ${selection.includes(s.id) ? "on" : ""}`} onClick={() => onFlow(ids, i, s.kind === "module" ? undefined : s.line)} title={`${s.id}\n${s.file}:${s.line}`}>
                 <span className="flow-n">{i + 1}</span>
                 <span className="flow-body">
                   <span className="flow-name">

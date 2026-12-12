@@ -23,7 +23,10 @@ import { api, type AiNoteRow, type CallerSite, type ChangeStatus, type LinkTarge
 import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
 import { CODE_PAD, landingIn, placeLinks, type Def, type LinkSpot } from "./links";
-import { CHAT_ZOOM, chatLanding, codeCenter, initialHistory, landingAtZoom, mapShortcut, recordView, sameViewport, stepView, type Landing, type MapRequest, type ViewHistory } from "./mapNavigation";
+import {
+  CHAT_ZOOM, chatLanding, codeCenter, initialHistory, landingAtZoom, mapShortcut, moveEndAction, recordView, startMove, stepView,
+  type Landing, type MapRequest, type MovePhase, type ViewHistory,
+} from "./mapNavigation";
 import { t, useLang } from "./i18n";
 import { appId, buildGeo, flowMarks, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { useAutoHide, usePinned } from "./Dock";
@@ -798,12 +801,12 @@ function TheMap({
 
   // ---- moving around the one map ---------------------------------------------------------
   const [history, setHistory] = useState<ViewHistory | null>(null);
-  const pendingMove = useRef<"jump" | Viewport | null>(null);
+  const movePhase = useRef<MovePhase>(null);
   const finishMove = (viewport: Viewport) => {
-    if (!sameViewport(viewport, rf.getViewport())) return;
-    const pending = pendingMove.current;
-    pendingMove.current = null;
-    if (pending && pending !== "jump" && sameViewport(pending, viewport)) return;
+    const action = moveEndAction(movePhase.current, viewport, rf.getViewport());
+    if (action === "ignore") return;
+    movePhase.current = null;
+    if (action === "replay") return;
     const settled = landingAtZoom(landing, viewport.zoom);
     if (settled !== landing) setLanding(settled);
     const view = { ...viewport, lock, selection: appSelection, landing: settled };
@@ -813,7 +816,7 @@ function TheMap({
     if (!history || !history[direction].length) return;
     const next = stepView(history, direction);
     const view = next.current;
-    pendingMove.current = view;
+    movePhase.current = "queuedReplay";
     setHistory(next);
     rf.setViewport(view);
     setLock(view.lock);
@@ -860,8 +863,8 @@ function TheMap({
     setPlaced(true);
   }, [placed, fitAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const leaveLanding = useCallback(() => {
-    pendingMove.current = "jump";
+  const beginOverviewJump = useCallback(() => {
+    movePhase.current = "queuedJump";
     setLanding(null);
   }, []);
 
@@ -878,17 +881,17 @@ function TheMap({
       if (minLevel > 1) zoom = Math.max(zoom, Math.min(geo.K[minLevel] * 1.12, MAX_ZOOM));
       // a block taller than the window: show its top, where its name and first lines are
       const cy = y1 - y0 > (H * 0.9) / zoom ? y0 + (H * 0.45) / zoom : (y0 + y1) / 2;
-      leaveLanding();
+      beginOverviewJump();
       rf.setCenter((x0 + x1) / 2, cy, { zoom, duration: 400 });
       // going somewhere on purpose (search, double-click, "go a level deeper"): a locked level
       // shifts to the level that shows it, and stays locked
       setLock((l) => (l !== null && l < minLevel ? minLevel : l));
     },
-    [absOf, geo, rf, leaveLanding],
+    [absOf, geo, rf, beginOverviewJump],
   );
   const zoomToLevel = useCallback(
     (l: number) => {
-      leaveLanding();
+      beginOverviewJump();
       if (l === 1) return fitAll(400);
       const { transform } = store.getState();
       const el = wrap.current;
@@ -896,7 +899,7 @@ function TheMap({
       const cy = ((el?.clientHeight ?? 600) / 2 - transform[1]) / transform[2];
       rf.setCenter(cx, cy, { zoom: Math.min(geo.K[l] * 1.12, MAX_ZOOM), duration: 400 });
     },
-    [rf, store, geo, fitAll, leaveLanding],
+    [rf, store, geo, fitAll, beginOverviewJump],
   );
 
   // ---- actions on a selection ---------------------------------------------
@@ -951,7 +954,7 @@ function TheMap({
       const end = g.sym?.end_line ?? g.loc;
       const zoom = fromChat ? CHAT_ZOOM : Math.min(Math.max(rf.getZoom(), geo.K[MAX_LEVEL] * 1.12), MAX_ZOOM);
       const center = codeCenter(r, start, end, line, wrap.current?.clientWidth ?? 800, zoom);
-      pendingMove.current = "jump";
+      movePhase.current = "queuedJump";
       rf.setCenter(center.x, center.y, { zoom: center.zoom, duration: 450 });
       setLock((l) => (l !== null && l < MAX_LEVEL ? MAX_LEVEL : l));
       setLanding((ld) => ({ block, line, seq: (ld?.seq ?? 0) + 1, fromChat }));
@@ -969,11 +972,11 @@ function TheMap({
     show(targets, targets.length > 1 ? 1 : g.kind === "block" ? 3 : g.kind === "file" ? 2 : 1);
   }, [flyTo]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (pendingMove.current === "jump") return;
+    if (movePhase.current === "queuedJump" || movePhase.current === "jump") return;
     setHistory((previous) => previous && {
-      ...previous, current: { ...previous.current, lock, selection: appSelection, landing },
+      ...previous, current: { ...previous.current, lock, selection: appSelection },
     });
-  }, [lock, appSelection, landing]);
+  }, [lock, appSelection]);
   const follow = useCallback(
     (spot: LinkSpot, x: number, y: number) => {
       setMenu(null);
@@ -1127,7 +1130,10 @@ function TheMap({
         onSelectionEnd={() => {
           boxing.current = false;
         }}
-        onMoveStart={() => setMenu(null)}
+        onMoveStart={() => {
+          movePhase.current = startMove(movePhase.current);
+          setMenu(null);
+        }}
         onMoveEnd={(_, viewport) => finishMove(viewport)}
         // Figma-style: two-finger swipe / mouse wheel pans, pinch or ⌘/Ctrl + wheel zooms (and
         // crossing a mark on the scale switches the whole map to the next level),
@@ -1147,7 +1153,7 @@ function TheMap({
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={24} size={1} color="var(--grid)" />
-        <MapControls history={history} onStep={restore} onFitView={leaveLanding} />
+        <MapControls history={history} onStep={restore} onFitView={() => setLanding(null)} />
         <MiniMap pannable zoomable nodeColor={(n) => (isFrame(n) ? "transparent" : "var(--minimap-node)")} />
         <NodeToolbar nodeId={selIds} isVisible={multi && !menu} position={Position.Top} className="sel-bar">
           <span className="sel-count" title={t("选区内部的连线加粗高亮；和选区外相连的连线变淡", "Edges inside the selection are bold; edges leaving it fade")}>

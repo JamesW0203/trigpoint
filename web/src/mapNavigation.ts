@@ -32,8 +32,21 @@ export function initialHistory(current: MapViewState): ViewHistory {
   return { back: [], current, forward: [] };
 }
 
-export const sameViewport = (left: Viewport, right: Viewport) =>
+const sameViewport = (left: Viewport, right: Viewport) =>
   left.x === right.x && left.y === right.y && left.zoom === right.zoom;
+
+export type MovePhase = "queuedJump" | "queuedReplay" | "jump" | "replay" | null;
+
+export function startMove(phase: MovePhase): MovePhase {
+  if (phase === "queuedJump") return "jump";
+  if (phase === "queuedReplay") return "replay";
+  return null;
+}
+
+export function moveEndAction(phase: MovePhase, ended: Viewport, live: Viewport) {
+  if (phase === "queuedJump" || phase === "queuedReplay" || !sameViewport(ended, live)) return "ignore";
+  return phase === "replay" ? "replay" : "record";
+}
 
 export function recordView(history: ViewHistory, current: MapViewState): ViewHistory {
   const previous = history.current.landing;

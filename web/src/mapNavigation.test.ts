@@ -4,10 +4,34 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ReactFlowProvider } from "@xyflow/react";
 import { MapControls } from "./MapView";
 import { setLang } from "./i18n";
-import { CHAT_ZOOM, initialHistory, landingAtZoom, mapShortcut, recordView, stepView, type MapViewState } from "./mapNavigation";
+import {
+  CHAT_ZOOM, initialHistory, landingAtZoom, mapShortcut, moveEndAction, recordView, startMove, stepView, type MapViewState,
+} from "./mapNavigation";
 
 const origin: MapViewState = { x: 26, y: -15, zoom: 0.05, lock: 2, selection: ["app"], landing: null };
 const code = { x: -340, y: 210, zoom: 1.1, lock: 4, selection: ["app.run"], landing: { block: "app.run", line: 7, seq: 1 } };
+
+describe("map movement events", () => {
+  it("ignores an interrupted animation before a replay or replacement jump starts", () => {
+    const midway = { x: 10, y: 42, zoom: 0.32 };
+    for (const queued of ["queuedReplay", "queuedJump"] as const) {
+      expect(moveEndAction(queued, midway, midway)).toBe("ignore");
+      const started = startMove(queued);
+      expect(moveEndAction(started, midway, code)).toBe("ignore");
+      expect(moveEndAction(started, code, code)).toBe(queued === "queuedReplay" ? "replay" : "record");
+    }
+  });
+
+  it("records fit and manual moves even if the last replay end was superseded", () => {
+    const fit = startMove("replay");
+    expect(moveEndAction(fit, origin, origin)).toBe("record");
+    const fitted = recordView(initialHistory(code), { ...origin, landing: null });
+    const updated = { ...fitted.current, selection: ["new"], lock: 3 };
+    const next = recordView(recordView(fitted, updated), code);
+    expect(stepView(next, "back").current).toEqual(updated);
+    expect(next.back[0]).toEqual(code);
+  });
+});
 
 describe("map view history", () => {
   it("keeps the Chat landing through rounding and zooming in, then releases it on zoom out", () => {
