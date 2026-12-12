@@ -190,6 +190,34 @@ describe("buildGeo", () => {
     });
   });
 
+  it.each([{ targets: ["core"] }, { targets: ["core", "db"] }])("keeps both callers left of $targets after sizing a small entry", ({ targets }) => {
+    const graph = topLevelFiles();
+    const callers = ["api", "cli"];
+    graph.nodes = [...callers, ...targets].map((id) => mod(id, `${id}.py`, null, id === "api" ? 1 : 30));
+    graph.edges = callers.flatMap((caller) => targets.map((target) => resolvedEdge(caller, target)));
+    const map = buildGeo(graph, () => true);
+    for (const edge of graph.edges) {
+      const [left, , width] = map.abs.get(edge.source)!;
+      expect(left + width).toBeLessThan(map.abs.get(edge.target)![0]);
+    }
+  });
+
+  it.each([false, true])("keeps a large folder prominent beside a small file (linked: %s)", (linked) => {
+    const graph = topLevelFiles();
+    graph.groups = [{ id: "pkg:src", label: "src", full: "src", parent: null }];
+    graph.nodes = Array.from({ length: 25 }, (_, index) => mod(`src.f${index}`, `src/f${index}.py`, "pkg:src", 30));
+    graph.nodes.push(mod("setup", "setup.py", null, 1));
+    if (linked) graph.edges = [resolvedEdge("src.f0", "setup")];
+    const map = buildGeo(graph, () => true);
+    const folder = map.abs.get("pkg:src")!;
+    const file = map.abs.get("setup")!;
+    const zoom = fitZoom([folder, file]);
+    expect(folder[2]).toBeGreaterThan(2 * file[2]);
+    expect(file[2] * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
+    expect(file[3] * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
+    if (linked) expect(folder[0] + folder[2]).toBeLessThan(file[0]);
+  });
+
   it("does not insert an unrelated file between a caller and its callee when wrapping", () => {
     const graph = topLevelFiles();
     graph.edges = [resolvedEdge("lib", "app")];
@@ -200,7 +228,7 @@ describe("buildGeo", () => {
     expect(targetTop).toBe(top);
   });
 
-  it.each([15, 16])("fits %i linked files, keeping the flow when the minimum sizes cannot fit", (count) => {
+  it.each([11, 15, 16])("fits %i linked files, keeping separate columns when possible", (count) => {
     const graph = topLevelFiles();
     graph.nodes = Array.from({ length: count }, (_, index) => mod(`file${index}`, `file${index}.py`, null, 30));
     graph.edges = graph.nodes.slice(1).map((node) => resolvedEdge("file0", node.id));
@@ -209,11 +237,12 @@ describe("buildGeo", () => {
     expect(rectangles).toHaveLength(count);
     const zoom = fitZoom(rectangles);
     rectangles.forEach(([left, top, width, height], index) => {
-      if (count === 15) {
+      if (count <= 15) {
         expect(width * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
         expect(height * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
         expect(width).toBeLessThan(4 * map.abs.get(map.roots[index] + TOP)![2]);
-      } else if (index > 0) {
+      }
+      if (count !== 15 && index > 0) {
         expect(left).toBeGreaterThan(rectangles[0][0] + rectangles[0][2]);
       }
       expect((left + width) * zoom).toBeLessThanOrEqual(800);

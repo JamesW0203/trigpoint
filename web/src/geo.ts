@@ -9,7 +9,7 @@
  * much detail is drawn inside each box, never where a box is.
  */
 import type { ModuleNode, Overview, SymbolRow, Tier } from "./api";
-import { flowGroups, flowOrder, type Link } from "./flow";
+import { flowColumns, flowGroups, type Link } from "./flow";
 
 export type Kind = "root" | "dir" | "file" | "block";
 
@@ -258,46 +258,81 @@ function arrange(
   return { pos, Wc: r.Wc, Hm: r.Hm };
 }
 
+const ROOT_GAP_PX = 10;
+const ROOT_COLUMNS = Math.floor((FIT_WIDTH + ROOT_GAP_PX) / (MIN_PX[1][0] + ROOT_GAP_PX));
+const ROOT_ROWS = Math.floor((FIT_HEIGHT + ROOT_GAP_PX) / (MIN_PX[1][1] + ROOT_GAP_PX));
+
+function wrapRootColumns(columns: number[][], sizes: [number, number][], zoom: number): Packed {
+  const gap = ROOT_GAP_PX / zoom;
+  const pos: [number, number][] = new Array(sizes.length);
+  let left = 0, top = 0, right = 0, bottom = 0;
+  for (const column of columns) {
+    const width = Math.max(...column.map((index) => sizes[index][0]));
+    if (left > 0 && (left + width) * zoom > FIT_WIDTH) {
+      left = 0;
+      top = bottom + gap;
+    }
+    let next = top;
+    for (const index of column) {
+      pos[index] = [left, next];
+      next += sizes[index][1] + gap;
+    }
+    right = Math.max(right, left + width);
+    bottom = Math.max(bottom, next - gap);
+    left += width + gap;
+  }
+  return { pos, Wc: right, Hm: bottom };
+}
+
 function placeRoots(entries: GeoNode[], links: Link[]) {
   if (!entries.length) return;
   const [minWidth, minHeight] = MIN_PX[1];
   const labels = entries.map((entry) => entry.label);
-  const packRoots = (sizes: [number, number][]) => arrange(sizes, labels, links, STYLE.root, "skyline", 1.4);
-  let sizes = entries.map((entry): [number, number] => [entry.w, entry.h]);
+  const sizesAt = (zoom: number) => entries.map((entry): [number, number] =>
+    [Math.max(entry.w, minWidth / zoom), Math.max(entry.h, minHeight / zoom)]);
+  const packRoots = (sizes: [number, number][], gap = STYLE.root.gap) =>
+    arrange(sizes, labels, links, { ...STYLE.root, gap }, "skyline", 1.4);
+  let sizes = sizesAt(Infinity);
   let layout = packRoots(sizes);
   const zoom = zoomForSize(layout.Wc, layout.Hm);
   if (sizes.some(([width, height]) => width * zoom < minWidth || height * zoom < minHeight)) {
-    sizes = sizes.map(([width, height]) => [Math.max(width, minWidth / zoom), Math.max(height, minHeight / zoom)]);
-    layout = packRoots(sizes);
-    if (zoomForSize(layout.Wc, layout.Hm) < zoom && fitRootRows(entries, links)) return;
+    if (entries.length > ROOT_COLUMNS * ROOT_ROWS) {
+      sizes = sizesAt(zoom);
+      layout = packRoots(sizes);
+      const fit = zoomForSize(layout.Wc, layout.Hm);
+      if (fit < zoom * 0.97 && fit > zoom * 0.85) {
+        sizes = sizesAt(fit);
+        layout = packRoots(sizes);
+      }
+    } else {
+      let low = Math.min(...entries.map((entry) => Math.min(minWidth / entry.w, minHeight / entry.h)));
+      let high = Math.min(...entries.map((entry) => zoomForSize(entry.w, entry.h)));
+      let compact = (scale: number) => packRoots(sizesAt(scale), Math.min(STYLE.root.gap, ROOT_GAP_PX / scale));
+      layout = compact(low);
+      if (zoomForSize(layout.Wc, layout.Hm) < low) {
+        const strips: number[][] = [];
+        for (const column of flowColumns(entries.length, links)) {
+          for (let start = 0; start < column.length; start += ROOT_ROWS) strips.push(column.slice(start, start + ROOT_ROWS));
+        }
+        const columns = strips.length <= ROOT_COLUMNS ? strips : strips.flat().map((index) => [index]);
+        compact = (scale) => wrapRootColumns(columns, sizesAt(scale), scale);
+        layout = compact(low);
+      }
+      while (high - low > low * 0.001) {
+        const scale = (low + high) / 2;
+        const candidate = compact(scale);
+        if (zoomForSize(candidate.Wc, candidate.Hm) >= scale) {
+          low = scale;
+          layout = candidate;
+        } else high = scale;
+      }
+      sizes = sizesAt(low);
+    }
   }
   entries.forEach((entry, index) => {
     [entry.w, entry.h] = sizes[index];
     [entry.x, entry.y] = layout.pos[index];
   });
-}
-
-function fitRootRows(entries: GeoNode[], links: Link[]): boolean {
-  const gapPx = 10;
-  const [minWidth, minHeight] = MIN_PX[1];
-  const maxColumns = Math.floor((FIT_WIDTH + gapPx) / (minWidth + gapPx));
-  const maxRows = Math.floor((FIT_HEIGHT + gapPx) / (minHeight + gapPx));
-  if (entries.length > maxColumns * maxRows) return false;
-  const columns = Math.min(maxColumns, Math.ceil(Math.sqrt(entries.length * maxColumns / maxRows)));
-  const rows = Math.ceil(entries.length / columns);
-  const cellWidth = (FIT_WIDTH + gapPx) / columns - gapPx;
-  const cellHeight = (FIT_HEIGHT + gapPx) / rows - gapPx;
-  const widest = Math.max(...entries.map((entry) => entry.w));
-  const tallest = Math.max(...entries.map((entry) => entry.h));
-  const zoom = Math.min(cellWidth / widest, cellHeight / tallest);
-  flowOrder(entries.length, links).forEach((index, position) => {
-    const entry = entries[index];
-    entry.w = Math.max(entry.w, minWidth / zoom);
-    entry.h = Math.max(entry.h, minHeight / zoom);
-    entry.x = (position % columns) * (cellWidth + gapPx) / zoom;
-    entry.y = Math.floor(position / columns) * (cellHeight + gapPx) / zoom;
-  });
-  return true;
 }
 
 /* ------------------------------------------------------------------------- */

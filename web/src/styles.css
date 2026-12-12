@@ -695,16 +695,25 @@ aside {
 }
 .frame.chg {
   border-color: color-mix(in srgb, var(--g) 75%, transparent);
-  box-shadow:
+  --change-glow:
     0 0 calc(5px * var(--inv)) color-mix(in srgb, var(--g) 35%, transparent),
     0 0 calc(12px * var(--inv)) color-mix(in srgb, var(--g) 14%, transparent);
+  box-shadow: var(--change-glow);
 }
+.frame.sel {
+  border-color: var(--accent);
+  --selection-glow:
+    0 0 calc(3px * var(--inv)) color-mix(in srgb, var(--accent) 70%, transparent),
+    0 0 calc(10px * var(--inv)) color-mix(in srgb, var(--accent) 35%, transparent);
+  box-shadow: var(--selection-glow);
+}
+.frame.chg.sel { box-shadow: var(--selection-glow), var(--change-glow); }
 /* a deleted file: a ghost where it was */
 .item.chg-deleted, .block.chg-deleted, .code-card.chg-deleted {
   border-style: dashed; opacity: .78; background: color-mix(in srgb, var(--chg-deleted) 10%, var(--node-bg));
 }
 /* the selection glows the same way, in the accent colour (a filter, so it adds to a change's glow) */
-.frame.sel, .item.sel, .block.sel, .code-card.sel {
+.item.sel, .block.sel, .code-card.sel {
   border-color: var(--accent);
   filter:
     drop-shadow(0 0 calc(2px * var(--inv)) color-mix(in srgb, var(--accent) 70%, transparent))

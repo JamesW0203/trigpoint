@@ -74,13 +74,13 @@ export function flowGroups(
   return { groups: groups.map(({ members, edges }) => layered(members, sizes, edges, gap, columnGap, aspect, wrapAt)), alone };
 }
 
-export function flowOrder(count: number, links: Link[]): number[] {
+export function flowColumns(count: number, links: Link[]): number[][] {
   const { groups, alone } = components(count, links);
   const ordered = groups.flatMap(({ members, edges }) => {
     const columns = orderedColumns(members, acyclicLinks(members, edges));
-    return columns.flat().map((index) => members[index]);
+    return columns.map((column) => column.map((index) => members[index]));
   });
-  return ordered.concat(alone);
+  return ordered.concat(alone.map((index) => [index]));
 }
 
 // ---- no cycles: a depth-first walk, entry points first, reverses the calls back up its path ----
