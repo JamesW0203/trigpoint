@@ -280,6 +280,8 @@ def test_the_replay_keeps_the_newest_turns_within_its_budget():
               "events": [{"type": "text_delta", "delta": "x" * 9000}]} for i in range(6)]
     turns.append({"question": "stopped", "aborted": True, "ended": 1.0, "events": []})
     turns.append({"question": "never closed", "aborted": False, "ended": None, "events": []})  # the server died
+    turns.append({"question": "这是做什么的？", "focus": ["shop.api"], "aborted": False, "ended": 1.0,
+                  "events": [{"type": "text_delta", "delta": "收单"}]})
     turns.append({"question": "flow", "aborted": False, "ended": 1.0, "events": [
         {"type": "flow", "title": "checkout", "steps": [{"id": "a.b"}, {"id": "c.d"}]}]})
     r = chats.replay(turns)
@@ -288,6 +290,7 @@ def test_the_replay_keeps_the_newest_turns_within_its_budget():
     assert "x" * chats.REPLAY_ANSWER_CHARS + " […]" in r
     assert "User: stopped\nYou: (no answer: it was stopped)" in r
     assert "User: never closed\nYou: (no answer: it was stopped)" in r
+    assert "User (looking at `shop.api`): 这是做什么的？\nYou: 收单" in r
     assert "[flow card shown: checkout: a.b -> c.d]" in r
     assert r.index("User: q5") < r.index("User: flow")  # oldest first
     assert chats.replay([]) == ""
@@ -312,3 +315,70 @@ def test_a_switch_mid_answer_leaves_no_chat_on_the_new_session(project, tmp_path
     assert project.agent._chat is None  # the new session holds nothing yet
     list(project.agent.ask("还有呢", chat=chat))
     assert "User: 入口在哪？" in _prompts(log)[-1]["message"]
+
+
+def test_a_page_that_goes_away_mid_answer_stops_it_and_the_next_question_replays(project, tmp_path, monkeypatch):
+    log = tmp_path / "pi.log"
+    monkeypatch.setenv("FAKE_PI_LOG", str(log))
+    config.grant_consent(project.root)
+    chat = list(project.agent.ask("入口在哪？"))[0]["id"]
+    answer = project.agent.ask("入口的细节", chat=chat)
+    assert next(answer) == {"type": "chat", "id": chat}  # the page goes away before the answer comes
+    old = project.agent._session
+    answer.close()  # what the server does when the page disconnects
+    assert project.agent._session is None and project.agent._chat is None
+    assert not project.agent._run_lock.locked()
+    turn = project.agent.history.turns(chat)[-1]
+    assert turn["question"] == "入口的细节" and turn["aborted"] and turn["ended"]
+    list(project.agent.ask("还在吗", chat=chat))
+    assert project.agent._session is not old
+    last = _prompts(log)[-1]["message"]
+    assert "User: 入口在哪？" in last and "User: 入口的细节\nYou: (no answer: it was stopped)" in last
+
+
+def test_a_dead_agent_process_makes_the_next_question_replay(project, tmp_path, monkeypatch):
+    log = tmp_path / "pi.log"
+    monkeypatch.setenv("FAKE_PI_LOG", str(log))
+    config.grant_consent(project.root)
+    chat = list(project.agent.ask("入口在哪？"))[0]["id"]
+    assert project.agent._session.holds_context()
+    proc = project.agent._session.proc.proc
+    proc.kill()
+    proc.wait(10)
+    assert not project.agent._session.holds_context()
+    list(project.agent.ask("接着说", chat=chat))
+    assert "User: 入口在哪？" in _prompts(log)[-1]["message"]
+
+
+def test_a_chat_deleted_while_asking_goes_on_in_a_new_one(project):
+    history = project.agent.history
+    chat, _ = history.start_turn(None, "q", [], "pi", "m", "")
+    history.delete(chat)
+    again, seq = history.start_turn(chat, "q2", [], "pi", "m", "")
+    assert again != chat and seq == 0 and history.get(again)["title"] == "q2"
+
+
+def test_a_damaged_history_is_set_aside_and_a_locked_one_is_not(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from trigpoint import chats
+
+    bad = tmp_path / "chats.db"
+    bad.write_bytes(b"not a database" * 100)
+    store = chats.ChatStore(bad)
+    assert (tmp_path / "chats.db.broken").exists() and store.list() == []
+
+    good = tmp_path / "locked.db"
+    chats.ChatStore(good).start_turn(None, "keep me", [], "pi", "m", "")
+    holder = sqlite3.connect(good)
+    holder.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            chats.ChatStore(good)
+    finally:
+        holder.rollback()
+        holder.close()
+    assert not (tmp_path / "locked.db.broken").exists()
+    assert [c["title"] for c in chats.ChatStore(good).list()] == ["keep me"]

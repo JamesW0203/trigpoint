@@ -79,6 +79,9 @@ class ClaudeSession(Session):
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def holds_context(self) -> bool:
+        return self.alive and self._dirty
+
     def _ensure(self) -> subprocess.Popen:
         if not self.alive:
             self.events = queue.Queue()

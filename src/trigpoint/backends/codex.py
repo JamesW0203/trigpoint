@@ -203,6 +203,7 @@ class CodexSession(Session):
         self.thread: str | None = None
         self.answered_by: str | None = None  # the model the thread runs, as Codex reports it
         self.turn: str | None = None
+        self._said = False  # a turn was started on the current thread
         self._aborted = False
 
     def _ensure(self) -> AppServer:
@@ -224,6 +225,7 @@ class CodexSession(Session):
                 params["model"] = self.model
             started = self.server.request("thread/start", params)
             self.thread = (started.get("thread") or {}).get("id")
+            self._said = False
             self.answered_by = started.get("model") or self.model
             if not self.thread:
                 raise BackendUnavailable(tr("Codex 没有开出对话", "Codex did not start a thread"))
@@ -251,6 +253,7 @@ class CodexSession(Session):
             if self.thinking:
                 params["effort"] = self.thinking
             self.turn = (server.request("turn/start", params).get("turn") or {}).get("id")
+            self._said = True
             if self._aborted:
                 self.abort()
         except (OSError, BackendUnavailable) as e:
@@ -312,6 +315,9 @@ class CodexSession(Session):
                     yield {"type": "error", "message": str(err.get("message") or tr("模型调用出错", "The model call failed"))}
                 yield {"type": "done", "aborted": turn.get("status") == "interrupted" or self._aborted}
                 return
+
+    def holds_context(self) -> bool:
+        return self.server is not None and self.server.alive and self.thread is not None and self._said
 
     def reset(self) -> None:
         self._aborted = False

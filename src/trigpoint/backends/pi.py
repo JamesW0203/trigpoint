@@ -227,6 +227,9 @@ class PiSession(Session):
                 yield {"type": "done", "aborted": bool(ev.get("aborted"))}
                 return
 
+    def holds_context(self) -> bool:
+        return self.proc is not None and self.proc.alive and self._dirty
+
     def reset(self) -> None:
         if self.proc is not None and self.proc.alive and self._dirty:
             try:

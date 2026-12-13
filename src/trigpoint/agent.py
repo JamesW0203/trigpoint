@@ -356,21 +356,22 @@ class Agent:
             except BackendUnavailable as e:
                 yield {"type": "error", "message": str(e)}
                 return
-            earlier = self.history.turns(chat) if chat and self.history.exists(chat) else None
-            if earlier is None:
-                chat = self.history.create(question)
-                earlier = []
+            known = chat if chat and self.history.exists(chat) else None
             with self._state_lock:
-                # only while it is still the session: one swapped meanwhile (use()) holds no chat yet
-                held = self._chat if self._session is session else None
-                if self._session is session:
-                    self._chat = chat
+                # the chat the agent still has: none on a session swapped meanwhile (use()), or one
+                # whose process died or was never asked anything
+                held = self._chat if self._session is session and session.holds_context() else None
             replay = ""
-            if held != chat:
+            if known is None or held != known:
                 if held is not None:
                     session.reset()  # it holds another chat
-                replay = chats.replay(earlier)
-            seq = self.history.start_turn(chat, question, list(focus), backend.label, backend.model(), self.revision())
+                replay = chats.replay(self.history.turns(known)) if known else ""
+            # the chat (a new one if it was none, or was deleted meanwhile) and the turn, together
+            chat, seq = self.history.start_turn(known, question, list(focus), backend.label, backend.model(),
+                                                self.revision())
+            with self._state_lock:
+                if self._session is session:
+                    self._chat = chat
             shown: list[dict] = []
             try:
                 yield {"type": "chat", "id": chat}
@@ -378,11 +379,22 @@ class Agent:
                     shown.append(ev)
                     yield ev
             finally:  # also when the page goes away mid-answer
-                aborted = any(e["type"] == "done" and e.get("aborted") for e in shown) or not shown \
-                    or shown[-1]["type"] != "done"
-                self.history.end_turn(chat, seq, shown, aborted)
+                finished = bool(shown) and shown[-1]["type"] == "done"
+                self.history.end_turn(chat, seq, shown, not finished or bool(shown[-1].get("aborted")))
+                if not finished:
+                    self._drop(session)
         finally:
             self._run_lock.release()
+
+    def _drop(self, session: Session) -> None:
+        """An answer that never ended (the page went away mid-answer): stop it and let the next
+        question start a new session, which replays the chat, rather than meet the leftovers."""
+        with self._state_lock:
+            if self._session is not session:
+                return  # already replaced (use())
+            self._session, self._chat = None, None
+        session.abort()
+        threading.Thread(target=session.close, daemon=True, name="trigpoint-close-session").start()
 
     def _answer(self, session: Session, message: str) -> Iterator[dict]:
         self.tools.take_flows()  # none left from an answer that was stopped

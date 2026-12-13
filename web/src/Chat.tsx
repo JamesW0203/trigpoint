@@ -472,6 +472,7 @@ function ChatBar({
   chat,
   title,
   locked,
+  empty,
   onOpen,
   onNew,
   onRenamed,
@@ -479,6 +480,8 @@ function ChatBar({
   chat: string | null;
   title: string;
   locked: boolean;
+  /** nothing on screen: a new chat would change nothing */
+  empty: boolean;
   onOpen: (id: string) => void;
   onNew: () => void;
   /** a chat got a new name (the server's, after trimming) */
@@ -550,7 +553,7 @@ function ChatBar({
         <span>{title}</span>
         <Chevron open={open} />
       </button>
-      <button className="icon-btn" title={t("新对话", "New chat")} disabled={locked || !chat} onClick={onNew}>
+      <button className="icon-btn" title={t("新对话", "New chat")} disabled={locked || empty} onClick={onNew}>
         <Plus />
       </button>
       {open && (
@@ -768,6 +771,7 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
         chat={chat}
         title={title || t("新对话", "New chat")}
         locked={running}
+        empty={!chat && turns.length === 0}
         onOpen={open}
         onNew={startNew}
         onRenamed={(id, name) => id === chat && setTitle(name)}
@@ -798,7 +802,7 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
             </div>
           </div>
         ) : (
-          turns.map((turn, i) => <TurnView key={i} turn={turn} status={status} onStatus={onStatus} links={links} />)
+          turns.map((turn, i) => <TurnView key={`${turn.started}-${i}`} turn={turn} status={status} onStatus={onStatus} links={links} />)
         )}
       </div>
       <div className="composer">

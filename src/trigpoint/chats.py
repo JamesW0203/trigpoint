@@ -58,7 +58,12 @@ def replay(turns: list[dict]) -> str:
             answer = answer[:REPLAY_ANSWER_CHARS] + " […]"
         if not answer:
             answer = "(no answer: it was stopped)" if turn["aborted"] or turn["ended"] is None else "(no answer)"
-        block = f"User: {turn['question']}\nYou: {answer}\n"
+        focus = turn.get("focus") or []
+        looking = ""
+        if focus:  # the question may say only "this": what it was about
+            looking = " (looking at " + ", ".join(f"`{f}`" for f in focus[:5]) + \
+                (f" and {len(focus) - 5} more" if len(focus) > 5 else "") + ")"
+        block = f"User{looking}: {turn['question']}\nYou: {answer}\n"
         if used + len(block) > REPLAY_CHARS and lines:
             left_out = len(turns) - len(lines)
             break
@@ -78,13 +83,24 @@ class ChatStore:
         self._lock = threading.Lock()
         try:
             self.conn = self._open(path)
-        except sqlite3.DatabaseError:  # a damaged history must not stop the Q&A: set it aside, start over
+        except sqlite3.OperationalError:
+            raise  # locked, or no access: the history is not damaged, so it is never set aside
+        except sqlite3.DatabaseError:  # damaged: it must not stop the Q&A, so set it aside, start over
             path.replace(path.with_name(path.name + ".broken"))
             self.conn = self._open(path)
 
-    @staticmethod
-    def _open(path: Path) -> sqlite3.Connection:
+    @classmethod
+    def _open(cls, path: Path) -> sqlite3.Connection:
         conn = sqlite3.connect(path, check_same_thread=False)
+        try:
+            cls._schema(conn)
+        except sqlite3.Error:
+            conn.close()  # before the file is moved aside (Windows keeps an open file in place)
+            raise
+        return conn
+
+    @staticmethod
+    def _schema(conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, "
                      "created REAL NOT NULL, updated REAL NOT NULL)")
@@ -93,17 +109,14 @@ class ChatStore:
                      "aborted INTEGER NOT NULL DEFAULT 0, agent TEXT NOT NULL, model TEXT NOT NULL, "
                      "commit_id TEXT NOT NULL, started REAL NOT NULL, ended REAL, PRIMARY KEY (chat, seq))")
         conn.commit()
-        return conn
 
-    def create(self, question: str) -> str:
-        """A new chat, named after its first question."""
+    def _create(self, question: str, now: float) -> str:
+        """A new chat, named after its first question (holding the lock, in a transaction)."""
         title = " ".join(question.split())
         if len(title) > TITLE_CHARS:
             title = title[:TITLE_CHARS - 1] + "…"
         cid = secrets.token_hex(8)
-        now = time.time()
-        with self._lock, self.conn:
-            self.conn.execute("INSERT INTO chats (id, title, created, updated) VALUES (?,?,?,?)", (cid, title, now, now))
+        self.conn.execute("INSERT INTO chats (id, title, created, updated) VALUES (?,?,?,?)", (cid, title, now, now))
         return cid
 
     def exists(self, cid: str) -> bool:
@@ -133,17 +146,21 @@ class ChatStore:
             return None
         return {"id": row[0], "title": row[1], "created": row[2], "updated": row[3], "turns": self.turns(cid)}
 
-    def start_turn(self, cid: str, question: str, focus: list[str], agent: str, model: str, commit: str) -> int:
-        """Keep the question as soon as it is asked: a turn whose answer never ends still shows it."""
+    def start_turn(self, cid: str | None, question: str, focus: list[str], agent: str, model: str,
+                   commit: str) -> tuple[str, int]:
+        """Keep the question as soon as it is asked: a turn whose answer never ends still shows it.
+        In chat ``cid``; a new chat when it is None or gone. Returns (chat, turn number)."""
         now = time.time()
         with self._lock, self.conn:
+            if cid is None or self.conn.execute("SELECT 1 FROM chats WHERE id=?", (cid,)).fetchone() is None:
+                cid = self._create(question, now)
             seq = self.conn.execute("SELECT COALESCE(MAX(seq), -1) + 1 FROM turns WHERE chat=?", (cid,)).fetchone()[0]
             self.conn.execute("INSERT INTO turns (chat, seq, question, focus, events, agent, model, commit_id, started) "
                               "VALUES (?,?,?,?,?,?,?,?,?)",
                               (cid, seq, question, json.dumps(list(focus), ensure_ascii=False), "[]", agent, model,
                                commit, now))
             self.conn.execute("UPDATE chats SET updated=? WHERE id=?", (now, cid))
-        return seq
+        return cid, seq
 
     def end_turn(self, cid: str, seq: int, events: list[dict], aborted: bool) -> None:
         now = time.time()

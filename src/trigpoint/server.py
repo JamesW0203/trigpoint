@@ -490,6 +490,8 @@ def create_app(project: Project) -> FastAPI:
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
             except Exception as e:  # keep the stream well-formed for the UI
                 yield f"data: {json.dumps({'type': 'error', 'message': repr(e)})}\n\n"
+            finally:
+                events.close()  # the page went away mid-answer: the agent stops it and keeps the turn
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})

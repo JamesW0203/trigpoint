@@ -60,6 +60,12 @@ class Session(ABC):
     def close(self) -> None:
         """Release the process. The session may be reused: the next prompt starts it again."""
 
+    def holds_context(self) -> bool:
+        """True when the agent still has this conversation: something was said, and the process
+        (or thread) it was said to is alive. False when the next prompt starts from nothing (never
+        prompted, reset, closed, or the process died), so the Q&A replays its chat."""
+        return False
+
 
 class Backend(ABC):
     name: str = ""

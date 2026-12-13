@@ -333,11 +333,10 @@ def test_chats_can_be_listed_read_renamed_and_deleted(sample_root):
     assert c.get("/api/chats").status_code == 403  # questions and answers stay on this page
     assert c.get("/api/chats", headers=h).json() == {"chats": []}
     history = project.agent.history
-    old = history.create("入口在哪？")
-    seq = history.start_turn(old, "入口在哪？", ["shop.api"], "pi", "zai/glm-5.4", "abc1234")
+    old, seq = history.start_turn(None, "入口在哪？", ["shop.api"], "pi", "zai/glm-5.4", "abc1234")
     history.end_turn(old, seq, [{"type": "text_delta", "delta": "在 "}, {"type": "text_delta", "delta": "main"},
                                 {"type": "usage", "input_tokens": 1}, {"type": "done", "aborted": False}], False)
-    new = history.create("x" * 200)
+    new, _ = history.start_turn(None, "x" * 200, [], "pi", "m", "")
     listed = c.get("/api/chats", headers=h).json()["chats"]
     assert [ch["id"] for ch in listed] == [new, old] and listed[1]["turns"] == 1
     assert listed[0]["title"] == "x" * 79 + "…"
