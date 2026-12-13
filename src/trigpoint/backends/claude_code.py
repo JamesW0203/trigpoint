@@ -79,6 +79,9 @@ class ClaudeSession(Session):
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def holds_context(self) -> bool:
+        return self.alive and self._dirty
+
     def _ensure(self) -> subprocess.Popen:
         if not self.alive:
             self.events = queue.Queue()
@@ -220,9 +223,11 @@ class ClaudeSession(Session):
         return {"type": "usage", "input_tokens": inp, "output_tokens": out, **({"model": model} if model else {})}
 
     def reset(self) -> None:
-        self._aborted = False
+        # a stop that came meanwhile stays for the next prompt (prompt() clears it when that ends)
         if self._dirty:
             self.close()
+            if self._aborted:
+                return  # stopped: the next prompt returns at once, no process needed
             try:
                 self._ensure()  # warm: the next prompt doesn't wait for Claude Code to boot
             except OSError:
@@ -262,20 +267,19 @@ class ClaudeSession(Session):
             t.start()
 
     def close(self) -> None:
-        if self.proc is not None:
-            if self.proc.poll() is None:
+        proc, self.proc = self.proc, None  # taken first: two threads may close it at once
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.stdin.close()
+                proc.wait(3)
+            except Exception:
+                pass
+            if proc.poll() is None:  # didn't exit on its own: no orphans
+                _end(proc, force=True)
                 try:
-                    self.proc.stdin.close()
-                    self.proc.wait(3)
-                except Exception:
+                    proc.wait(3)
+                except subprocess.TimeoutExpired:
                     pass
-                if self.proc.poll() is None:  # didn't exit on its own: no orphans
-                    _end(self.proc, force=True)
-                    try:
-                        self.proc.wait(3)
-                    except subprocess.TimeoutExpired:
-                        pass
-            self.proc = None
 
 
 class ClaudeCodeBackend(Backend):

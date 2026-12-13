@@ -21,17 +21,15 @@ export function defaultEffort(reply: AgentCatalogReply | null, model: string | n
 /**
  * Agent, model and effort for this session, in the Q&A composer: which coding agent answers
  * (pi, Claude Code, Codex), with which of its models and how hard it thinks. A change applies
- * at once, to the Q&A and the AI explanations; the conversation starts over.
+ * at once, to the Q&A and the AI explanations. The chat on screen goes on: its next question starts
+ * the new agent session with what was said so far.
  */
 export function AgentPicker({
   status,
   onStatus,
-  onSwitched,
 }: {
   status: AgentStatus;
   onStatus: (s: AgentStatus) => void;
-  /** the agent, model or effort changed: the conversation was ended */
-  onSwitched: () => void;
 }) {
   const [reply, setReply] = useState<AgentCatalogReply | null>(null);
   const [typing, setTyping] = useState(false);
@@ -59,7 +57,6 @@ export function AgentPicker({
     try {
       const r = await api.chooseAgent(name, model, effort);
       onStatus(r.agent);
-      onSwitched();
     } catch (e) {
       setError(String(e));
     } finally {

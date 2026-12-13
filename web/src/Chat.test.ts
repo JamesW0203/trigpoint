@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, duration, itemsOf, type Segment } from "./Chat";
+import { ago, applyEvent, duration, itemsOf, restore, type Segment } from "./Chat";
 
 const run = (...events: Parameters<typeof applyEvent>[1][]) => events.reduce<Segment[]>(applyEvent, []);
 
@@ -48,5 +48,44 @@ describe("flow cards", () => {
     );
     expect(items.map((i) => i.kind)).toEqual(["work", "flow", "text"]);
     expect(items[1]).toEqual({ kind: "flow", flow });
+  });
+});
+
+describe("kept chats", () => {
+  const saved = (commit: string, turns: Partial<import("./api").SavedTurn>[]) => ({
+    id: "c1",
+    title: "入口在哪？",
+    commit,
+    turns: turns.map((t) => ({ question: "q", focus: [], events: [], aborted: false, agent: "pi", model: "m", commit: "", started: 100, ended: 104, ...t })),
+  });
+
+  it("shows a kept turn as it was drawn, and one answered on other code says so", () => {
+    const [turn, old] = restore(
+      saved("abc1234", [
+        { commit: "abc1234", events: [{ type: "tool", name: "tp_grep", input: { pattern: "x" } }, { type: "text_delta", delta: "在 main" }] },
+        { commit: "0ld0000" },
+      ]),
+    );
+    expect(turn.segments).toEqual([{ kind: "tool", name: "tp_grep", input: { pattern: "x" } }, { kind: "text", text: "在 main" }]);
+    expect(turn.running).toBe(false);
+    expect(turn.ended! - turn.started).toBe(4000);
+    expect(turn.staleFrom).toBeUndefined();
+    expect(old.staleFrom).toBe("0ld0000");
+  });
+
+  it("shows an answer that never ended as stopped, and nothing stale outside git", () => {
+    const [turn] = restore(saved("", [{ aborted: false, ended: null, commit: "" }])); // never closed
+    expect(turn.stopped).toBe(true);
+    expect(turn.ended).toBe(turn.started);
+    expect(turn.staleFrom).toBeUndefined();
+  });
+
+  it("says when a chat was last asked in", () => {
+    const now = 1_800_000_000_000;
+    expect(ago(now / 1000 - 10, now)).toBe("刚刚");
+    expect(ago(now / 1000 - 300, now)).toBe("5 分钟前");
+    expect(ago(now / 1000 - 3 * 3600, now)).toBe("3 小时前");
+    expect(ago(now / 1000 - 3 * 86400, now)).toBe("3 天前");
+    expect(ago(now / 1000 - 30 * 86400, now)).toMatch(/^\d+ 月 \d+ 日$/);
   });
 });

@@ -147,7 +147,7 @@ class AppServer:
             self._ignored.add(rid)
         try:
             self._send({"id": rid, "method": method, "params": params})
-        except OSError:
+        except (OSError, ValueError):  # gone, or closed by another thread
             pass  # it's gone: nothing to stop or unload
 
     def request(self, method: str, params: dict, timeout: float = START_TIMEOUT) -> dict:
@@ -203,6 +203,7 @@ class CodexSession(Session):
         self.thread: str | None = None
         self.answered_by: str | None = None  # the model the thread runs, as Codex reports it
         self.turn: str | None = None
+        self._said = False  # a turn was started on the current thread
         self._aborted = False
 
     def _ensure(self) -> AppServer:
@@ -224,6 +225,7 @@ class CodexSession(Session):
                 params["model"] = self.model
             started = self.server.request("thread/start", params)
             self.thread = (started.get("thread") or {}).get("id")
+            self._said = False
             self.answered_by = started.get("model") or self.model
             if not self.thread:
                 raise BackendUnavailable(tr("Codex 没有开出对话", "Codex did not start a thread"))
@@ -251,6 +253,7 @@ class CodexSession(Session):
             if self.thinking:
                 params["effort"] = self.thinking
             self.turn = (server.request("turn/start", params).get("turn") or {}).get("id")
+            self._said = True
             if self._aborted:
                 self.abort()
         except (OSError, BackendUnavailable) as e:
@@ -313,8 +316,11 @@ class CodexSession(Session):
                 yield {"type": "done", "aborted": turn.get("status") == "interrupted" or self._aborted}
                 return
 
+    def holds_context(self) -> bool:
+        return self.server is not None and self.server.alive and self.thread is not None and self._said
+
     def reset(self) -> None:
-        self._aborted = False
+        # a stop that came meanwhile stays for the next prompt (prompt() clears it when that ends)
         server, thread, self.thread = self.server, self.thread, None
         if server is not None and server.alive and thread:
             server.send_only("thread/unsubscribe", {"threadId": thread})  # unloads it
@@ -328,9 +334,9 @@ class CodexSession(Session):
             server.send_only("turn/interrupt", {"threadId": thread, "turnId": turn})
 
     def close(self) -> None:
-        if self.server is not None:
-            self.server.close()
-        self.server, self.thread = None, None
+        server, self.server, self.thread = self.server, None, None  # taken first: two threads may close it
+        if server is not None:
+            server.close()
 
 
 class CodexBackend(Backend):

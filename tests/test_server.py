@@ -323,3 +323,30 @@ def test_code_level_edit_line_numbers_match_the_index_and_bad_files_are_refused(
     assert r.status_code == 422 and latin.read_bytes() == raw
     with pytest.raises(ValueError):
         graph.replace_lines(root, "../outside.py", 1, 1, "", "x")
+
+
+def test_chats_can_be_listed_read_renamed_and_deleted(sample_root):
+    project = Project(sample_root)
+    project.ensure_index()
+    c = TestClient(create_app(project), base_url="http://127.0.0.1")
+    h = {"X-Trigpoint": "1"}
+    assert c.get("/api/chats").status_code == 403  # questions and answers stay on this page
+    assert c.get("/api/chats", headers=h).json() == {"chats": []}
+    history = project.agent.history
+    old, seq = history.start_turn(None, "入口在哪？", ["shop.api"], "pi", "zai/glm-5.4", "abc1234")
+    history.end_turn(old, seq, [{"type": "text_delta", "delta": "在 "}, {"type": "text_delta", "delta": "main"},
+                                {"type": "usage", "input_tokens": 1}, {"type": "done", "aborted": False}], False)
+    new, _ = history.start_turn(None, "x" * 200, [], "pi", "m", "")
+    listed = c.get("/api/chats", headers=h).json()["chats"]
+    assert [ch["id"] for ch in listed] == [new, old] and listed[1]["turns"] == 1
+    assert listed[0]["title"] == "x" * 79 + "…"
+    got = c.get(f"/api/chats/{old}", headers=h).json()
+    assert got["title"] == "入口在哪？" and "commit" in got
+    assert got["turns"][0]["events"] == [{"type": "text_delta", "delta": "在 main"}]
+    assert got["turns"][0]["commit"] == "abc1234" and got["turns"][0]["focus"] == ["shop.api"]
+    assert c.post(f"/api/chats/{old}/rename", json={"title": " 入口 "}, headers=h).json() == {"ok": True}
+    assert c.get(f"/api/chats/{old}", headers=h).json()["title"] == "入口"
+    assert c.delete(f"/api/chats/{old}", headers=h).json() == {"ok": True}
+    assert c.get(f"/api/chats/{old}", headers=h).status_code == 404
+    assert history.turns(old) == []  # its turns went with it
+    assert c.delete(f"/api/chats/{old}", headers=h).status_code == 404

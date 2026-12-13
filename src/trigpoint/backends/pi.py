@@ -91,8 +91,11 @@ class PiProcess:
         cid = cmd.setdefault("id", secrets.token_hex(6))
         assert self.proc.stdin
         with self._write:
-            self.proc.stdin.write(json.dumps(cmd, ensure_ascii=False).encode() + b"\n")
-            self.proc.stdin.flush()
+            try:
+                self.proc.stdin.write(json.dumps(cmd, ensure_ascii=False).encode() + b"\n")
+                self.proc.stdin.flush()
+            except (OSError, ValueError) as e:  # gone, or closed by another thread (ValueError)
+                raise BackendUnavailable(tr("pi 进程已经关闭", "The pi process is closed")) from e
         deadline = time.time() + timeout
         with self._cv:
             while cid not in self.responses:
@@ -148,6 +151,9 @@ class PiSession(Session):
             self._stop = False  # an abort is for this prompt (or the one about to start), not later ones
 
     def _prompt(self, message: str, timeout: float) -> Iterator[dict]:
+        if self._stop:  # stopped before the question went out: no pi needed
+            yield {"type": "done", "aborted": True}
+            return
         try:
             pi = self._ensure()
         except BackendUnavailable as e:
@@ -159,10 +165,10 @@ class PiSession(Session):
         if self._stop:  # stopped while pi was starting: pi's own abort only stops a running prompt
             yield {"type": "done", "aborted": True}
             return
-        self._dirty = True
         try:
             resp = pi.send({"type": "prompt", "message": message})
         except BackendUnavailable as e:
+            self._dirty = True  # it may have got there
             yield {"type": "error", "message": str(e)}
             yield {"type": "done", "aborted": False}
             return
@@ -172,6 +178,7 @@ class PiSession(Session):
             yield {"type": "error", "message": resp.get("error") or tr("pi 拒绝了这个请求", "pi refused this request")}
             yield {"type": "done", "aborted": False}
             return
+        self._dirty = True  # pi has it: the conversation goes on from here
         if (resp.get("data") or {}).get("disposition") == "handled":
             yield {"type": "done", "aborted": False}
             return
@@ -227,13 +234,21 @@ class PiSession(Session):
                 yield {"type": "done", "aborted": bool(ev.get("aborted"))}
                 return
 
+    def holds_context(self) -> bool:
+        # with other settings (e.g. picked in another Trigpoint) the next prompt restarts pi blank
+        return self.proc is not None and self.proc.alive and self._dirty and self.make_argv() == self.argv
+
     def reset(self) -> None:
-        if self.proc is not None and self.proc.alive and self._dirty:
+        proc = self.proc  # once: close() may run in another thread
+        if proc is not None and proc.alive and self._dirty:
             try:
-                self.proc.send({"type": "new_session"})
+                proc.send({"type": "new_session"})
                 self._dirty = False
             except BackendUnavailable:
-                self.proc.kill()
+                if self.proc is proc:
+                    self.proc = None
+                self._dirty = False
+                proc.kill()  # gone: the next prompt starts a new pi rather than meet this one dying
 
     def abort(self) -> None:
         self._stop = True
@@ -245,9 +260,9 @@ class PiSession(Session):
                 pi.kill()
 
     def close(self) -> None:
-        if self.proc is not None:
-            self.proc.close()
-            self.proc = None
+        proc, self.proc = self.proc, None  # taken first: two threads may close it at once
+        if proc is not None:
+            proc.close()
 
     def kill(self) -> None:
         if self.proc is not None:
