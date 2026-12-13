@@ -334,9 +334,9 @@ class CodexSession(Session):
             server.send_only("turn/interrupt", {"threadId": thread, "turnId": turn})
 
     def close(self) -> None:
-        if self.server is not None:
-            self.server.close()
-        self.server, self.thread = None, None
+        server, self.server, self.thread = self.server, None, None  # taken first: two threads may close it
+        if server is not None:
+            server.close()
 
 
 class CodexBackend(Backend):

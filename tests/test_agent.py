@@ -384,3 +384,13 @@ def test_a_damaged_history_is_set_aside_and_a_locked_one_is_not(tmp_path):
         holder.close()
     assert not (tmp_path / "locked.db.broken").exists()
     assert [c["title"] for c in chats.ChatStore(good).list()] == ["keep me"]
+
+
+def test_a_stop_that_comes_after_the_answer_does_not_stop_the_next_one(project, monkeypatch):
+    config.grant_consent(project.root)
+    answer = project.agent.ask("入口在哪？")
+    chat = next(answer)["id"]
+    for ev in answer:
+        if ev["type"] == "done":
+            project.agent.stop()  # the button was still there: the turn is being saved
+    assert list(project.agent.ask("接着说", chat=chat))[-1] == {"type": "done", "aborted": False}

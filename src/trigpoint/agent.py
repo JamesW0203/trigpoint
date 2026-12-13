@@ -262,6 +262,7 @@ class Agent:
         self.base_url: str | None = None  # set by the server once it knows its port
         self._session: Session | None = None
         self._chat: str | None = None  # the chat whose context the session holds; None: none yet
+        self._answering: Session | None = None  # the session giving an answer now: what stop() stops
         self._run_lock = threading.Lock()  # one question at a time
         self._state_lock = threading.Lock()  # backend and session swap together (held while a session opens)
 
@@ -326,8 +327,8 @@ class Agent:
     def stop(self) -> None:
         """Stop the answer being given; the conversation goes on (the next question sees it)."""
         with self._state_lock:
-            session = self._session
-        if session is not None and self._run_lock.locked():
+            session = self._answering
+        if session is not None:
             session.abort()
 
     def shutdown(self) -> None:
@@ -377,19 +378,28 @@ class Agent:
                     with self._state_lock:
                         current = self._session is session  # still, after a reset that can take a while
                 if not current:  # another agent, model or effort was picked just now: this one is closing
-                    # (again: a reset may have started its process after use() closed it)
-                    threading.Thread(target=session.close, daemon=True, name="trigpoint-close-session").start()
                     shown.append({"type": "done", "aborted": True})
                     yield shown[-1]
                     return
+                with self._state_lock:
+                    self._answering = session
                 for ev in self._answer(session, f"{replay}{focus_note(focus)}{question}"):
+                    if ev["type"] == "done":
+                        with self._state_lock:
+                            self._answering = None  # a stop from now on is for nothing: the answer is in
                     shown.append(ev)
                     yield ev
             finally:  # also when the page goes away mid-answer
+                with self._state_lock:
+                    self._answering = None
+                    replaced = self._session is not session
                 finished = bool(shown) and shown[-1]["type"] == "done"
                 self.history.end_turn(chat, seq, shown, not finished or bool(shown[-1].get("aborted")))
                 if not finished:
                     self._drop(session)
+                elif replaced:  # another agent, model or effort was picked: close it (again: a prompt
+                    # or reset may have started its process after use() closed it)
+                    threading.Thread(target=session.close, daemon=True, name="trigpoint-close-session").start()
         finally:
             self._run_lock.release()
 

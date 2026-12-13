@@ -148,6 +148,9 @@ class PiSession(Session):
             self._stop = False  # an abort is for this prompt (or the one about to start), not later ones
 
     def _prompt(self, message: str, timeout: float) -> Iterator[dict]:
+        if self._stop:  # stopped before the question went out: no pi needed
+            yield {"type": "done", "aborted": True}
+            return
         try:
             pi = self._ensure()
         except BackendUnavailable as e:
@@ -251,9 +254,9 @@ class PiSession(Session):
                 pi.kill()
 
     def close(self) -> None:
-        if self.proc is not None:
-            self.proc.close()
-            self.proc = None
+        proc, self.proc = self.proc, None  # taken first: two threads may close it at once
+        if proc is not None:
+            proc.close()
 
     def kill(self) -> None:
         if self.proc is not None:

@@ -267,20 +267,19 @@ class ClaudeSession(Session):
             t.start()
 
     def close(self) -> None:
-        if self.proc is not None:
-            if self.proc.poll() is None:
+        proc, self.proc = self.proc, None  # taken first: two threads may close it at once
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.stdin.close()
+                proc.wait(3)
+            except Exception:
+                pass
+            if proc.poll() is None:  # didn't exit on its own: no orphans
+                _end(proc, force=True)
                 try:
-                    self.proc.stdin.close()
-                    self.proc.wait(3)
-                except Exception:
+                    proc.wait(3)
+                except subprocess.TimeoutExpired:
                     pass
-                if self.proc.poll() is None:  # didn't exit on its own: no orphans
-                    _end(self.proc, force=True)
-                    try:
-                        self.proc.wait(3)
-                    except subprocess.TimeoutExpired:
-                        pass
-            self.proc = None
 
 
 class ClaudeCodeBackend(Backend):
