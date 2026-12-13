@@ -276,16 +276,39 @@ def test_a_gone_chat_starts_a_new_one(project):
 def test_the_replay_keeps_the_newest_turns_within_its_budget():
     from trigpoint import chats
 
-    turns = [{"question": f"q{i}", "aborted": False,
+    turns = [{"question": f"q{i}", "aborted": False, "ended": 1.0,
               "events": [{"type": "text_delta", "delta": "x" * 9000}]} for i in range(6)]
-    turns.append({"question": "stopped", "aborted": True, "events": []})
-    turns.append({"question": "flow", "aborted": False, "events": [
+    turns.append({"question": "stopped", "aborted": True, "ended": 1.0, "events": []})
+    turns.append({"question": "never closed", "aborted": False, "ended": None, "events": []})  # the server died
+    turns.append({"question": "flow", "aborted": False, "ended": 1.0, "events": [
         {"type": "flow", "title": "checkout", "steps": [{"id": "a.b"}, {"id": "c.d"}]}]})
     r = chats.replay(turns)
     assert len(r) < chats.REPLAY_CHARS + 2000
     assert "User: q0" not in r and "User: q5" in r and "oldest exchanges are left out" in r
     assert "x" * chats.REPLAY_ANSWER_CHARS + " […]" in r
     assert "User: stopped\nYou: (no answer: it was stopped)" in r
+    assert "User: never closed\nYou: (no answer: it was stopped)" in r
     assert "[flow card shown: checkout: a.b -> c.d]" in r
     assert r.index("User: q5") < r.index("User: flow")  # oldest first
     assert chats.replay([]) == ""
+
+
+def test_a_switch_mid_answer_leaves_no_chat_on_the_new_session(project, tmp_path, monkeypatch):
+    """The user picks another model while a question is starting: the new session must replay."""
+    log = tmp_path / "pi.log"
+    monkeypatch.setenv("FAKE_PI_LOG", str(log))
+    config.grant_consent(project.root)
+    chat = list(project.agent.ask("入口在哪？"))[0]["id"]
+    real = project.agent._ensure_session
+
+    def switched_meanwhile():
+        got = real()
+        project.choose_agent("pi", "zai/glm-6", "high")  # lands between taking the session and asking
+        return got
+
+    monkeypatch.setattr(project.agent, "_ensure_session", switched_meanwhile)
+    list(project.agent.ask("接着说", chat=chat))
+    monkeypatch.setattr(project.agent, "_ensure_session", real)
+    assert project.agent._chat is None  # the new session holds nothing yet
+    list(project.agent.ask("还有呢", chat=chat))
+    assert "User: 入口在哪？" in _prompts(log)[-1]["message"]

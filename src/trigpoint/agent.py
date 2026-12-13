@@ -297,9 +297,10 @@ class Agent:
             forget()
 
     # -- session -----------------------------------------------------------------
-    def _ensure_session(self) -> Session:
+    def _ensure_session(self) -> tuple[Session, Backend]:
+        """The session, and the backend it runs on (both read together: the user may switch meanwhile)."""
         with self._state_lock:
-            return self._open_if_needed()
+            return self._open_if_needed(), self.backend
 
     def _open_if_needed(self) -> Session:
         if self._session is None:
@@ -351,7 +352,7 @@ class Agent:
             raise AgentUnavailable(tr("上一个问题还在回答中", "The previous question is still being answered"))
         try:
             try:
-                session = self._ensure_session()
+                session, backend = self._ensure_session()
             except BackendUnavailable as e:
                 yield {"type": "error", "message": str(e)}
                 return
@@ -359,17 +360,20 @@ class Agent:
             if earlier is None:
                 chat = self.history.create(question)
                 earlier = []
+            with self._state_lock:
+                # only while it is still the session: one swapped meanwhile (use()) holds no chat yet
+                held = self._chat if self._session is session else None
+                if self._session is session:
+                    self._chat = chat
             replay = ""
-            if self._chat != chat:
-                if self._chat is not None:
+            if held != chat:
+                if held is not None:
                     session.reset()  # it holds another chat
                 replay = chats.replay(earlier)
-                self._chat = chat
-            seq = self.history.start_turn(chat, question, list(focus), self.backend.label, self.backend.model(),
-                                          self.revision())
-            yield {"type": "chat", "id": chat}
+            seq = self.history.start_turn(chat, question, list(focus), backend.label, backend.model(), self.revision())
             shown: list[dict] = []
             try:
+                yield {"type": "chat", "id": chat}
                 for ev in self._answer(session, f"{replay}{focus_note(focus)}{question}"):
                     shown.append(ev)
                     yield ev

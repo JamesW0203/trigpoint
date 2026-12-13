@@ -74,7 +74,7 @@ describe("kept chats", () => {
   });
 
   it("shows an answer that never ended as stopped, and nothing stale outside git", () => {
-    const [turn] = restore(saved("", [{ aborted: true, ended: null, commit: "" }]));
+    const [turn] = restore(saved("", [{ aborted: false, ended: null, commit: "" }])); // never closed
     expect(turn.stopped).toBe(true);
     expect(turn.ended).toBe(turn.started);
     expect(turn.staleFrom).toBeUndefined();

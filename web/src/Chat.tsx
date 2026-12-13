@@ -57,15 +57,15 @@ export function applyEvent(segs: Segment[], e: AgentEvent): Segment[] {
   }
 }
 
-/** A kept chat as the panel shows it. A turn whose answer never ended (the page or the server went
- * away) shows as stopped. */
+/** A kept chat as the panel shows it. A turn whose answer never ended (the server went away mid-answer,
+ * so it was never closed: `ended` is null) shows as stopped. */
 export function restore(chat: SavedChat): Turn[] {
   return chat.turns.map((st) => ({
     question: st.question,
     focus: st.focus,
     segments: st.events.reduce(applyEvent, []),
     running: false,
-    stopped: st.aborted,
+    stopped: st.aborted || st.ended === null,
     started: st.started * 1000,
     ended: (st.ended ?? st.started) * 1000,
     staleFrom: st.commit && chat.commit && st.commit !== chat.commit ? st.commit : undefined,
@@ -468,7 +468,22 @@ export function AskPanel(props: AskProps) {
 }
 
 /** The bar over the conversation: which chat this is, the list of past ones, and a new one. */
-function ChatBar({ chat, title, locked, onOpen, onNew }: { chat: string | null; title: string; locked: boolean; onOpen: (id: string) => void; onNew: () => void }) {
+function ChatBar({
+  chat,
+  title,
+  locked,
+  onOpen,
+  onNew,
+  onRenamed,
+}: {
+  chat: string | null;
+  title: string;
+  locked: boolean;
+  onOpen: (id: string) => void;
+  onNew: () => void;
+  /** a chat got a new name (the server's, after trimming) */
+  onRenamed: (id: string, title: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [chats, setChats] = useState<ChatInfo[] | null>(null);
   const [query, setQuery] = useState("");
@@ -479,14 +494,22 @@ function ChatBar({ chat, title, locked, onOpen, onNew }: { chat: string | null; 
   const boxRef = useRef<HTMLDivElement>(null);
   const reload = () =>
     api.chats().then(
-      (r) => setChats(r.chats),
-      (e) => setError(String(e)),
+      (r) => {
+        setChats(r.chats);
+        setError("");
+        return r.chats;
+      },
+      (e) => {
+        setError(String(e));
+        return null;
+      },
     );
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setDeleting(null);
     setEditing(null);
+    setError("");
     reload();
     // a click anywhere else closes the list
     const close = (e: MouseEvent) => {
@@ -499,12 +522,24 @@ function ChatBar({ chat, title, locked, onOpen, onNew }: { chat: string | null; 
   const shown = (chats ?? []).filter((c) => !words || c.title.toLowerCase().includes(words));
   const rename = async (id: string) => {
     setEditing(null);
-    if (name.trim()) await api.renameChat(id, name).catch((e) => setError(String(e)));
-    reload();
+    if (!name.trim()) return;
+    try {
+      await api.renameChat(id, name);
+    } catch (e) {
+      setError(String(e));
+      return;
+    }
+    const now = (await reload())?.find((c) => c.id === id);
+    if (now) onRenamed(id, now.title);
   };
   const remove = async (id: string) => {
     setDeleting(null);
-    await api.deleteChat(id).catch((e) => setError(String(e)));
+    try {
+      await api.deleteChat(id);
+    } catch (e) {
+      setError(String(e));
+      return;
+    }
     if (id === chat) onNew();
     reload();
   };
@@ -613,10 +648,13 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
     if (el && atBottom && !hidden) el.scrollTop = el.scrollHeight;
   }, [turns, atBottom, hidden]);
   const asked = useRef(false); // something was asked or opened here: the latest chat comes too late
+  const shownFor = useRef(0); // counts what the panel was asked to show: a chat that loads late is dropped
   const open = async (id: string) => {
     asked.current = true;
+    const mine = ++shownFor.current;
     try {
       const saved = await api.chat(id);
+      if (mine !== shownFor.current) return; // something else was opened, asked or started meanwhile
       setChat(saved.id);
       setTitle(saved.title);
       setTurns(restore(saved));
@@ -693,6 +731,7 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
     const question = text.trim();
     if (!question || running) return;
     asked.current = true;
+    shownFor.current++;
     setQ("");
     setAtBottom(true);
     const idx = turns.length;
@@ -712,6 +751,7 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
   };
   const startNew = () => {
     asked.current = true;
+    shownFor.current++;
     setChat(null);
     setTitle("");
     setTurns([]);
@@ -724,7 +764,14 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
 
   return (
     <div className="ask">
-      <ChatBar chat={chat} title={title || t("新对话", "New chat")} locked={running} onOpen={open} onNew={startNew} />
+      <ChatBar
+        chat={chat}
+        title={title || t("新对话", "New chat")}
+        locked={running}
+        onOpen={open}
+        onNew={startNew}
+        onRenamed={(id, name) => id === chat && setTitle(name)}
+      />
       <div
         className="timeline"
         ref={scrollRef}

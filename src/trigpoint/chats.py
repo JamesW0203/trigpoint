@@ -57,7 +57,7 @@ def replay(turns: list[dict]) -> str:
         if len(answer) > REPLAY_ANSWER_CHARS:
             answer = answer[:REPLAY_ANSWER_CHARS] + " […]"
         if not answer:
-            answer = "(no answer: it was stopped)" if turn["aborted"] else "(no answer)"
+            answer = "(no answer: it was stopped)" if turn["aborted"] or turn["ended"] is None else "(no answer)"
         block = f"User: {turn['question']}\nYou: {answer}\n"
         if used + len(block) > REPLAY_CHARS and lines:
             left_out = len(turns) - len(lines)
