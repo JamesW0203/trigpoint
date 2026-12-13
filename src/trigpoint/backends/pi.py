@@ -238,7 +238,8 @@ class PiSession(Session):
                 self.proc.send({"type": "new_session"})
                 self._dirty = False
             except BackendUnavailable:
-                self.proc.kill()
+                proc, self.proc, self._dirty = self.proc, None, False
+                proc.kill()  # gone: the next prompt starts a new pi rather than meet this one dying
 
     def abort(self) -> None:
         self._stop = True

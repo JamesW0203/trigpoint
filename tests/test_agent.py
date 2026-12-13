@@ -294,6 +294,8 @@ def test_the_replay_keeps_the_newest_turns_within_its_budget():
     assert "[flow card shown: checkout: a.b -> c.d]" in r
     assert r.index("User: q5") < r.index("User: flow")  # oldest first
     assert chats.replay([]) == ""
+    long = chats.replay([{"question": "q" * 9000, "aborted": False, "ended": 1.0, "events": []}])
+    assert "q" * chats.REPLAY_ANSWER_CHARS + " […]" in long and len(long) < 5000
 
 
 def test_a_switch_mid_answer_leaves_no_chat_on_the_new_session(project, tmp_path, monkeypatch):

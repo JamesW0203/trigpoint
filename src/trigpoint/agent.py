@@ -377,6 +377,8 @@ class Agent:
                     with self._state_lock:
                         current = self._session is session  # still, after a reset that can take a while
                 if not current:  # another agent, model or effort was picked just now: this one is closing
+                    # (again: a reset may have started its process after use() closed it)
+                    threading.Thread(target=session.close, daemon=True, name="trigpoint-close-session").start()
                     shown.append({"type": "done", "aborted": True})
                     yield shown[-1]
                     return

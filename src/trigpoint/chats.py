@@ -17,7 +17,7 @@ from pathlib import Path
 
 TITLE_CHARS = 80
 REPLAY_CHARS = 24_000  # all of the replay: the newest turns first, older ones are left out
-REPLAY_ANSWER_CHARS = 4_000  # one answer in the replay
+REPLAY_ANSWER_CHARS = 4_000  # one answer, or one question, in the replay
 
 
 def compact(events: list[dict]) -> list[dict]:
@@ -63,7 +63,10 @@ def replay(turns: list[dict]) -> str:
         if focus:  # the question may say only "this": what it was about
             looking = " (looking at " + ", ".join(f"`{f}`" for f in focus[:5]) + \
                 (f" and {len(focus) - 5} more" if len(focus) > 5 else "") + ")"
-        block = f"User{looking}: {turn['question']}\nYou: {answer}\n"
+        question = turn["question"]
+        if len(question) > REPLAY_ANSWER_CHARS:  # a pasted log, say
+            question = question[:REPLAY_ANSWER_CHARS] + " […]"
+        block = f"User{looking}: {question}\nYou: {answer}\n"
         if used + len(block) > REPLAY_CHARS and lines:
             left_out = len(turns) - len(lines)
             break
