@@ -476,6 +476,7 @@ function ChatBar({
   onOpen,
   onNew,
   onRenamed,
+  onDeleted,
 }: {
   chat: string | null;
   title: string;
@@ -486,6 +487,8 @@ function ChatBar({
   onNew: () => void;
   /** a chat got a new name (the server's, after trimming) */
   onRenamed: (id: string, title: string) => void;
+  /** a chat was deleted (the one on screen, maybe: the panel checks, as that may have changed meanwhile) */
+  onDeleted: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [chats, setChats] = useState<ChatInfo[] | null>(null);
@@ -543,7 +546,7 @@ function ChatBar({
       setError(String(e));
       return;
     }
-    if (id === chat) onNew();
+    onDeleted(id);
     reload();
   };
   return (
@@ -637,6 +640,8 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
   const links = useMemo(() => ({ ...mapLinks, selection: focus }), [mapLinks, focus]);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [chat, setChat] = useState<string | null>(null);
+  const chatNow = useRef(chat); // for answers that come back after another chat was opened
+  chatNow.current = chat;
   const [title, setTitle] = useState("");
   const [q, setQ] = useState("");
   const [atBottom, setAtBottom] = useState(true);
@@ -779,7 +784,8 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
         empty={!chat && turns.length === 0}
         onOpen={open}
         onNew={startNew}
-        onRenamed={(id, name) => id === chat && setTitle(name)}
+        onRenamed={(id, name) => id === chatNow.current && setTitle(name)}
+        onDeleted={(id) => id === chatNow.current && startNew()}
       />
       <div
         className="timeline"
