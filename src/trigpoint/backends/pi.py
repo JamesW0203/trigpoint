@@ -159,10 +159,10 @@ class PiSession(Session):
         if self._stop:  # stopped while pi was starting: pi's own abort only stops a running prompt
             yield {"type": "done", "aborted": True}
             return
-        self._dirty = True
         try:
             resp = pi.send({"type": "prompt", "message": message})
         except BackendUnavailable as e:
+            self._dirty = True  # it may have got there
             yield {"type": "error", "message": str(e)}
             yield {"type": "done", "aborted": False}
             return
@@ -172,6 +172,7 @@ class PiSession(Session):
             yield {"type": "error", "message": resp.get("error") or tr("pi 拒绝了这个请求", "pi refused this request")}
             yield {"type": "done", "aborted": False}
             return
+        self._dirty = True  # pi has it: the conversation goes on from here
         if (resp.get("data") or {}).get("disposition") == "handled":
             yield {"type": "done", "aborted": False}
             return

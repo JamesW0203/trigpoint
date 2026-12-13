@@ -119,10 +119,6 @@ class ChatStore:
         self.conn.execute("INSERT INTO chats (id, title, created, updated) VALUES (?,?,?,?)", (cid, title, now, now))
         return cid
 
-    def exists(self, cid: str) -> bool:
-        with self._lock:
-            return self.conn.execute("SELECT 1 FROM chats WHERE id=?", (cid,)).fetchone() is not None
-
     def list(self) -> list[dict]:
         """Every chat, the latest first."""
         with self._lock:

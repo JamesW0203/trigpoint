@@ -356,22 +356,20 @@ class Agent:
             except BackendUnavailable as e:
                 yield {"type": "error", "message": str(e)}
                 return
-            known = chat if chat and self.history.exists(chat) else None
+            # the turn first, in its chat: a new one if it was none or is gone
+            chat, seq = self.history.start_turn(chat, question, list(focus), backend.label, backend.model(),
+                                                self.revision())
             with self._state_lock:
                 # the chat the agent still has: none on a session swapped meanwhile (use()), or one
                 # whose process died or was never asked anything
                 held = self._chat if self._session is session and session.holds_context() else None
-            replay = ""
-            if known is None or held != known:
-                if held is not None:
-                    session.reset()  # it holds another chat
-                replay = chats.replay(self.history.turns(known)) if known else ""
-            # the chat (a new one if it was none, or was deleted meanwhile) and the turn, together
-            chat, seq = self.history.start_turn(known, question, list(focus), backend.label, backend.model(),
-                                                self.revision())
-            with self._state_lock:
                 if self._session is session:
                     self._chat = chat
+            replay = ""
+            if held != chat:
+                if held is not None:
+                    session.reset()  # it holds another chat
+                replay = chats.replay(self.history.turns(chat)[:seq])  # the turns before this one
             shown: list[dict] = []
             try:
                 yield {"type": "chat", "id": chat}

@@ -480,7 +480,7 @@ def create_app(project: Project) -> FastAPI:
         except AgentUnavailable as e:
             raise HTTPException(409, str(e)) from e
         except StopIteration:
-            first, events = None, iter(())
+            first, events = None, (e for e in ())
 
         def stream():
             if first is not None:

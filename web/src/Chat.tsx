@@ -561,7 +561,7 @@ function ChatBar({
           <input autoFocus value={query} placeholder={t("搜索以前的对话", "Search past chats")} onChange={(e) => setQuery(e.target.value)} />
           {error && <div className="chat-error small">{error}</div>}
           {chats === null ? (
-            <div className="muted small pad">{t("读取中…", "Loading…")}</div>
+            !error && <div className="muted small pad">{t("读取中…", "Loading…")}</div>
           ) : shown.length === 0 ? (
             <div className="muted small pad">{chats.length ? t("没有对得上的对话", "No chat matches") : t("还没有对话，问的问题都会留在这里", "No chats yet: what you ask stays here")}</div>
           ) : (

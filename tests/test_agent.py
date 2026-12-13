@@ -270,7 +270,7 @@ def test_a_stopped_turn_is_kept_as_stopped(project):
 def test_a_gone_chat_starts_a_new_one(project):
     config.grant_consent(project.root)
     chat = list(project.agent.ask("hi", chat="nope"))[0]["id"]
-    assert chat != "nope" and project.agent.history.exists(chat)
+    assert chat != "nope" and project.agent.history.get(chat) is not None
 
 
 def test_the_replay_keeps_the_newest_turns_within_its_budget():
