@@ -229,7 +229,8 @@ class PiSession(Session):
                 return
 
     def holds_context(self) -> bool:
-        return self.proc is not None and self.proc.alive and self._dirty
+        # with other settings (e.g. picked in another Trigpoint) the next prompt restarts pi blank
+        return self.proc is not None and self.proc.alive and self._dirty and self.make_argv() == self.argv
 
     def reset(self) -> None:
         if self.proc is not None and self.proc.alive and self._dirty:

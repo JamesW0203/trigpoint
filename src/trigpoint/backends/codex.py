@@ -320,7 +320,7 @@ class CodexSession(Session):
         return self.server is not None and self.server.alive and self.thread is not None and self._said
 
     def reset(self) -> None:
-        self._aborted = False
+        # a stop that came meanwhile stays for the next prompt (prompt() clears it when that ends)
         server, thread, self.thread = self.server, self.thread, None
         if server is not None and server.alive and thread:
             server.send_only("thread/unsubscribe", {"threadId": thread})  # unloads it

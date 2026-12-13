@@ -223,9 +223,11 @@ class ClaudeSession(Session):
         return {"type": "usage", "input_tokens": inp, "output_tokens": out, **({"model": model} if model else {})}
 
     def reset(self) -> None:
-        self._aborted = False
+        # a stop that came meanwhile stays for the next prompt (prompt() clears it when that ends)
         if self._dirty:
             self.close()
+            if self._aborted:
+                return  # stopped: the next prompt returns at once, no process needed
             try:
                 self._ensure()  # warm: the next prompt doesn't wait for Claude Code to boot
             except OSError:

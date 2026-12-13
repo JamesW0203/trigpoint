@@ -359,25 +359,27 @@ class Agent:
             # the turn first, in its chat: a new one if it was none or is gone
             chat, seq = self.history.start_turn(chat, question, list(focus), backend.label, backend.model(),
                                                 self.revision())
-            with self._state_lock:
-                # the chat the agent still has: none on a session swapped meanwhile (use()), or one
-                # whose process died or was never asked anything
-                current = self._session is session
-                held = self._chat if current and session.holds_context() else None
-                if current:
-                    self._chat = chat
             shown: list[dict] = []
             try:
-                yield {"type": "chat", "id": chat}
+                yield {"type": "chat", "id": chat}  # the page may wait a while before it asks for more
+                with self._state_lock:
+                    # the chat the agent still has: none on a session swapped meanwhile (use()), or one
+                    # whose process died or was never asked anything
+                    current = self._session is session
+                    held = self._chat if current and session.holds_context() else None
+                    if current:
+                        self._chat = chat
+                replay = ""
+                if current and held != chat:
+                    if held is not None:
+                        session.reset()  # it holds another chat
+                    replay = chats.replay(self.history.turns(chat)[:seq])  # the turns before this one
+                    with self._state_lock:
+                        current = self._session is session  # still, after a reset that can take a while
                 if not current:  # another agent, model or effort was picked just now: this one is closing
                     shown.append({"type": "done", "aborted": True})
                     yield shown[-1]
                     return
-                replay = ""
-                if held != chat:
-                    if held is not None:
-                        session.reset()  # it holds another chat
-                    replay = chats.replay(self.history.turns(chat)[:seq])  # the turns before this one
                 for ev in self._answer(session, f"{replay}{focus_note(focus)}{question}"):
                     shown.append(ev)
                     yield ev

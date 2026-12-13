@@ -553,7 +553,12 @@ function ChatBar({
         <span>{title}</span>
         <Chevron open={open} />
       </button>
-      <button className="icon-btn" title={t("新对话", "New chat")} disabled={locked || empty} onClick={onNew}>
+      <button className="icon-btn" title={t("新对话", "New chat")} disabled={locked || empty}
+        onClick={() => {
+          setOpen(false);
+          onNew();
+        }}
+      >
         <Plus />
       </button>
       {open && (
