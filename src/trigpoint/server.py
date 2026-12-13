@@ -483,9 +483,9 @@ def create_app(project: Project) -> FastAPI:
             first, events = None, (e for e in ())
 
         def stream():
-            if first is not None:
-                yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
             try:
+                if first is not None:
+                    yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
                 for ev in events:
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
             except Exception as e:  # keep the stream well-formed for the UI

@@ -362,17 +362,22 @@ class Agent:
             with self._state_lock:
                 # the chat the agent still has: none on a session swapped meanwhile (use()), or one
                 # whose process died or was never asked anything
-                held = self._chat if self._session is session and session.holds_context() else None
-                if self._session is session:
+                current = self._session is session
+                held = self._chat if current and session.holds_context() else None
+                if current:
                     self._chat = chat
-            replay = ""
-            if held != chat:
-                if held is not None:
-                    session.reset()  # it holds another chat
-                replay = chats.replay(self.history.turns(chat)[:seq])  # the turns before this one
             shown: list[dict] = []
             try:
                 yield {"type": "chat", "id": chat}
+                if not current:  # another agent, model or effort was picked just now: this one is closing
+                    shown.append({"type": "done", "aborted": True})
+                    yield shown[-1]
+                    return
+                replay = ""
+                if held != chat:
+                    if held is not None:
+                        session.reset()  # it holds another chat
+                    replay = chats.replay(self.history.turns(chat)[:seq])  # the turns before this one
                 for ev in self._answer(session, f"{replay}{focus_note(focus)}{question}"):
                     shown.append(ev)
                     yield ev
