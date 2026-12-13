@@ -91,8 +91,11 @@ class PiProcess:
         cid = cmd.setdefault("id", secrets.token_hex(6))
         assert self.proc.stdin
         with self._write:
-            self.proc.stdin.write(json.dumps(cmd, ensure_ascii=False).encode() + b"\n")
-            self.proc.stdin.flush()
+            try:
+                self.proc.stdin.write(json.dumps(cmd, ensure_ascii=False).encode() + b"\n")
+                self.proc.stdin.flush()
+            except (OSError, ValueError) as e:  # gone, or closed by another thread (ValueError)
+                raise BackendUnavailable(tr("pi 进程已经关闭", "The pi process is closed")) from e
         deadline = time.time() + timeout
         with self._cv:
             while cid not in self.responses:
@@ -236,14 +239,16 @@ class PiSession(Session):
         return self.proc is not None and self.proc.alive and self._dirty and self.make_argv() == self.argv
 
     def reset(self) -> None:
-        if self.proc is not None and self.proc.alive and self._dirty:
+        proc = self.proc  # once: close() may run in another thread
+        if proc is not None and proc.alive and self._dirty:
             try:
-                self.proc.send({"type": "new_session"})
+                proc.send({"type": "new_session"})
                 self._dirty = False
             except BackendUnavailable:
-                proc, self.proc, self._dirty = self.proc, None, False
-                if proc is not None:  # (None: closed meanwhile)
-                    proc.kill()  # gone: the next prompt starts a new pi rather than meet this one dying
+                if self.proc is proc:
+                    self.proc = None
+                self._dirty = False
+                proc.kill()  # gone: the next prompt starts a new pi rather than meet this one dying
 
     def abort(self) -> None:
         self._stop = True

@@ -147,7 +147,7 @@ class AppServer:
             self._ignored.add(rid)
         try:
             self._send({"id": rid, "method": method, "params": params})
-        except OSError:
+        except (OSError, ValueError):  # gone, or closed by another thread
             pass  # it's gone: nothing to stop or unload
 
     def request(self, method: str, params: dict, timeout: float = START_TIMEOUT) -> dict:
