@@ -242,7 +242,8 @@ class PiSession(Session):
                 self._dirty = False
             except BackendUnavailable:
                 proc, self.proc, self._dirty = self.proc, None, False
-                proc.kill()  # gone: the next prompt starts a new pi rather than meet this one dying
+                if proc is not None:  # (None: closed meanwhile)
+                    proc.kill()  # gone: the next prompt starts a new pi rather than meet this one dying
 
     def abort(self) -> None:
         self._stop = True

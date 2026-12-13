@@ -370,6 +370,7 @@ class Agent:
                     held = self._chat if current and session.holds_context() else None
                     if current:
                         self._chat = chat
+                        self._answering = session  # a stop from here on stops it, during a reset too
                 replay = ""
                 if current and held != chat:
                     if held is not None:
@@ -381,8 +382,6 @@ class Agent:
                     shown.append({"type": "done", "aborted": True})
                     yield shown[-1]
                     return
-                with self._state_lock:
-                    self._answering = session
                 for ev in self._answer(session, f"{replay}{focus_note(focus)}{question}"):
                     if ev["type"] == "done":
                         with self._state_lock:
@@ -407,9 +406,8 @@ class Agent:
         """An answer that never ended (the page went away mid-answer): stop it and let the next
         question start a new session, which replays the chat, rather than meet the leftovers."""
         with self._state_lock:
-            if self._session is not session:
-                return  # already replaced (use())
-            self._session, self._chat = None, None
+            if self._session is session:  # else already replaced (use()): closed again all the same, as a
+                self._session, self._chat = None, None  # prompt may have started its process since
         session.abort()
         threading.Thread(target=session.close, daemon=True, name="trigpoint-close-session").start()
 
