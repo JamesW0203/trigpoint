@@ -17,10 +17,10 @@ import json
 import re
 import secrets
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
-from trigpoint import agent_tools, backends, config, graph
+from trigpoint import agent_tools, backends, chats, config, graph
 from trigpoint.backends import Backend, BackendUnavailable, Session
 from trigpoint.indexer.discover import iter_source_files
 from trigpoint.indexer.store import IndexStore
@@ -244,14 +244,24 @@ def _first_sentence(text: str, limit: int = 160) -> str:
 # --------------------------------------------------------------------------- #
 
 class Agent:
-    def __init__(self, store: IndexStore, root: Path, backend: Backend | None = None):
+    """The Q&A: one live agent session, and the history of every chat (:mod:`trigpoint.chats`).
+
+    The session holds one chat's context at a time. Asking in another chat, or in the same chat
+    after the session was replaced (another agent, model or effort, or a restart), starts the
+    session over with that chat's earlier turns replayed in short."""
+
+    def __init__(self, store: IndexStore, root: Path, history: chats.ChatStore, backend: Backend | None = None,
+                 revision: Callable[[], str] = lambda: ""):
         self.store = store
         self.root = root
         self.tools = Tools(store, root)
+        self.history = history
+        self.revision = revision  # the code's version (git commit) a turn was answered on
         self.backend = backend or backends.make()
         self.token = secrets.token_urlsafe(24)
         self.base_url: str | None = None  # set by the server once it knows its port
         self._session: Session | None = None
+        self._chat: str | None = None  # the chat whose context the session holds; None: none yet
         self._run_lock = threading.Lock()  # one question at a time
         self._state_lock = threading.Lock()  # backend and session swap together (held while a session opens)
 
@@ -306,7 +316,7 @@ class Agent:
         """Switch to ``backend`` (or restart on the same one with a new model/effort): the current
         conversation ends; one still being answered is stopped."""
         with self._state_lock:  # not the run lock: that one is held for a whole answer
-            session, self.backend, self._session = self._session, backend, None
+            session, self.backend, self._session, self._chat = self._session, backend, None, None
         if session is not None:
             session.abort()  # a running answer ends now
             # in the background: an agent can take seconds to quit
@@ -319,18 +329,14 @@ class Agent:
         if session is not None and self._run_lock.locked():
             session.abort()
 
-    def new_conversation(self) -> None:
-        with self._run_lock:
-            if self._session is not None:
-                self._session.reset()
-
     def shutdown(self) -> None:
         if self._session is not None:
             self._session.close()
 
     # -- run -------------------------------------------------------------------
-    def ask(self, question: str, focus: Sequence[str] = ()) -> Iterator[dict]:
-        """Send one message in the current conversation; yield UI events."""
+    def ask(self, question: str, focus: Sequence[str] = (), chat: str | None = None) -> Iterator[dict]:
+        """Ask in ``chat`` (None, or one that is gone: a new chat); yield UI events, first
+        ``{"type": "chat", "id": ...}``. The turn is kept in the history as it is answered."""
         if not config.has_consent(self.root):
             raise AgentUnavailable("consent required before sending code to a model")
         if not self.backend.ready():
@@ -349,17 +355,40 @@ class Agent:
             except BackendUnavailable as e:
                 yield {"type": "error", "message": str(e)}
                 return
-            message = f"{focus_note(focus)}{question}"
-            self.tools.take_flows()  # none left from an answer that was stopped
-            for ev in session.prompt(message, timeout=RUN_TIMEOUT):
-                # a flow the agent showed: its card goes where the call was, as soon as it is checked
-                yield from self.tools.take_flows()
-                if ev["type"] in ("usage", "tool_end"):
-                    continue  # the Q&A panel shows calls as they start
-                if ev["type"] == "tool":
-                    if ev["name"] == agent_tools.SHOW_FLOW:
-                        continue  # the card is the call
-                    ev = {"type": "tool", "name": ev["name"], "input": ev["input"]}
-                yield ev
+            earlier = self.history.turns(chat) if chat and self.history.exists(chat) else None
+            if earlier is None:
+                chat = self.history.create(question)
+                earlier = []
+            replay = ""
+            if self._chat != chat:
+                if self._chat is not None:
+                    session.reset()  # it holds another chat
+                replay = chats.replay(earlier)
+                self._chat = chat
+            seq = self.history.start_turn(chat, question, list(focus), self.backend.label, self.backend.model(),
+                                          self.revision())
+            yield {"type": "chat", "id": chat}
+            shown: list[dict] = []
+            try:
+                for ev in self._answer(session, f"{replay}{focus_note(focus)}{question}"):
+                    shown.append(ev)
+                    yield ev
+            finally:  # also when the page goes away mid-answer
+                aborted = any(e["type"] == "done" and e.get("aborted") for e in shown) or not shown \
+                    or shown[-1]["type"] != "done"
+                self.history.end_turn(chat, seq, shown, aborted)
         finally:
             self._run_lock.release()
+
+    def _answer(self, session: Session, message: str) -> Iterator[dict]:
+        self.tools.take_flows()  # none left from an answer that was stopped
+        for ev in session.prompt(message, timeout=RUN_TIMEOUT):
+            # a flow the agent showed: its card goes where the call was, as soon as it is checked
+            yield from self.tools.take_flows()
+            if ev["type"] in ("usage", "tool_end"):
+                continue  # the Q&A panel shows calls as they start
+            if ev["type"] == "tool":
+                if ev["name"] == agent_tools.SHOW_FLOW:
+                    continue  # the card is the call
+                ev = {"type": "tool", "name": ev["name"], "input": ev["input"]}
+            yield ev

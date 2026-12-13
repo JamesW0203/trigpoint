@@ -85,7 +85,7 @@ def test_claude_code_answers_with_trigpoint_tools_and_the_users_context(sample_r
     try:
         config.grant_consent(project.root)
         events = list(project.agent.ask("charge 做了什么？"))
-        list(project.agent.ask("/boom"))
+        list(project.agent.ask("/boom", chat=events[0]["id"]))  # in the same chat
     finally:
         project.agent.shutdown()
         server.should_exit = True

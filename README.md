@@ -153,7 +153,7 @@ AI 只在你明确要它的时候才工作，一次只做一件事：
 
 ## Agent 后端
 
-所有发给模型的东西（问答、AI 解释）都走一个可插拔的 agent 后端，接口在 `src/trigpoint/backends/`。在页面“问答”输入框底部那一排选：**agent**（pi / Claude Code / Codex）、**模型**（列出这个 agent 能用的模型，选“默认”就用它自己的默认模型，“其他模型…”可以手填任意 id）和 **effort**（思考强度，只列这个模型支持的档位）。改了立刻生效，问答和 AI 解释一起切过去，当前对话结束重开；选择记在 `~/.trigpoint/config.json` 的 `agent` 里，每个 agent 各记各的模型和 effort，切回来还是上次的选择。
+所有发给模型的东西（问答、AI 解释）都走一个可插拔的 agent 后端，接口在 `src/trigpoint/backends/`。在页面“问答”输入框底部那一排选：**agent**（pi / Claude Code / Codex）、**模型**（列出这个 agent 能用的模型，选“默认”就用它自己的默认模型，“其他模型…”可以手填任意 id）和 **effort**（思考强度，只列这个模型支持的档位）。改了立刻生效，问答和 AI 解释一起切过去；屏幕上的对话还在，接着问时新的 agent 会先拿到前面问答的简短回放；选择记在 `~/.trigpoint/config.json` 的 `agent` 里，每个 agent 各记各的模型和 effort，切回来还是上次的选择。
 
 | 后端 | 怎么接 | 模型和登录 |
 |---|---|---|
@@ -165,7 +165,11 @@ AI 只在你明确要它的时候才工作，一次只做一件事：
 
 ## 问答（agent）
 
-右侧“问答”页由 agent 后端驱动（默认 [pi](https://pi.dev)）。Trigpoint 在后台为问答常驻一个 agent 进程，同一个对话里可以连续追问，输入框里的“+”开新对话、清空上下文。界面和 T3 Code 这类 coding agent 一样：你的问题在右边，agent 读过的代码收成一行“查看了 N 处代码”（点开看每一步，回答进行中自动展开），回答按 Markdown 显示，里面的符号名可以点、点了在地图上定位。回答中途可以点发送键位置的停止键：停下的只是这一个回答，对话还在，接着问时 agent 记得前面说过什么（Claude Code 用的是它自己按 Esc 时的中断）。切到“详情”页再回来，对话不会丢。下面讲 pi 的情况；用 Claude Code 或 Codex 时，装好并登录（`brew install --cask claude-code` / `brew install --cask codex`，再 `codex login`），在问答输入框底部切过去即可。
+右侧“问答”页由 agent 后端驱动（默认 [pi](https://pi.dev)）。Trigpoint 在后台为问答常驻一个 agent 进程，同一个对话里可以连续追问。
+
+**历史对话**：每次问答都存在本机 `~/.trigpoint/projects/<仓库>/chats.db`（按仓库分开，不写进仓库），像 VS Code / T3 Code 的 agent 插件一样，重新打开页面会回到上次的对话。问答页顶上的标题栏点开是以前的对话列表（可搜索、重命名、删除），右边的“+”开新对话。翻看旧对话不调用模型、不花 token，代码链接和流程卡片照样能点；回答之后仓库有了新提交的，那一轮会标出“回答时代码在 abc1234”。在旧对话里接着问（或换了 agent、模型、effort，或重启过 Trigpoint）时，agent 开一个新会话，第一条消息先带上之前每一轮的问题和最终回答（最近的优先，总共约 24k 字符，不带当时读过的代码），需要细节它会用工具再读。agent 自己的会话一律不落盘。
+
+界面和 T3 Code 这类 coding agent 一样：你的问题在右边，agent 读过的代码收成一行“查看了 N 处代码”（点开看每一步，回答进行中自动展开），回答按 Markdown 显示，里面的符号名可以点、点了在地图上定位。回答中途可以点发送键位置的停止键：停下的只是这一个回答，对话还在，接着问时 agent 记得前面说过什么（Claude Code 用的是它自己按 Esc 时的中断）。切到“详情”页再回来，对话不会丢。下面讲 pi 的情况；用 Claude Code 或 Codex 时，装好并登录（`brew install --cask claude-code` / `brew install --cask codex`，再 `codex login`），在问答输入框底部切过去即可。
 
 **用你自己的 pi。** 和 Claude Code 一样，电脑上装了 pi，Trigpoint 就直接用它：PATH 上的 `pi`（或 `TRIGPOINT_PI` 指定的，需要 pi ≥ 1.1），连同它自己的配置目录（`~/.pi/agent`，或 `PI_CODING_AGENT_DIR`）、登录（`/login`、`pi auth login`、环境变量里的 key）和默认模型（`settings.json` 里的 `defaultProvider` / `defaultModel`）。Trigpoint 自己不存 key。只用 Homebrew 的话：
 

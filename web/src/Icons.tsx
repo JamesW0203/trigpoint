@@ -52,6 +52,23 @@ export const Plus = () => (
     <path d="M8 3v10M3 8h10" />
   </Icon>
 );
+/** a clock with an arrow back round it: past chats */
+export const History = () => (
+  <Icon size={14}>
+    <path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.5H5" />
+    <path d="M8 5v3l2 1.5" />
+  </Icon>
+);
+export const Pencil = () => (
+  <Icon size={12}>
+    <path d="M10.5 2.5l3 3-7.5 7.5H3v-3z" />
+  </Icon>
+);
+export const Trash = () => (
+  <Icon size={12}>
+    <path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 8.5h6.6l.7-8.5" />
+  </Icon>
+);
 export const ArrowDown = () => (
   <Icon size={14}>
     <path d="M8 3v10M3.5 8.5 8 13l4.5-4.5" />

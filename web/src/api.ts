@@ -381,12 +381,46 @@ export interface Flow {
 }
 
 export type AgentEvent =
+  | { type: "chat"; id: string }
   | { type: "tool"; name: string; input: Record<string, unknown> }
   | ({ type: "flow" } & Flow)
   | { type: "text_delta"; delta: string }
   | { type: "status"; text: string }
   | { type: "done"; aborted?: boolean }
   | { type: "error"; message: string };
+
+/** A chat in the Q&A history, as the list shows it. */
+export interface ChatInfo {
+  id: string;
+  title: string;
+  created: number;
+  /** when it was last asked in (seconds) */
+  updated: number;
+  turns: number;
+}
+
+/** One kept turn: the question and the events its answer drew (text in one piece). */
+export interface SavedTurn {
+  question: string;
+  focus: string[];
+  events: AgentEvent[];
+  /** stopped before the agent finished, or the page or server went away */
+  aborted: boolean;
+  agent: string;
+  model: string;
+  /** the git commit it was answered on; "" outside git */
+  commit: string;
+  started: number;
+  ended: number | null;
+}
+
+export interface SavedChat {
+  id: string;
+  title: string;
+  turns: SavedTurn[];
+  /** the git commit now */
+  commit: string;
+}
 
 async function fail(r: Response): Promise<never> {
   const text = await r.text();
@@ -401,7 +435,8 @@ async function fail(r: Response): Promise<never> {
 }
 
 async function get<T>(url: string, local = false): Promise<T> {
-  // `local`: the request starts something (an agent), so it carries the header other pages can't send
+  // `local`: the request starts something (an agent) or reads what only this page may (the Q&A
+  // history), so it carries the header other pages can't send
   const r = await fetch(url, local ? { headers: { "X-Trigpoint": "1" } } : undefined);
   if (!r.ok) return fail(r);
   return r.json() as Promise<T>;
@@ -413,6 +448,12 @@ async function post<T>(url: string, body?: unknown): Promise<T> {
     headers: { "Content-Type": "application/json", "X-Trigpoint": "1" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (!r.ok) return fail(r);
+  return r.json() as Promise<T>;
+}
+
+async function del<T>(url: string): Promise<T> {
+  const r = await fetch(url, { method: "DELETE", headers: { "X-Trigpoint": "1" } });
   if (!r.ok) return fail(r);
   return r.json() as Promise<T>;
 }
@@ -448,7 +489,11 @@ export const api = {
   consent: () => post<AgentStatus>("/api/agent/consent"),
   enablePrecise: () => post<PreciseStatus>("/api/precise/enable"),
   setLang: (lang: "zh" | "en") => post<{ lang: "zh" | "en" }>("/api/lang", { lang }),
-  newConversation: () => post<{ ok: boolean }>("/api/agent/new"),
+  /** the Q&A history, the latest chat first */
+  chats: () => get<{ chats: ChatInfo[] }>("/api/chats", true),
+  chat: (id: string) => get<SavedChat>(`/api/chats/${enc(id)}`, true),
+  renameChat: (id: string, title: string) => post<{ ok: boolean }>(`/api/chats/${enc(id)}/rename`, { title }),
+  deleteChat: (id: string) => del<{ ok: boolean }>(`/api/chats/${enc(id)}`),
   /** stop the answer being given; the conversation goes on */
   stopAnswer: () => post<{ ok: boolean }>("/api/agent/stop"),
   agentCatalog: (backend: string) => get<AgentCatalogReply>(`/api/agent/catalog?backend=${enc(backend)}`, true),
@@ -458,12 +503,13 @@ export const api = {
   /** explain what this id belongs to (cached: at once; else starts it, call again to follow) */
   aiExplain: (id: string, again = false) => post<AiResult>("/api/ai/explain", { id, again }),
 
-  /** Stream agent events (server-sent events over a POST). */
-  async ask(question: string, focus: string[], onEvent: (e: AgentEvent) => void): Promise<void> {
+  /** Ask in `chat` (null: a new one) and stream the events (server-sent events over a POST); the
+   * first says which chat it went in. */
+  async ask(question: string, focus: string[], chat: string | null, onEvent: (e: AgentEvent) => void): Promise<void> {
     const r = await fetch("/api/agent/ask", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Trigpoint": "1" },
-      body: JSON.stringify({ question, focus }),
+      body: JSON.stringify({ question, focus, chat }),
     });
     if (!r.ok || !r.body) {
       let msg = `${r.status}`;

@@ -20,7 +20,7 @@ from fastapi.responses import (
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from trigpoint import __version__, ai, backends, config, graph
+from trigpoint import __version__, ai, backends, chats, config, graph
 from trigpoint import precise
 from trigpoint.adapters.git_cli import GitCli
 from trigpoint.adapters.github_cli import GhPullRequests
@@ -55,6 +55,11 @@ then restart. The API works: <a href="/api/status">/api/status</a></p></body>"""
 class Ask(BaseModel):
     question: str
     focus: list[str] = []  # what is selected on the map: one block, or a box selection
+    chat: str | None = None  # the chat it goes on; None: a new one
+
+
+class RenameChat(BaseModel):
+    title: str
 
 
 class Lang(BaseModel):
@@ -94,7 +99,8 @@ class Project:
         self.workspace = Workspace(files=git or PlainDirectory(self.root), vcs=git,
                                    pull_requests=GhPullRequests(self.root) if git else None)
         self.store = IndexStore(config.project_dir(self.root) / "index.db")
-        self.agent = Agent(self.store, self.root)
+        self.agent = Agent(self.store, self.root, chats.ChatStore(config.project_dir(self.root) / "chats.db"),
+                           revision=self.commit)
         self.precise = Precise(self.root, self.store, config.project_dir(self.root))
         # same backend as the Q&A, its own sessions; asked about one module or directory at a time
         self.ai = ai.AiLayer(self.root, self.store, config.project_dir(self.root), backend=self.agent.backend,
@@ -106,6 +112,14 @@ class Project:
         self._reindex_lock = threading.Lock()
         self._backends = {self.agent.backend.name: self.agent.backend}  # one each: they cache what they probed
         self._choose_lock = threading.Lock()
+
+    def commit(self) -> str:
+        """HEAD's short hash; empty outside git or when git can't say."""
+        try:
+            state = self.workspace.state()
+        except WorkspaceError:
+            return ""
+        return state.commit if state else ""
 
     def backend(self, name: str) -> backends.Backend:
         if name not in self._backends:
@@ -408,10 +422,33 @@ def create_app(project: Project) -> FastAPI:
         project.agent.backend.prepare_async()  # pi: fetch Node/pi in the background if needed
         return project.agent.status()
 
-    @app.post("/api/agent/new")
-    def new_conversation(request: Request):
+    @app.get("/api/chats")
+    def list_chats(request: Request):
+        """The Q&A history of this repository, the latest chat first."""
         _require_local_header(request)
-        project.agent.new_conversation()
+        return {"chats": project.agent.history.list()}
+
+    @app.get("/api/chats/{cid}")
+    def get_chat(cid: str, request: Request):
+        """One chat as it was answered, and the code's version now (to flag turns answered on other code)."""
+        _require_local_header(request)
+        chat = project.agent.history.get(cid)
+        if chat is None:
+            raise HTTPException(404, f"no chat {cid}")
+        return {**chat, "commit": project.commit()}
+
+    @app.post("/api/chats/{cid}/rename")
+    def rename_chat(cid: str, body: RenameChat, request: Request):
+        _require_local_header(request)
+        if not project.agent.history.rename(cid, body.title):
+            raise HTTPException(404, f"no chat {cid}")
+        return {"ok": True}
+
+    @app.delete("/api/chats/{cid}")
+    def delete_chat(cid: str, request: Request):
+        _require_local_header(request)
+        if not project.agent.history.delete(cid):
+            raise HTTPException(404, f"no chat {cid}")
         return {"ok": True}
 
     @app.post("/api/agent/stop")
@@ -438,7 +475,7 @@ def create_app(project: Project) -> FastAPI:
             except KeyError:
                 pass
         try:
-            events = project.agent.ask(body.question, body.focus)
+            events = project.agent.ask(body.question, body.focus, body.chat)
             first = next(events)  # surface setup errors as HTTP errors
         except AgentUnavailable as e:
             raise HTTPException(409, str(e)) from e

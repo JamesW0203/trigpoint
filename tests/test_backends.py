@@ -786,7 +786,7 @@ def test_a_flow_card_goes_from_claude_code_through_the_server_to_the_page(sample
         time.sleep(0.05)
     try:
         config.grant_consent(project.root)
-        events = list(project.agent.ask("结账的 flow 怎么走？"))
+        events = list(project.agent.ask("结账的 flow 怎么走？"))[1:]  # after the chat it went in
     finally:
         project.agent.shutdown()
         server.should_exit = True

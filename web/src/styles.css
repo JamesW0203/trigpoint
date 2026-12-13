@@ -208,6 +208,52 @@ aside {
 .ask { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .timeline { flex: 1; overflow: auto; padding: 16px 16px 8px; overscroll-behavior: contain; }
 
+/* which chat this is, and the kept ones (VS Code / T3 Code style) */
+.chat-bar { position: relative; display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.chat-title {
+  display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 4px 8px; border: 0; border-radius: 6px;
+  background: none; color: var(--text); font-size: 12.5px; font-weight: 600; text-align: left;
+}
+.chat-title > svg, .chat-title .chev { flex: none; color: var(--muted); }
+.chat-title .chev { transform: rotate(90deg); }
+.chat-title.on .chev { transform: rotate(-90deg); }
+.chat-title span:not(.chev) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-title:hover, .chat-title.on { background: var(--bg); }
+.chat-list {
+  position: absolute; top: calc(100% + 4px); left: 8px; right: 8px; z-index: 5; display: flex; flex-direction: column;
+  max-height: min(60vh, 460px); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--card-shadow);
+}
+.chat-list > input {
+  margin: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+  color: var(--text); font: inherit; font-size: 12.5px; outline: 0;
+}
+.chat-list > input:focus { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.chat-list .pad { padding: 4px 14px 12px; }
+.chat-list .chat-error { margin: 0 8px 8px; }
+.chat-list ul { list-style: none; margin: 0; padding: 0 4px 6px; overflow: auto; }
+.chat-list li { display: flex; align-items: center; gap: 2px; padding-right: 4px; border-radius: 8px; }
+.chat-list li:hover, .chat-list li.on { background: var(--bg); }
+.chat-list li.on .chat-item-title { color: var(--accent); }
+.chat-item {
+  display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; padding: 6px 8px; border: 0; background: none;
+  color: var(--text); text-align: left;
+}
+.chat-item:disabled { opacity: .45; cursor: default; }
+.chat-item-title { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-item-meta { font-size: 11px; color: var(--muted); }
+.chat-item-actions { display: flex; opacity: 0; transition: opacity .12s; }
+.chat-list li:hover .chat-item-actions, .chat-item-actions:focus-within { opacity: 1; }
+.chat-item-actions .icon-btn { height: 22px; min-width: 22px; padding: 0 4px; }
+.chat-rename {
+  flex: 1; min-width: 0; margin: 4px; padding: 4px 8px; border: 1px solid var(--accent); border-radius: 6px;
+  background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; outline: 0;
+}
+.link.danger { color: var(--error); white-space: nowrap; padding: 0 6px; }
+.stale-note {
+  align-self: flex-start; padding: 2px 8px; border-radius: 999px; font-size: 11px; color: var(--edge-ambiguous);
+  background: color-mix(in srgb, var(--edge-ambiguous) 10%, transparent);
+}
+
 .chat-empty { display: flex; flex-direction: column; gap: 6px; padding: 18% 8px 0; text-align: center; }
 .chat-empty h3 { margin: 0; font-size: 16px; font-weight: 600; }
 .chat-empty p { margin: 0 auto 10px; max-width: 320px; font-size: 12.5px; }
