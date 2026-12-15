@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Background,
   ControlButton,
@@ -528,14 +528,36 @@ const FADE_MS = 360;
 
 export function MapView(props: Props) {
   const { overview, hideTests } = props;
+  // The pane's size when the map is built: the directory level is fitted into it, so a top entry's
+  // floor is the size it shows at on this screen. Resizing the pane later does not move the map.
+  const paneRef = useRef<HTMLDivElement>(null);
+  const [pane, setPane] = useState<[number, number] | null>(null);
+  const seen = useRef<[number, number] | null>(null);
+  useLayoutEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (!el.clientWidth || !el.clientHeight) return;
+      seen.current = [el.clientWidth, el.clientHeight];
+      setPane((p) => p ?? seen.current);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   // the geometry depends on the code only (and on hiding tests), never on zoom, selection or AI notes
   const geo = useMemo(
-    () => (overview ? buildGeo(overview, (m: ModuleNode) => !(hideTests && isTestModule(m.file))) : null),
-    [overview, hideTests],
+    () => (overview && pane ? buildGeo(overview, (m: ModuleNode) => !(hideTests && isTestModule(m.file)), seen.current ?? pane) : null),
+    [overview, hideTests, pane],
   );
-  if (!geo || !overview) return null;
-  if (!geo.roots.length) return <div className="map-empty muted">{t("没有可显示的文件", "No files to show")}</div>;
-  return <TheMap {...props} geo={geo} overview={overview} />;
+  return (
+    <div ref={paneRef} className="map-pane">
+      {geo && overview && (geo.roots.length
+        ? <TheMap {...props} geo={geo} overview={overview} />
+        : <div className="map-empty muted">{t("没有可显示的文件", "No files to show")}</div>)}
+    </div>
+  );
 }
 
 function TheMap({
