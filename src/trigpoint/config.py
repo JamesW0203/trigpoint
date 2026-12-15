@@ -81,7 +81,8 @@ def choose_agent(backend: str, model: str | None, effort: str | None) -> None:
 
 # Bumped whenever what Q&A sends changes, so that each repository asks again with the new text.
 # 2: the agent's own instructions (CLAUDE.md / AGENTS.md, memory, skills, settings) go along.
-CONSENT_VERSION = 2
+# 3: the agent can use the user's own MCP servers (connectors), which see what it sends them.
+CONSENT_VERSION = 3
 
 
 def _consents(cfg: dict) -> dict[str, int]:

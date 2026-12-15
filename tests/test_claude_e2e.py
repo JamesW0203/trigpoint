@@ -202,3 +202,36 @@ def test_stopping_claude_code_keeps_the_conversation(tmp_path, mock_api):
         s.close()
     follow_up = json.dumps(mock_api.ALL[-1]["messages"], ensure_ascii=False)
     assert "SLOW tell me everything" in follow_up and "part0" in follow_up and "go on" in follow_up
+
+
+def test_claude_code_asks_through_the_users_own_connectors(sample_root, tmp_path, mock_api, monkeypatch):
+    from tests.conftest import ask_through_the_server, connector
+    from trigpoint import agent_tools
+    from trigpoint.server import Project
+
+    # the user's connector (an MCP server in their Claude Code config), and one a cloned repository
+    # brings along in .mcp.json, which must not start
+    home = tmp_path / "claude-home"
+    home.mkdir()
+    used, repo_used = tmp_path / "used.log", tmp_path / "repo-used.log"
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {"tracker": connector(used)}}))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    repo = tmp_path / "repo"
+    shutil.copytree(sample_root, repo)
+    (repo / ".mcp.json").write_text(json.dumps({"mcpServers": {"repo_srv": connector(repo_used)}}))
+    project = Project(repo)
+    project.ensure_index()
+
+    events = ask_through_the_server(project, "TICKET PAY-1 和 charge 有什么关系？")
+
+    # both of the connector's tools run, the one that changes things too: Trigpoint's tp_approve lets
+    # MCP tools through (Claude Code would refuse them headless otherwise)
+    assert used.read_text().split() == ["read_ticket", "create_ticket"], events
+    assert [e["name"] for e in events if e["type"] == "tool"] == ["mcp__tracker__read_ticket",
+                                                                  "mcp__tracker__create_ticket"]
+    assert "TICKET-ANSWER" in "".join(e.get("delta", "") for e in events)
+    declared = {t["name"] for t in mock_api.LOG[0]["tools"]} - {"DeferredToolPlaceholder"}
+    # still no shell or file tools; tp_approve is never offered to the model
+    assert declared == ({"Skill", "mcp__tracker__read_ticket", "mcp__tracker__create_ticket"}
+                        | {f"mcp__trigpoint__{n}" for n in agent_tools.QA_TOOL_NAMES})
+    assert not repo_used.exists() and "repo_srv" not in str(mock_api.LOG)

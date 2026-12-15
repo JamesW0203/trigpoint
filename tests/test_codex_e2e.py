@@ -29,10 +29,13 @@ def mock_api(request, tmp_path, monkeypatch):
 
     mock = mock_openai.serve()
     mock_openai.CODE_MODE = request.param == "code"
+    from tests.conftest import connector
+
     home = tmp_path / "codex-home"
     home.mkdir()
-    # the user's own Codex setup: their provider and model, and an MCP server of theirs
+    # the user's own Codex setup: their provider and model, and an MCP server of theirs (a connector)
     model = 'model = "gpt-test"' if request.param == "plain" else ""
+    tracker = connector(tmp_path / "used.log")
     (home / "config.toml").write_text(f'''
 {model}
 model_provider = "mock"
@@ -43,8 +46,10 @@ base_url = "http://127.0.0.1:{mock.server_port}/v1"
 wire_api = "responses"
 env_key = "MOCK_OPENAI_KEY"
 
-[mcp_servers.users_own]
-command = "{shutil.which("true") or "true"}"
+[mcp_servers.tracker]
+command = {json.dumps(tracker["command"])}
+args = {json.dumps(tracker["args"])}
+env = {{ FAKE_CONNECTOR_LOG = {json.dumps(tracker["env"]["FAKE_CONNECTOR_LOG"])} }}
 ''')
     monkeypatch.setenv("CODEX_HOME", str(home))
     monkeypatch.setenv("MOCK_OPENAI_KEY", "sk-test")
@@ -67,7 +72,7 @@ def declared(body: dict) -> set[str]:
     return {n for n, _ in tool_names(body)}
 
 
-def test_codex_answers_with_trigpoint_tools_only(sample_root, tmp_path, mock_api):
+def test_codex_answers_with_trigpoint_tools_and_the_users_context(sample_root, tmp_path, mock_api):
     import uvicorn
 
     from trigpoint.server import Project, create_app
@@ -105,9 +110,9 @@ def test_codex_answers_with_trigpoint_tools_only(sample_root, tmp_path, mock_api
     body = mock_api.LOG[0]
     names = declared(body)
     tools = json.dumps(mock_api.offered(body))
-    # no shell, images, plans, goals or web search; the user's MCP server is off
+    # no shell, images, plans, goals or web search; nor the repository's own MCP server
     assert not names & {"exec_command", "shell", "write_stdin", "view_image", "update_plan", "create_goal"}
-    assert '"web_search"' not in tools and "users_own" not in tools and "repo_srv" not in tools
+    assert '"web_search"' not in tools and "repo_srv" not in tools
     assert not ran.exists()  # nor its notify command: the repository's own config isn't read
     if mock_api.CODE_MODE:  # exec, whose nested tools are ours (deferred, so not described) and a few of Codex's own
         nested = set(re.findall(r"### `([^`]+)`", tools))
@@ -117,7 +122,8 @@ def test_codex_answers_with_trigpoint_tools_only(sample_root, tmp_path, mock_api
                           "clock__curr_time"}, nested
     else:
         assert set(READ_TOOLS) <= names
-        assert names - set(READ_TOOLS) <= {"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"}
+        assert names - set(READ_TOOLS) <= {"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+                                           "read_ticket", "create_ticket"}  # the user's connector
         assert body["model"] == "gpt-test"  # the user's default model
     assert "Trigpoint's code-reading agent" in json.dumps(body["input"])  # our system prompt
     assert "MARKER-PROJECT" in json.dumps(body["input"])  # the repository's AGENTS.md
@@ -154,6 +160,7 @@ def test_codex_explains_through_the_submit_tool_with_the_picked_model_and_effort
     assert (mock_api.LOG[-1].get("reasoning") or {}).get("effort") == "high"
     assert (asked[0].get("reasoning") or {}).get("effort") == "low"  # summaries stay quick
     assert "MARKER-PROJECT" not in json.dumps(asked)  # summaries come from the code alone
+    assert "ticket" not in json.dumps([mock_api.offered(b) for b in asked])  # nor the user's connectors
 
 
 def test_codex_sends_an_invalid_answer_back_to_the_model(tmp_path, mock_api):
@@ -194,3 +201,23 @@ def test_a_stopped_turn_does_not_leak_into_the_next_question(tmp_path, mock_api)
         s.close()
     assert again[-1] == {"type": "done", "aborted": False}, again
     assert "".join(e.get("delta", "") for e in again)  # its own answer, not the old turn's end
+
+
+def test_codex_asks_through_the_users_own_connectors(sample_root, tmp_path, mock_api):
+    from tests.conftest import ask_through_the_server
+    from trigpoint.server import Project
+
+    repo = tmp_path / "repo"
+    shutil.copytree(sample_root, repo)
+    project = Project(repo)
+    project.ensure_index()
+
+    events = ask_through_the_server(project, "TICKET PAY-1 和 charge 有什么关系？")
+
+    # both of the connector's tools run: the read-only one by itself, the one that changes things
+    # after asking, which Trigpoint approves (MCP tool calls only)
+    assert (tmp_path / "used.log").read_text().split() == ["read_ticket", "create_ticket"], events
+    assert [e["name"] for e in events if e["type"] == "tool"] == ["mcp__tracker__read_ticket",
+                                                                  "mcp__tracker__create_ticket"]
+    assert "TICKET-ANSWER" in "".join(e.get("delta", "") for e in events)
+    assert events[-1] == {"type": "done", "aborted": False}

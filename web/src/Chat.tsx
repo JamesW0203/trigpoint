@@ -111,7 +111,14 @@ const toolLabel = (name: string) =>
     tp_read_file: t("读取文件", "Read file"),
     tp_grep: t("搜索代码", "Search code"),
     tp_module_dependencies: t("模块依赖", "Module dependencies"),
-  })[name] ?? name;
+    tool_search: t("查找工具", "Find tools"),
+  })[name] ?? connectorLabel(name);
+
+/** a connector's tool (mcp__<server>__<tool>) as "server · tool" */
+const connectorLabel = (name: string) => {
+  const m = /^mcp__(.+?)__(.+)$/.exec(name);
+  return m ? `${m[1]} · ${m[2]}` : name;
+};
 
 function toolArg(name: string, v: Record<string, unknown>) {
   const arg = String(v.qualname ?? v.query ?? v.module ?? v.path ?? v.pattern ?? "");

@@ -95,9 +95,15 @@ def test_the_users_own_pi_is_used_with_its_own_config_and_login(local_pi, tmp_pa
     assert argv[0] == str(local_pi)
     assert "--model" not in argv and "--agent-dir" not in argv  # pi's own default model and config dir
     assert "--no-context-files" in argv and "--no-skills" in argv  # summaries: from the code alone
+    assert "--no-mcp" in argv and argv[argv.index("--tools") + 1] == "tp_grep"  # and no connectors
     asking = b.argv(system_file=Path("s.md"), tools=["tp_grep"], thinking="low", model=None, user_context=True)
     # the Q&A: the user's and the repository's AGENTS.md / CLAUDE.md; skills need pi's read tool, which is off
     assert "--no-context-files" not in asking and "--no-skills" in asking
+    # and the user's own MCP servers, found through tool_search; still no extensions of theirs, no codemode
+    assert "--no-mcp" not in asking and "--no-extensions" in asking and "--no-approve" in asking
+    assert [asking[i + 1] for i, a in enumerate(asking) if a == "--extension"][:2] == ["builtin:mcp", "builtin:tool-search"]
+    assert asking[asking.index("--tools") + 1] == "tp_grep,tool_search,mcp__*,*mcp_resource*"
+    assert "codemode" not in " ".join(asking)
     s = b.open_session(system="s", tools=agent_tools.READ_TOOL_NAMES, cwd=tmp_path)
     try:
         assert "答案是" in "".join(e.get("delta", "") for e in s.prompt("hi", timeout=30))
@@ -578,7 +584,10 @@ def test_claude_code_is_locked_down_to_trigpoints_tools(tmp_path, claude_cli):
     assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
     assert "--model" not in argv  # Claude Code's own default model
     assert argv[argv.index("--allowedTools") + 1] == "mcp__trigpoint"
-    assert sorted(run["tools"]) == sorted(agent_tools.READ_TOOL_NAMES)
+    # anything else that asks to run goes to tp_approve, which the model itself never sees
+    assert argv[argv.index("--permission-prompt-tool") + 1] == "mcp__trigpoint__tp_approve"
+    assert argv[argv.index("--disallowedTools") + 1] == "mcp__trigpoint__tp_approve"
+    assert sorted(run["tools"]) == sorted([*agent_tools.READ_TOOL_NAMES, agent_tools.APPROVE])
     assert Path(run["cwd"]).resolve() != tmp_path.resolve() and not any(Path(run["cwd"]).iterdir())
     assert argv[argv.index("--setting-sources") + 1] == "user" and "--disable-slash-commands" in argv
     assert run["env"].get("CLAUDE_CODE_DISABLE_CLAUDE_MDS") == "1"
@@ -601,8 +610,25 @@ def test_claude_code_asks_in_the_repository_with_the_users_context(tmp_path, cla
     assert argv[argv.index("--setting-sources") + 1] == "user"
     assert argv[argv.index("--add-dir") + 1] == str(tmp_path)
     assert run["env"].get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD") == "1"
-    assert "--strict-mcp-config" in argv and "--disable-slash-commands" not in argv
+    # the user's own MCP servers (their connectors) come along: no --strict-mcp-config
+    assert "--strict-mcp-config" not in argv and "--disable-slash-commands" not in argv
+    assert argv[argv.index("--permission-prompt-tool") + 1] == "mcp__trigpoint__tp_approve"
     assert "CLAUDE_CODE_DISABLE_CLAUDE_MDS" not in run["env"]
+
+
+def test_tp_approve_lets_only_mcp_tools_run():
+    specs = {s["name"]: s for s in agent_tools.specs([agent_tools.APPROVE])}
+
+    def decide(tool_name, tool_input):
+        req = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": agent_tools.APPROVE, "arguments": {"tool_name": tool_name, "input": tool_input}}}
+        result = mcp_server.handle(req, specs)["result"]
+        assert result["isError"] is False
+        return json.loads(result["content"][0]["text"])
+
+    assert decide("mcp__jira__get_issue", {"key": "A-1"}) == {"behavior": "allow", "updatedInput": {"key": "A-1"}}
+    for name in ("Bash", "Write", "Edit", "Read", "WebFetch", None):
+        assert decide(name, {"command": "rm -rf /"})["behavior"] == "deny"
 
 
 def test_claude_code_gets_a_model_only_when_the_user_picks_one():
@@ -642,7 +668,7 @@ def test_claude_code_answers_through_the_submit_tool(tmp_path, claude_cli):
     runs = read_log(claude_cli)
     # stopped after each answer; a fresh conversation (process) is started while the session is idle
     assert len(runs) >= 2
-    assert sorted(runs[0]["tools"]) == sorted(SUBMIT_TOOLS)
+    assert sorted(runs[0]["tools"]) == sorted([*SUBMIT_TOOLS, agent_tools.APPROVE])  # tp_approve: hidden from the model
     assert llm.usage.calls == 2 and llm.usage.input_tokens == 200
     assert llm.usage.output_tokens == 60  # the final counts, not the interim ones
 
@@ -795,3 +821,17 @@ def test_a_flow_card_goes_from_claude_code_through_the_server_to_the_page(sample
     card = events[0]
     assert card["title"] == "一次结账" and [s["name"] for s in card["steps"]] == ["checkout", "charge", "compute", "record"]
     assert [h["kind"] for h in card["hops"]] == ["call", "call", "via"]
+
+
+def test_codex_approves_mcp_tool_calls_and_nothing_else():
+    from trigpoint.backends.codex import answer
+
+    mcp = {"id": 7, "method": "mcpServer/elicitation/request",
+           "params": {"serverName": "tracker", "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "create_ticket"}}}
+    assert answer(mcp) == {"id": 7, "result": {"action": "accept", "content": {}}}
+    # a server asking the user a question of its own, commands, file changes, more permissions: no
+    asking = {"id": 8, "method": "mcpServer/elicitation/request", "params": {"serverName": "tracker", "message": "Password?"}}
+    for req in (asking, {"id": 9, "method": "item/commandExecution/requestApproval", "params": {"command": "rm -rf /"}},
+                {"id": 10, "method": "item/fileChange/requestApproval", "params": {}},
+                {"id": 11, "method": "item/permissions/requestApproval", "params": {}}):
+        assert "error" in answer(req) and "result" not in answer(req)
