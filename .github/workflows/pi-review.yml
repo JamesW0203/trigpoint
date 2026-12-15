@@ -9,7 +9,7 @@ name: PR review (pi + GLM)
 #
 # Setup (repo Settings > Secrets and variables > Actions):
 #   secret   GLM_API_KEY         your Zhipu (bigmodel.cn) API key — required
-#   variable PI_REVIEW_MODEL     optional, default zai-coding-cn/glm-5.4
+#   variable PI_REVIEW_MODEL     optional, default zai-coding-cn/glm-5.3
 #   variable PI_REVIEW_BASE_URL  optional; set https://open.bigmodel.cn/api/paas/v4
 #                                when the key is a pay-as-you-go key rather than
 #                                a GLM Coding Plan key
@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      MODEL: ${{ vars.PI_REVIEW_MODEL || 'zai-coding-cn/glm-5.4' }}
+      MODEL: ${{ vars.PI_REVIEW_MODEL || 'zai-coding-cn/glm-5.3' }}
       BASE_URL: ${{ vars.PI_REVIEW_BASE_URL }}
       PR: ${{ github.event.pull_request.number }}
       BASE_SHA: ${{ github.event.pull_request.base.sha }}
