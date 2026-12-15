@@ -1,12 +1,13 @@
 """The Codex backend, driven over ``codex app-server`` (JSON-RPC on stdin/stdout).
 
 Trigpoint's tools reach Codex as an MCP server (``python -m trigpoint.mcp_server``, the same one
-Claude Code uses), and only those: Codex's shell, image, planning, multi-agent, goal, web-search,
-app and plugin tools are switched off for each thread, the user's own MCP servers are disabled,
-skills and hooks don't load, the sandbox is read-only and nothing is ever approved. Threads are
-ephemeral. The Q&A's (``user_context``) run in the analysed repo, with its AGENTS.md and the user's
-memories; the AI layer's run in an empty directory with neither. (Codex sends the user's global
-``~/.codex/AGENTS.md`` either way: no setting turns that off.)
+Claude Code uses). Codex's shell, image, planning, multi-agent, goal, web-search, app and plugin
+tools are switched off for each thread, skills and hooks don't load and the sandbox is read-only.
+Threads are ephemeral. The Q&A's (``user_context``) run in the analysed repo, with its AGENTS.md,
+the user's memories and the user's own MCP servers (their connectors); the AI layer's run in an
+empty directory with none of these. The only approvals Trigpoint gives are for MCP tool calls
+(a connector's tool that isn't marked read-only asks first); anything else asked for is declined.
+(Codex sends the user's global ``~/.codex/AGENTS.md`` either way: no setting turns that off.)
 
 Login, model provider and default model are Codex's own (``codex login``); Trigpoint only passes a
 model or effort when the user picks one on the page, from the models Codex lists for their account.
@@ -69,10 +70,20 @@ def _end(proc: subprocess.Popen, force: bool = False) -> None:
         proc.terminate()
 
 
+def answer(request: dict) -> dict:
+    """What Trigpoint says to a request Codex makes of it: yes to running an MCP tool (the user's
+    connectors; Trigpoint's own are read-only and never ask), no to anything else (commands, file
+    changes, more permissions, questions)."""
+    params = request.get("params") or {}
+    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    if request.get("method") == "mcpServer/elicitation/request" and meta.get("codex_approval_kind") == "mcp_tool_call":
+        return {"id": request["id"], "result": {"action": "accept", "content": {}}}
+    return {"id": request["id"], "error": {"code": -32601, "message": "not supported by Trigpoint"}}
+
+
 class AppServer:
     """One ``codex app-server`` child: requests and their responses, notifications on a queue.
-    Requests Codex makes of us (approvals, questions) are all declined: Trigpoint's tools are
-    read-only and run without approval, and nothing else should be asked for."""
+    Requests Codex makes of us are answered by :func:`answer`."""
 
     def __init__(self, argv: list[str], cwd: Path, env: dict):
         self.proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -111,7 +122,7 @@ class AppServer:
             if not isinstance(msg, dict):
                 continue
             if "method" in msg and "id" in msg:  # a request of ours to answer
-                self._send({"id": msg["id"], "error": {"code": -32601, "message": "not supported by Trigpoint"}})
+                self._send(answer(msg))
             elif "id" in msg:
                 with self._cv:
                     if msg["id"] in self._ignored:
@@ -213,13 +224,16 @@ class CodexSession(Session):
             self.thread = None
             self.server = AppServer(self.backend.argv(), self.cwd, self.backend.env())
         if self.thread is None:
-            # the user's own MCP servers stay off: only Trigpoint's tools are offered
-            # (as seen from the repository, whose own Codex config may add some)
-            user = self.server.request("config/read", {"cwd": str(self.cwd)}).get("config") or {}
-            servers = {name: {"enabled": False} for name in (user.get("mcp_servers") or {}) if name != MCP_NAME}
-            servers[MCP_NAME] = self.mcp
+            servers = {MCP_NAME: self.mcp}
+            if not self.user_context:
+                # the user's own MCP servers stay off: only Trigpoint's tools are offered
+                # (as seen from the repository, whose own Codex config may add some)
+                user = self.server.request("config/read", {"cwd": str(self.cwd)}).get("config") or {}
+                servers |= {name: {"enabled": False} for name in (user.get("mcp_servers") or {}) if name != MCP_NAME}
+            # "on-request": a connector's tool that isn't read-only asks, and answer() lets it run;
+            # with "never" it would just fail. Nothing else can ask: no shell, read-only sandbox.
             params = {"cwd": str(self.cwd), "baseInstructions": self.system, "sandbox": "read-only",
-                      "approvalPolicy": "never", "ephemeral": True,
+                      "approvalPolicy": "on-request", "ephemeral": True,
                       "config": {**lockdown(self.user_context), "mcp_servers": servers}}
             if self.model:
                 params["model"] = self.model
@@ -290,11 +304,15 @@ class CodexSession(Session):
                 item = p.get("item") or {}
                 if item.get("type") != "mcpToolCall":
                     continue
+                # Trigpoint's tools by their own name; a connector's as mcp__<server>__<tool>, as
+                # the other agents name them
+                name = item.get("tool", "") if item.get("server") in (None, MCP_NAME) \
+                    else f"mcp__{item['server']}__{item.get('tool', '')}"
                 if method == "item/started":
-                    yield {"type": "tool", "id": item.get("id"), "name": item.get("tool", ""),
+                    yield {"type": "tool", "id": item.get("id"), "name": name,
                            "input": item.get("arguments") if isinstance(item.get("arguments"), dict) else {}}
                 else:
-                    yield {"type": "tool_end", "id": item.get("id"), "name": item.get("tool", ""),
+                    yield {"type": "tool_end", "id": item.get("id"), "name": name,
                            "ok": item.get("status") == "completed" and not item.get("error"), "answer": None}
             elif method == "thread/tokenUsage/updated":
                 last = (p.get("tokenUsage") or {}).get("last") or {}

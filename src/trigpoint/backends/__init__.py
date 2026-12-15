@@ -13,7 +13,9 @@ Each backend lists what can be picked (:meth:`Backend.catalog`).
 Sessions yield normalised events:
 
 * ``{"type": "text_delta", "delta": str}``
-* ``{"type": "tool", "id": str, "name": str, "input": dict}`` (a tool call started; names without any prefix)
+* ``{"type": "tool", "id": str, "name": str, "input": dict}`` (a tool call started; Trigpoint's tools
+  by their own names, without any prefix; the user's connectors as ``mcp__<server>__<tool>``, and the
+  agent's tool for finding them, e.g. pi's ``tool_search``, by its own name)
 * ``{"type": "tool_end", "id": str, "name": str, "ok": bool, "answer": dict | None}`` (it finished; ``ok``
   is False when the tool failed, e.g. arguments that don't match its schema; ``answer`` is a submit
   tool's arguments as the plugin accepted them, when the backend reports them)
@@ -135,11 +137,14 @@ class Backend(ABC):
         """A new session with ``system`` as its system prompt and only ``tools`` (agent_tools names).
 
         ``user_context``: the session runs in ``cwd`` (the analysed repository) with the user's own
-        instructions for the agent: their and the repository's CLAUDE.md / AGENTS.md, memory and
-        skills, so it knows how their team works (the Q&A). Off, it starts from nothing but
-        ``system`` (the AI layer's summaries: small, cheap, reproducible): Claude Code and Codex run
-        in an empty directory, pi in ``cwd`` with its context files switched off.
-        Either way the agent can only use Trigpoint's read-only tools.
+        setup for the agent: their and the repository's CLAUDE.md / AGENTS.md, memory and
+        skills, so it knows how their team works, and the MCP servers they configured for it (their
+        connectors), whose tools it may call (the Q&A). Off, it starts from nothing but
+        ``system`` with only ``tools`` (the AI layer's summaries: small, cheap, reproducible): Claude
+        Code and Codex run in an empty directory, pi in ``cwd`` with its context files switched off.
+        Either way the agent's own tools that run commands or touch files stay off, and the
+        repository's own agent config (settings, hooks, MCP servers) is not loaded unless the user
+        trusted that repository in the agent itself (Codex).
 
         ``thinking`` and ``model`` default to what the user picked (:meth:`effort`, :meth:`chosen_model`).
         ``callback`` is the Trigpoint server's (url, token) that read tools forward to."""

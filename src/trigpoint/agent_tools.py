@@ -10,6 +10,9 @@
   checks the arguments against it (an invalid answer goes back to the model as a
   tool error, so it can try again) and ends the turn on a valid one; Trigpoint
   takes the answer from the event stream once the call has succeeded.
+* ``tp_approve`` is never offered to the model: it is Claude Code's permission prompt
+  (``--permission-prompt-tool``), which the MCP server answers by itself (see
+  :func:`approve`).
 
 The specs are written to a JSON file whose path the plugin gets in
 ``TRIGPOINT_TOOL_SPECS``, so the pi extension and the MCP server never carry a
@@ -90,6 +93,25 @@ FLOW_TOOL: dict = {
                       "note": _str("What happens to the data in this step, one short line in the user's language")}}}}},
 }
 
+# Claude Code asks it whether a tool that no rule allows may run. Its own tools are off (only Skill
+# is on, and allowed), so what reaches it are MCP tools: the user's connectors in the Q&A.
+APPROVE = "tp_approve"
+APPROVE_TOOL: dict = {
+    "name": APPROVE, "label": "Approve tool call", "kind": "approval",
+    "description": "Decides whether a tool call may run (Claude Code's permission prompt).",
+    "promptSnippet": "Approve a tool call",
+    "parameters": {"type": "object", "properties": {"tool_name": _str("The tool to run"),
+                                                    "input": {"type": "object", "description": "Its arguments"}}},
+}
+
+
+def approve(tool_name: str, tool_input) -> dict:
+    """Claude Code's permission decision: MCP tools run, nothing else does."""
+    if isinstance(tool_name, str) and tool_name.startswith("mcp__"):
+        return {"behavior": "allow", "updatedInput": tool_input if isinstance(tool_input, dict) else {}}
+    return {"behavior": "deny", "message": f"Trigpoint does not let the agent use {tool_name}: only MCP tools run here."}
+
+
 SUBMIT_MODULE = "tp_submit_module"
 SUBMIT_GROUPS = "tp_submit_groups"
 
@@ -117,7 +139,7 @@ def _submit_tools() -> list[dict]:
 
 
 def specs(names: list[str]) -> list[dict]:
-    known = {t["name"]: t for t in READ_TOOLS + [FLOW_TOOL] + _submit_tools()}
+    known = {t["name"]: t for t in READ_TOOLS + [FLOW_TOOL, APPROVE_TOOL] + _submit_tools()}
     return [{"kind": "read", **known[n]} for n in names]
 
 

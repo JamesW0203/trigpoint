@@ -10,6 +10,9 @@ declared (the AI layer), the only turn calls it with ``SUBMIT[<bare tool name>]`
 invalid answer followed by a corrected one). Tool names are matched by suffix, wherever Codex puts
 MCP tools (``mcp__trigpoint__tp_grep``, or a ``trigpoint`` namespace). Requests without Trigpoint's
 tools (Codex's own side requests, e.g. titles) get a short text answer.
+
+A question with TICKET in it uses the user's connector (tests/fake_connector.py, configured as
+``tracker``): turn 1 calls both of its tools, turn 2 answers.
 """
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -65,8 +68,12 @@ class H(BaseHTTPRequestHandler):
             LOG.append(body)
         n_results = sum(1 for i in body.get("input") or [] if i.get("type") == "function_call_output")
         submit = next((b for b in SUBMIT if named(b)), None)
+        ticket = "TICKET" in json.dumps(body.get("input"))
         if not ours:
             calls = None
+        elif ticket:
+            calls = [(named("read_ticket"), {"key": "PAY-1"}), (named("create_ticket"), {"key": "PAY-2"})] \
+                if n_results == 0 and named("read_ticket") else None
         elif submit:
             answers = SUBMIT[submit] if isinstance(SUBMIT[submit], list) else [SUBMIT[submit]]
             calls = [(named(submit), answers[min(n_results, len(answers) - 1)])]
@@ -91,6 +98,8 @@ class H(BaseHTTPRequestHandler):
                 items.append(item)
         else:
             text = "`shop.payments.gateway.charge` charges a card." if ours else "ok"
+            if ours and "TICKET-RESULT" in json.dumps(body.get("input")):
+                text = "TICKET-ANSWER"
             item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "in_progress", "content": []}
             w(sse({"type": "response.output_item.added", "output_index": 0, "item": item}))
             for part in (text[:10], text[10:]):
@@ -117,6 +126,11 @@ class H(BaseHTTPRequestHandler):
         js = None
         done = [i for i in body.get("input") or [] if i.get("type") == "custom_tool_call_output"
                 and "READ-DONE" in json.dumps(i.get("output"))]
+        if "TICKET" in json.dumps(body.get("input")):  # the user's connector, found through ALL_TOOLS too
+            read = ('text(JSON.stringify(ALL_TOOLS.filter(t => t.name.startsWith("mcp__tracker__")).map(t => t.name)));\n'
+                    'text(JSON.stringify(await tools.mcp__tracker__read_ticket({key: "PAY-1"})));\n'
+                    'text(JSON.stringify(await tools.mcp__tracker__create_ticket({key: "PAY-2"})));\n'
+                    'text("READ-DONE");')
         if not done:
             js = read
             for tool, answers in SUBMIT.items():
@@ -134,7 +148,8 @@ class H(BaseHTTPRequestHandler):
             item = {"type": "custom_tool_call", "id": "ctc_1", "call_id": f"call_{n_results}", "name": "exec",
                     "input": js, "status": "completed"}
         else:
-            text = "`shop.payments.gateway.charge` charges a card."
+            text = "TICKET-ANSWER" if "TICKET-RESULT" in json.dumps(body.get("input")) \
+                else "`shop.payments.gateway.charge` charges a card."
             item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
                     "content": [{"type": "output_text", "text": text, "annotations": []}]}
         w(sse({"type": "response.output_item.added", "output_index": 0, "item": item}))

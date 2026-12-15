@@ -1,15 +1,19 @@
 """The Claude Code backend, driven headless: ``claude -p`` with stream-json in and out.
 
 Trigpoint's tools reach Claude Code as an MCP server (``python -m
-trigpoint.mcp_server``), and only those: built-in tools are switched off
-(``--tools``), other MCP servers are ignored (``--strict-mcp-config``).
+trigpoint.mcp_server``). Built-in tools are switched off (``--tools``), so nothing runs commands or
+edits files.
 
 The Q&A runs with the user's context (``user_context``): in the analysed repo, with their and the
 repo's CLAUDE.md, their auto-memory, settings and skills (the Skill tool is the one built-in tool
-left on), so it answers the way their team works. The repo's own settings and skills stay out:
-headless Claude Code skips the workspace trust check, and they can run commands. The AI layer's sessions run in an empty directory with none
-of that: no CLAUDE.md, memory, project settings or skills. Login and model are Claude Code's own; Trigpoint only
-passes a model or effort when the user picks one on the page.
+left on), and their own MCP servers (their connectors: user and local scope, plugins, claude.ai),
+so it answers the way their team works. Those tools are let through by Trigpoint's MCP server,
+which answers Claude Code's permission prompts (``tp_approve``: MCP tools run, nothing else).
+The repo's own settings, skills and ``.mcp.json`` stay out: headless Claude Code skips the
+workspace trust check, and they can run commands. The AI layer's sessions run in an empty directory
+with none of that: no CLAUDE.md, memory, project settings, skills or other MCP servers
+(``--strict-mcp-config``). Login and model are Claude Code's own; Trigpoint only passes a model or
+effort when the user picks one on the page.
 """
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ from trigpoint.i18n import tr
 
 MCP_NAME = "trigpoint"
 PREFIX = f"mcp__{MCP_NAME}__"
+APPROVE = PREFIX + agent_tools.APPROVE
 # Without the user's context (the AI layer), keep their global CLAUDE.md and auto-memory out too:
 # they would otherwise be sent with every summary (the empty cwd keeps the repo's out).
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
@@ -317,9 +322,13 @@ class ClaudeCodeBackend(Backend):
             else self.default_effort,
             "--system-prompt-file", str(system_file),
             "--tools", ",".join(tools),  # no other built-in tools: no shell, no file reads or edits
-            "--strict-mcp-config", "--mcp-config", str(mcp_config),  # no other MCP servers either
+            # with the user's context, their MCP servers come along; without it, only ours
+            *([] if repo else ["--strict-mcp-config"]), "--mcp-config", str(mcp_config),
             "--allowedTools", ",".join([f"mcp__{MCP_NAME}", *tools]),
-            "--permission-mode", "dontAsk",
+            # whatever else asks to run goes to our MCP server, which lets MCP tools through: the
+            # model never sees that tool itself
+            "--permission-mode", "default", "--permission-prompt-tool", APPROVE,
+            "--disallowedTools", APPROVE,
             # only the user's own settings, never the repository's (project or local): `claude -p` skips
             # the workspace trust check, and a repository cloned just to read it could otherwise run
             # commands (hooks, apiKeyHelper) or send the request and its key elsewhere (env)
@@ -344,7 +353,7 @@ class ClaudeCodeBackend(Backend):
         if not user_context:
             cwd = d / "cwd"
             cwd.mkdir()  # an empty working dir: nothing of the analysed repo's auto-loads
-        server_env = {"TRIGPOINT_TOOL_SPECS": str(agent_tools.write_specs(tools, d)),
+        server_env = {"TRIGPOINT_TOOL_SPECS": str(agent_tools.write_specs([*tools, agent_tools.APPROVE], d)),
                       "PYTHONPATH": str(Path(trigpoint.__file__).resolve().parent.parent)}  # just trigpoint's:
         # all of sys.path may hold the analysed repo (python -m trigpoint run there), whose modules
         # must not shadow the standard library in a process that holds the callback token

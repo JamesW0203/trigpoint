@@ -1,9 +1,12 @@
 """The pi backend (https://pi.dev), driven over ``pi --mode rpc``.
 
-pi gets only Trigpoint's tools, through a small pi extension; its own tools
-(bash, edit, write, read), skills, MCP servers and any project config inside the
-analysed repo are switched off. Context files (AGENTS.md and the like, the user's
-and the repository's) come along in the Q&A only; summaries go without them.
+pi gets Trigpoint's tools, through a small pi extension; its own tools (bash,
+edit, write, read), skills, other extensions and any project config inside the
+analysed repo are switched off. The Q&A also brings the user's context: their and
+the repository's context files (AGENTS.md and the like), and the MCP servers in their
+own ``mcp.json`` (their connectors, e.g. an issue tracker), reached through pi's
+``tool_search`` the way pi offers them (``codemode`` stays off: it runs scripts). Summaries go
+with neither.
 
 Like Claude Code, it runs with the user's own pi setup: their pi binary when
 there is one (see :mod:`trigpoint.runtime`), their config dir (``~/.pi/agent``,
@@ -35,7 +38,13 @@ PROBE_TIMEOUT = 30.0  # seconds for each of the probe's pi calls
 # is trusted to honour the same flags, which all exist since 1.1.
 LOCKDOWN = ["--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes",
             "--no-context-files",
-            "--no-approve"]  # ignore any .pi/ config shipped inside the analysed repo
+            "--no-approve"]  # ignore any .pi/ config shipped inside the analysed repo (its .pi/mcp.json too)
+# With the user's context: their context files, and their MCP servers through pi's built-in MCP
+# extension. Its tools come in through tool_search (or directly, for a server the user exposes
+# directly); the resource tools are MCP tools too. The built-in codemode extension stays off.
+USER_CONTEXT = [a for a in LOCKDOWN if a not in ("--no-mcp", "--no-context-files")] + \
+    ["--extension", "builtin:mcp", "--extension", "builtin:tool-search"]
+USER_MCP_TOOLS = ["tool_search", "mcp__*", "*mcp_resource*"]
 
 
 def _levels(model: dict) -> list[str]:
@@ -467,11 +476,12 @@ class PiBackend(Backend):
             *self.runtime.command(),
             "--mode", "rpc", "--no-session",
             *(["--model", model] if model else []), "--thinking", thinking,
-            # with the user's context, pi reads AGENTS.md / CLAUDE.md (its config dir's and the repo's);
-            # skills stay off: reading one takes pi's read tool, which these sessions don't have
-            *([a for a in LOCKDOWN if a != "--no-context-files"] if user_context else LOCKDOWN),
+            # with the user's context, pi reads AGENTS.md / CLAUDE.md (its config dir's and the repo's)
+            # and connects their MCP servers; skills stay off: reading one takes pi's read tool,
+            # which these sessions don't have
+            *(USER_CONTEXT if user_context else LOCKDOWN),
             "--extension", str(ext),
-            "--tools", ",".join(tools),
+            "--tools", ",".join([*tools, *(USER_MCP_TOOLS if user_context else [])]),
             # the whole system prompt: pi's coding-assistant one (or the user's own SYSTEM.md
             # replacing it) is about shells and editing files, which these sessions don't have;
             # an explicit, empty append keeps the user's APPEND_SYSTEM.md out too

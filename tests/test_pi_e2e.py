@@ -225,3 +225,48 @@ def test_the_users_own_pi_with_its_own_login_and_default_model(tmp_path, monkeyp
     assert "Explain code." in system and "MARKER" not in system  # but Trigpoint's prompt, not theirs
     declared = {t["name"] for t in mock_anthropic.LOG[0]["tools"]} - {"__pi_deferred_placeholder__"}
     assert declared == set(agent_tools.SUBMIT_TOOL_NAMES)
+
+
+def test_pi_asks_through_the_users_own_connectors(sample_root, tmp_path, monkeypatch):
+    import shutil
+
+    from tests import mock_anthropic
+    from tests.conftest import ask_through_the_server, connector
+    from trigpoint.server import Project
+
+    monkeypatch.setenv("TRIGPOINT_HOME", E2E_HOME)
+    mock_anthropic.LOG.clear()
+    mock_anthropic.SUBMIT.clear()
+    mock = mock_anthropic.serve()
+    agent_dir = tmp_path / "pi-agent"
+    agent_dir.mkdir()
+    (agent_dir / "models.json").write_text(json.dumps(
+        {"providers": {"anthropic": {"baseUrl": f"http://127.0.0.1:{mock.server_port}"}}}))
+    (agent_dir / "settings.json").write_text(json.dumps(
+        {"defaultProvider": "anthropic", "defaultModel": "claude-opus-5-5"}))
+    # the user's connector, in their pi config's mcp.json; and one a cloned repository brings along
+    # in .pi/mcp.json, which must not start
+    used, repo_used = tmp_path / "used.log", tmp_path / "repo-used.log"
+    (agent_dir / "mcp.json").write_text(json.dumps({"mcpServers": {"tracker": connector(used)}}))
+    monkeypatch.setenv("TRIGPOINT_PI_AGENT_DIR", str(agent_dir))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test")
+    monkeypatch.setenv("PI_OFFLINE", "1")
+    repo = tmp_path / "repo"
+    shutil.copytree(sample_root, repo)
+    (repo / ".pi").mkdir()
+    (repo / ".pi" / "mcp.json").write_text(json.dumps({"mcpServers": {"repo_srv": connector(repo_used)}}))
+    project = Project(repo)
+    project.ensure_index()
+    try:
+        events = ask_through_the_server(project, "TICKET PAY-1 和 charge 有什么关系？")
+    finally:
+        mock.shutdown()
+
+    # pi offers the connector through tool_search, then both of its tools run
+    assert [e["name"] for e in events if e["type"] == "tool"] == [
+        "tool_search", "mcp__tracker__read_ticket", "mcp__tracker__create_ticket"], events
+    assert used.read_text().split() == ["read_ticket", "create_ticket"]
+    assert "TICKET-ANSWER" in "".join(e.get("delta", "") for e in events)
+    declared = {t["name"] for t in mock_anthropic.LOG[0]["tools"]}
+    assert "tool_search" in declared and not declared & {"bash", "edit", "write", "read", "codemode"}
+    assert not repo_used.exists() and "repo_srv" not in json.dumps(mock_anthropic.LOG)

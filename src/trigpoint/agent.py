@@ -1,14 +1,15 @@
 """The code-reading agent behind the Q&A panel, on the configured agent backend.
 
 The backend (pi by default, Claude Code or Codex, picked on the page; see :mod:`trigpoint.backends`) gets
-*only* Trigpoint's read-only tools (search, symbol source, file ranges inside
+Trigpoint's read-only tools (search, symbol source, file ranges inside
 the repo, grep, module dependencies) and ``tp_show_flow``, plugged in as a pi extension or an MCP
 server that calls back into this server; its own tools (shell, edits, file
-reads) are off. It runs in the repository with the user's own instructions for
-that agent (their and the repository's CLAUDE.md / AGENTS.md, memory, skills),
-as when they use it there directly, so it answers the way their team works.
+reads) are off. It runs in the repository with the user's own setup for
+that agent (their and the repository's CLAUDE.md / AGENTS.md, memory, skills, and the MCP servers
+they configured for it: their connectors, e.g. an issue tracker), as when they use it there
+directly, so it answers the way their team works.
 What reaches the model: the question, our system prompt, those instructions,
-and what the tools return. The UI lists every call that reads code; ``tp_show_flow`` only
+and what the tools return. The UI lists every tool call; ``tp_show_flow`` only
 hands the page a flow to draw, and shows up as that card.
 """
 from __future__ import annotations
@@ -34,15 +35,21 @@ WHAT_IS_SENT = (  # (Chinese, English): tr(*WHAT_IS_SENT)
     "你的问题；agent 通过只读工具读取的内容（符号名、调用关系、它主动打开的函数/类源码、"
     "仓库内文件片段和搜索结果，每次最多 400 行）；以及你平时给这个 agent 的说明，和你直接用它时一样"
     "（你自己和这个仓库里的 CLAUDE.md / AGENTS.md，连同它们引用的文件；你的记忆和 skills）。"
-    "仓库自己的 agent 设置、hooks、skills 不会加载（Codex 只在你信任过这个仓库时读它的设置）。不会整体上传仓库，agent 自己不能执行命令或改文件，"
-    "每次读代码的工具调用都会在界面上列出（agent 画的流程卡片本身就是那次调用）。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要，摘要只看代码，不带这些说明。",
+    "你给这个 agent 配好的 MCP 连接（例如 Jira）也能用：agent 可以调用它们的工具，发给它们的内容由那些服务收到，查到的结果也会发给模型。"
+    "connector 的写操作（例如建工单、发消息）会直接执行，不会逐次问你，也可能被仓库里的说明文件引导去做，只在信得过的仓库里用。"
+    "仓库自己的 agent 设置、hooks、skills、MCP 配置不会加载（Codex 只在你信任过这个仓库时读它的设置）。不会整体上传仓库，agent 自己不能执行命令或改文件，"
+    "每次工具调用都会在界面上列出（agent 画的流程卡片本身就是那次调用）。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要，摘要只看代码，不带这些说明。",
     "Q&A is driven by {backend}, with its own sign-in and model, and sends this to the model provider: "
     "your question, and what the agent reads through read-only tools (symbol names, calls, the function/class "
     "source it opens, file excerpts and search results from the repository, at most 400 lines each time); and the "
     "instructions you give this agent anyway, as when you use it directly (your own and this repository's "
-    "CLAUDE.md / AGENTS.md with the files they include; your memory and skills). The repository's own agent "
-    "settings, hooks and skills are not loaded (Codex reads its settings only for a repository you have trusted). The repository is never uploaded as a whole, the agent itself cannot run "
-    "commands or change files, and every tool call that reads code "
+    "CLAUDE.md / AGENTS.md with the files they include; your memory and skills). The MCP connections you set up "
+    "for this agent (Jira, for example) work too: the agent can call their tools, those services receive what it "
+    "sends them, and what they return goes to the model. A connector's write actions (creating a ticket, sending a "
+    "message) run without asking you each time, and the repository's instruction files can steer the agent into "
+    "them: use this only in repositories you trust. The repository's own agent "
+    "settings, hooks, skills and MCP config are not loaded (Codex reads its settings only for a repository you have trusted). The repository is never uploaded as a whole, the agent itself cannot run "
+    "commands or change files, and every tool call "
     "is listed on the page (a flow card the agent draws is that call itself). The same consent covers AI explanations: a module or directory is sent for a summary "
     "only when you select or open it, and summaries go from the code alone, without those instructions.",
 )
@@ -71,8 +78,10 @@ def runtime_note(backend) -> str:
     return tr(*RUNTIME_NOTE) + (tr(f"（{snap['note']}）", f" ({snap['note']})") if snap.get("note") else "")
 
 SYSTEM = """You are Trigpoint's code-reading agent. You help a developer understand one \
-repository (Python, JavaScript, TypeScript, C and/or C++) through a code map. You can only read; you cannot run commands or change files.
+repository (Python, JavaScript, TypeScript, C and/or C++) through a code map. You cannot run commands or change files.
 - Use the tp_* tools before answering, and ground every claim in what they return.
+- You may also have the user's own connectors (MCP tools, e.g. their issue tracker or docs). Use them when \
+the question needs what they hold, such as a ticket the user mentions; the code itself comes from the tp_* tools.
 - Edges have tiers. "resolved" edges are proven by static analysis; "ambiguous" edges are \
 name-matched candidates and may be wrong; "inferred" edges were guessed by Trigpoint's AI layer \
 (their `evidence` gives the code line and reason) and may also be wrong: always say so when you use one. \
@@ -309,7 +318,7 @@ class Agent:
             callback = (self.base_url, self.token) if self.base_url else None
             # model and effort: what the user picked for this backend
             # in the repository, with the user's own instructions for the agent (CLAUDE.md, AGENTS.md,
-            # memory, skills): it answers the way their team works; its tools stay read-only
+            # memory, skills, connectors): it answers the way their team works; it can't run commands or edit files
             self._session = self.backend.open_session(system=system, tools=TOOL_NAMES,
                                                       cwd=self.root, callback=callback, user_context=True)
         return self._session

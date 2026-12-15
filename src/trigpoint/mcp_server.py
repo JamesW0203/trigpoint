@@ -5,7 +5,8 @@ the pi extension: specs from ``TRIGPOINT_TOOL_SPECS``; read tools forward to the
 local Trigpoint server (``TRIGPOINT_URL`` / ``TRIGPOINT_TOKEN``); submit tools
 check their arguments against the schema (an invalid answer is a tool error the
 model sees and can correct) and otherwise only acknowledge, since Trigpoint
-reads the arguments from the agent's event stream. Newline-delimited JSON-RPC 2.0 on stdin/stdout, no dependencies.
+reads the arguments from the agent's event stream; the approval tool answers
+Claude Code's permission prompts (:func:`trigpoint.agent_tools.approve`). Newline-delimited JSON-RPC 2.0 on stdin/stdout, no dependencies.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import urllib.error
 import urllib.request
 
 from trigpoint import __version__
-from trigpoint.agent_tools import validate
+from trigpoint.agent_tools import approve, validate
 
 PROTOCOL = "2025-06-18"
 HOLD_ACCEPTED = 10.0  # seconds; longer than the backend's SIGTERM→SIGKILL grace (claude_code.KILL_AFTER)
@@ -71,7 +72,10 @@ def handle(req: dict, specs: dict[str, dict]) -> dict | None:
         spec = specs.get(params.get("name"))
         if spec is None:
             return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": f"unknown tool {params.get('name')}"}}
-        if spec.get("kind") == "submit":
+        if spec.get("kind") == "approval":
+            args = params.get("arguments") or {}
+            text, err = json.dumps(approve(args.get("tool_name"), args.get("input"))), False
+        elif spec.get("kind") == "submit":
             problems = validate(spec["parameters"], params.get("arguments") or {})
             text, err = ("Received.", False) if not problems else (
                 "Invalid answer, call the tool again with a corrected one: " + "; ".join(problems[:10]), True)
