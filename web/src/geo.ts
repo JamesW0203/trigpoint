@@ -101,27 +101,35 @@ const locChars = (loc: number) => (loc < 1000 ? String(loc).length : 4); // "212
 /** The smallest a top entry may be on screen at the directory level, in pixels: its name, its counts
  * and its first rows, and never more than MIN_PX[1]. */
 export function entryMinPx(nodes: Map<string, GeoNode>, entry: GeoNode): [number, number] {
-  // what it lists: a file its blocks, a directory the files under it
-  const rows: string[] = [];
+  const isFile = entry.kind === "file";
+  // what it lists, in the list's order: a file its blocks in source order, a directory the files
+  // under it, biggest first
+  const listed: GeoNode[] = [];
   const collect = (id: string) => {
     for (const c of nodes.get(id)!.children) {
       const n = nodes.get(c)!;
-      if (entry.kind === "file" ? n.kind === "block" : n.kind === "file") rows.push(n.kind === "block" ? `x ${n.label}` : `${n.label}  ${"0".repeat(locChars(n.loc))} lines`);
+      if (isFile ? n.kind === "block" : n.kind === "file") listed.push(n);
       else if (n.kind !== "block") collect(c);
     }
   };
   collect(entry.id);
-  const isFile = entry.kind === "file";
+  if (!isFile) listed.sort((a, b) => b.loc - a.loc);
+  const shown = listed.slice(0, ENTRY_ROWS).map((n) =>
+    isFile ? `xx ${n.label}` : `${n.label}  ${"0".repeat(locChars(n.loc))} lines`);
   const loc = "0".repeat(locChars(entry.loc));
-  const meta = isFile ? `${loc} lines · 00 functions` : `${rows.length} items · ${loc} lines`;
-  const shown = rows.slice(0, ENTRY_ROWS);
+  const m = entry.mod;
+  const meta = isFile
+    ? `${loc} lines · ${m?.classes ? `${m.classes} classes · ` : ""}${m?.functions ?? 0} functions`
+    : `${listed.length} items · ${loc} lines`;
+  // a file's docstring takes a line above the list (a longer one scrolls)
+  const docRows = m?.doc ? 1 : 0;
   const width = Math.max(
     ENTRY_MIN_WIDTH,
     textPx(entry.label.length, isFile ? 8 : 7.6) + (isFile ? 30 : 0), // a file's name is monospace, with a language tag
     textPx(meta.length, 6.6),
     ...shown.map((r) => textPx(r.length, isFile ? 7 : 6.6)),
   );
-  const height = ENTRY_HEAD + 6 + ENTRY_ROW + 6 + shown.length * ENTRY_ROW + 6 + 2;
+  const height = ENTRY_HEAD + 6 + ENTRY_ROW * (1 + docRows) + 6 + shown.length * ENTRY_ROW + 6 + 2;
   return [Math.min(Math.ceil(width), MIN_PX[1][0]), Math.min(Math.ceil(height), MIN_PX[1][1])];
 }
 /** the code level starts where 13px code is readable */

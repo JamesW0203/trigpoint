@@ -223,6 +223,17 @@ describe("buildGeo", () => {
     }
   });
 
+  it("sizes a top folder's floor for the rows it lists first: its biggest files", () => {
+    const ov = overview();
+    ov.groups.push({ id: "pkg:z", label: "z", full: "z", parent: null });
+    for (const f of ["a", "b", "c", "d"]) ov.nodes.push(mod(`z.${f}`, `z/${f}.py`, "pkg:z", 10));
+    ov.nodes.push(mod("z.long", "z/zz_long_module.py", "pkg:z", 900));
+    ov.nodes.find((n) => n.id === "z.long")!.label = "zz_long_module.py";
+    const g = buildGeo(ov, () => true);
+    // the biggest file is listed first, so the floor makes room for its long name
+    expect(entryMinPx(g.nodes, g.nodes.get("pkg:z")!)[0]).toBeGreaterThanOrEqual("zz_long_module.py  900 lines".length * 6.6);
+  });
+
   it("keeps a cycle in place when an AI pick changes the order of aggregated file edges", () => {
     const graph = topLevelFiles();
     const cycle = [resolvedEdge("lib", "sdk"), resolvedEdge("sdk", "lib")];
