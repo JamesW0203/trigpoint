@@ -36,6 +36,7 @@ WHAT_IS_SENT = (  # (Chinese, English): tr(*WHAT_IS_SENT)
     "仓库内文件片段和搜索结果，每次最多 400 行）；以及你平时给这个 agent 的说明，和你直接用它时一样"
     "（你自己和这个仓库里的 CLAUDE.md / AGENTS.md，连同它们引用的文件；你的记忆和 skills）。"
     "你给这个 agent 配好的 MCP 连接（例如 Jira）也能用：agent 可以调用它们的工具，发给它们的内容由那些服务收到，查到的结果也会发给模型。"
+    "connector 的写操作（例如建工单、发消息）会直接执行，不会逐次问你，也可能被仓库里的说明文件引导去做，只在信得过的仓库里用。"
     "仓库自己的 agent 设置、hooks、skills、MCP 配置不会加载（Codex 只在你信任过这个仓库时读它的设置）。不会整体上传仓库，agent 自己不能执行命令或改文件，"
     "每次工具调用都会在界面上列出（agent 画的流程卡片本身就是那次调用）。同一个确认也用于 AI 解释：只有你选中或点开某个模块、目录时，才把它发给模型写摘要，摘要只看代码，不带这些说明。",
     "Q&A is driven by {backend}, with its own sign-in and model, and sends this to the model provider: "
@@ -44,7 +45,9 @@ WHAT_IS_SENT = (  # (Chinese, English): tr(*WHAT_IS_SENT)
     "instructions you give this agent anyway, as when you use it directly (your own and this repository's "
     "CLAUDE.md / AGENTS.md with the files they include; your memory and skills). The MCP connections you set up "
     "for this agent (Jira, for example) work too: the agent can call their tools, those services receive what it "
-    "sends them, and what they return goes to the model. The repository's own agent "
+    "sends them, and what they return goes to the model. A connector's write actions (creating a ticket, sending a "
+    "message) run without asking you each time, and the repository's instruction files can steer the agent into "
+    "them: use this only in repositories you trust. The repository's own agent "
     "settings, hooks, skills and MCP config are not loaded (Codex reads its settings only for a repository you have trusted). The repository is never uploaded as a whole, the agent itself cannot run "
     "commands or change files, and every tool call "
     "is listed on the page (a flow card the agent draws is that call itself). The same consent covers AI explanations: a module or directory is sent for a summary "

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, applyEvent, duration, itemsOf, restore, type Segment } from "./Chat";
+import { ago, applyEvent, duration, itemsOf, restore, toolArg, toolLabel, workSummary, type Segment } from "./Chat";
 
 const run = (...events: Parameters<typeof applyEvent>[1][]) => events.reduce<Segment[]>(applyEvent, []);
 
@@ -87,5 +87,21 @@ describe("kept chats", () => {
     expect(ago(now / 1000 - 3 * 3600, now)).toBe("3 小时前");
     expect(ago(now / 1000 - 3 * 86400, now)).toBe("3 天前");
     expect(ago(now / 1000 - 30 * 86400, now)).toMatch(/^\d+ 月 \d+ 日$/);
+  });
+});
+
+describe("connector calls in the work log", () => {
+  it("names a connector's tool by server and tool, with its first argument", () => {
+    expect(toolLabel("mcp__tracker__create_ticket")).toBe("tracker · create_ticket");
+    expect(toolArg("mcp__tracker__create_ticket", { key: "PAY-2", fields: { a: 1 } })).toBe("PAY-2");
+    expect(toolArg("mcp__tracker__list", {})).toBe("");
+    expect(toolArg("tp_read_file", { path: "a.py", start_line: 1, end_line: 9 })).toBe("a.py:1-9");
+  });
+
+  it("counts connector calls apart from code it read", () => {
+    const sum = workSummary(["tp_grep", "mcp__tracker__read_ticket", "tool_search"]);
+    expect(sum).toMatch(/1/);
+    expect(sum).toMatch(/2/);
+    expect(workSummary(["mcp__tracker__create_ticket"])).not.toMatch(/代码|code/);
   });
 });

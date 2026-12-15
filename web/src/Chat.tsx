@@ -104,7 +104,7 @@ export function duration(ms: number): string {
   return t(`${Math.floor(s / 60)} 分 ${s % 60} 秒`, `${Math.floor(s / 60)}m ${s % 60}s`);
 }
 
-const toolLabel = (name: string) =>
+export const toolLabel = (name: string) =>
   ({
     tp_search_symbols: t("搜索符号", "Search symbols"),
     tp_get_symbol: t("读取符号", "Read symbol"),
@@ -120,10 +120,26 @@ const connectorLabel = (name: string) => {
   return m ? `${m[1]} · ${m[2]}` : name;
 };
 
-function toolArg(name: string, v: Record<string, unknown>) {
+export function toolArg(name: string, v: Record<string, unknown>) {
+  if (!name.startsWith("tp_")) {
+    // a connector's tool (or tool_search): its first plain argument, e.g. a ticket key
+    const first = Object.values(v ?? {}).find((x) => typeof x === "string" || typeof x === "number");
+    return first === undefined ? "" : String(first);
+  }
   const arg = String(v.qualname ?? v.query ?? v.module ?? v.path ?? v.pattern ?? "");
   const range = name === "tp_read_file" && v.start_line ? `:${v.start_line}-${v.end_line ?? ""}` : "";
   return `${arg}${range}`;
+}
+
+/** the closed work log's line: code reads as places in the code; connector calls counted apart */
+export function workSummary(names: string[]): string {
+  const code = names.filter((n) => n.startsWith("tp_")).length;
+  const other = names.length - code;
+  const parts = [
+    code ? t(`查看了 ${code} 处代码`, `Looked at ${code} ${code === 1 ? "place" : "places"} in the code`) : "",
+    other ? t(`调用了 ${other} 次其他工具`, `${other} other tool ${other === 1 ? "call" : "calls"}`) : "",
+  ].filter(Boolean);
+  return parts.join(t("，", ", "));
 }
 
 /** a selection in one line: the ids themselves, or the first few and how many in all */
@@ -300,8 +316,8 @@ function WorkLog({ tools, live }: { tools: Extract<Segment, { kind: "tool" }>[];
         <Chevron open={shown} />
         <span>
           {live
-            ? `${toolLabel(last.name)} ${toolArg(last.name, last.input)}`
-            : t(`查看了 ${tools.length} 处代码`, `Looked at ${tools.length} ${tools.length === 1 ? "place" : "places"} in the code`)}
+            ? [toolLabel(last.name), toolArg(last.name, last.input)].filter(Boolean).join(" ")
+            : workSummary(tools.map((s) => s.name))}
         </span>
       </button>
       {shown && (
