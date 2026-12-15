@@ -452,6 +452,7 @@ aside {
 /* ---- the one map: levels by zoom ------------------------------------------------------------
    Nodes are in world units. Text that should read at a fixed size sits in .screen, a layer the
    node's size in screen pixels (--z is the zoom, --inv its inverse, set on .tp-map). */
+.map-pane { position: absolute; inset: 0; }
 .tp-map { position: absolute; inset: 0; --z: 1; --inv: 1; --code-tab: 20.4px; }
 .map-empty { padding: 40px; }
 .react-flow__node-frame, .react-flow__node-item, .react-flow__node-block, .react-flow__node-code {

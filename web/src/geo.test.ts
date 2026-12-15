@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ModuleNode, Overview, SymbolRow } from "./api";
 import { chatLanding, codeCenter } from "./mapNavigation";
 import { landingIn } from "./links";
-import { appId, buildGeo, flowMarks, fitZoom, HYST, MIN_PX, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
+import { appId, buildGeo, DEFAULT_VIEW, entryMinPx, flowMarks, fitZoom, HYST, MIN_PX, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
 
 const mod = (id: string, file: string, group: string | null, loc: number): ModuleNode => ({
   id, label: id.split(".").pop()!, group, file, loc, doc: "", main: [], classes: 0, functions: 0,
@@ -116,8 +116,9 @@ describe("buildGeo", () => {
       for (const [r, k] of at) {
         // the directory level's fit moves a little as the small entries grow
         const slack = r === 1 ? 0.95 : 1;
-        expect(n.w * k).toBeGreaterThanOrEqual(MIN_PX[r][0] * slack - 0.5);
-        expect(n.h * k).toBeGreaterThanOrEqual(MIN_PX[r][1] * slack - 0.5);
+        const [mw, mh] = r === 1 ? entryMinPx(geo.nodes, n) : MIN_PX[r];
+        expect(n.w * k).toBeGreaterThanOrEqual(mw * slack - 0.5);
+        expect(n.h * k).toBeGreaterThanOrEqual(mh * slack - 0.5);
       }
     }
   });
@@ -135,8 +136,9 @@ describe("buildGeo", () => {
     const k1 = fitZoom(g.roots.map((id) => g.abs.get(id)!));
     const tiny = g.nodes.get("setup")!;
     expect(tiny.rank).toBe(1);
-    expect(tiny.w * k1).toBeGreaterThanOrEqual(MIN_PX[1][0] * 0.95);
-    expect(tiny.h * k1).toBeGreaterThanOrEqual(MIN_PX[1][1] * 0.95);
+    const [mw, mh] = entryMinPx(g.nodes, tiny);
+    expect(tiny.w * k1).toBeGreaterThanOrEqual(mw * 0.95);
+    expect(tiny.h * k1).toBeGreaterThanOrEqual(mh * 0.95);
   });
 
   it("widens a narrow card for the minimum at most to a wide card's width", () => {
@@ -198,6 +200,40 @@ describe("buildGeo", () => {
     expect(buildGeo(graph, () => true).abs).toEqual(sourceOrder.abs);
   });
 
+  it.each([{ view: DEFAULT_VIEW }, { view: [1400, 900] as [number, number] }])("draws a small top entry no bigger than what it shows (pane $view)", ({ view }) => {
+    const ov = overview();
+    ov.groups.push({ id: "pkg:big", label: "big", full: "big", parent: null });
+    for (let f = 0; f < 40; f++) {
+      ov.nodes.push(mod(`big.f${f}`, `big/f${f}.py`, "pkg:big", 2000));
+      for (let i = 0; i < 20; i++) ov.symbols.push(sym(`big.f${f}.s${i}`, `big.f${f}`, i * 100 + 1, i * 100 + 100));
+    }
+    ov.groups.push({ id: "pkg:proto", label: "proto", full: "proto", parent: null });
+    ov.nodes.push(mod("proto.server", "proto/server.py", "pkg:proto", 200));
+    ov.nodes.push(mod("conf", "conf.py", null, 30));
+    const g = buildGeo(ov, () => true, view);
+    const zoom = fitZoom(g.roots.map((id) => g.abs.get(id)!), view);
+    for (const id of ["pkg:proto", "conf"]) {
+      const n = g.nodes.get(id)!;
+      const [mw, mh] = entryMinPx(g.nodes, n);
+      // one row of list: well under the most a floor can be
+      expect(mh).toBeLessThan(MIN_PX[1][1] * 0.8);
+      expect(n.w * zoom).toBeGreaterThanOrEqual(mw * 0.95);
+      expect(n.h * zoom).toBeGreaterThanOrEqual(mh * 0.95);
+      expect(n.h * zoom).toBeLessThanOrEqual(mh * 1.05);
+    }
+  });
+
+  it("sizes a top folder's floor for the rows it lists first: its biggest files", () => {
+    const ov = overview();
+    ov.groups.push({ id: "pkg:z", label: "z", full: "z", parent: null });
+    for (const f of ["a", "b", "c", "d"]) ov.nodes.push(mod(`z.${f}`, `z/${f}.py`, "pkg:z", 10));
+    ov.nodes.push(mod("z.long", "z/zz_long_module.py", "pkg:z", 900));
+    ov.nodes.find((n) => n.id === "z.long")!.label = "zz_long_module.py";
+    const g = buildGeo(ov, () => true);
+    // the biggest file is listed first, so the floor makes room for its long name
+    expect(entryMinPx(g.nodes, g.nodes.get("pkg:z")!)[0]).toBeGreaterThanOrEqual("zz_long_module.py  900 lines".length * 6.6);
+  });
+
   it("keeps a cycle in place when an AI pick changes the order of aggregated file edges", () => {
     const graph = topLevelFiles();
     const cycle = [resolvedEdge("lib", "sdk"), resolvedEdge("sdk", "lib")];
@@ -216,8 +252,9 @@ describe("buildGeo", () => {
     const rectangles = ["sdk", "lib", "app"].map((id) => map.abs.get(id)!);
     const zoom = fitZoom(rectangles);
     rectangles.forEach(([left, top, width, height], index) => {
-      expect(width * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
-      expect(height * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
+      const [mw, mh] = entryMinPx(map.nodes, map.nodes.get(["sdk", "lib", "app"][index])!);
+      expect(width * zoom).toBeGreaterThanOrEqual(mw - 0.5);
+      expect(height * zoom).toBeGreaterThanOrEqual(mh - 0.5);
       if (!index) return;
       const [prevLeft, prevTop, prevWidth, prevHeight] = rectangles[index - 1];
       expect(left >= prevLeft + prevWidth || top >= prevTop + prevHeight).toBe(true);
@@ -247,8 +284,9 @@ describe("buildGeo", () => {
     const file = map.abs.get("setup")!;
     const zoom = fitZoom([folder, file]);
     expect(folder[2]).toBeGreaterThan(2 * file[2]);
-    expect(file[2] * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
-    expect(file[3] * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
+    const [mw, mh] = entryMinPx(map.nodes, map.nodes.get("setup")!);
+    expect(file[2] * zoom).toBeGreaterThanOrEqual(mw - 0.5);
+    expect(file[3] * zoom).toBeGreaterThanOrEqual(mh - 0.5);
     if (linked) expect(folder[0] + folder[2]).toBeLessThan(file[0]);
   });
 
@@ -272,8 +310,9 @@ describe("buildGeo", () => {
     const zoom = fitZoom(rectangles);
     rectangles.forEach(([left, top, width, height], index) => {
       if (count <= 15) {
-        expect(width * zoom).toBeGreaterThanOrEqual(MIN_PX[1][0] - 0.5);
-        expect(height * zoom).toBeGreaterThanOrEqual(MIN_PX[1][1] - 0.5);
+        const [mw, mh] = entryMinPx(map.nodes, map.nodes.get(map.roots[index])!);
+        expect(width * zoom).toBeGreaterThanOrEqual(mw - 0.5);
+        expect(height * zoom).toBeGreaterThanOrEqual(mh - 0.5);
         expect(width).toBeLessThan(4 * map.abs.get(map.roots[index] + TOP)![2]);
       }
       if (count !== 15 && index > 0) {

@@ -62,20 +62,75 @@ export const MAX_ZOOM = 2.5;
 const ITEM_PX = [0, 0, 120, 110, 0];
 /** The smallest a solid block may be on screen, in pixels, at the zoom where its level starts
  * (index: rank): room for its name and the line under it. The width is a floor for every block of
- * that rank, not only short ones; a card is widened at most to a wide card's width. */
-export const MIN_PX: [number, number][] = [[0, 0], [210, 120], [190, 110], [170, 68]];
-/** the map pane the directory level is fitted into, in pixels (a typical one; it only sets the
- * directory level's minimum) */
-const VIEW: [number, number] = [800, 700];
-const FIT_WIDTH = VIEW[0] * 0.92;
-const FIT_HEIGHT = VIEW[1] * 0.92;
-const zoomForSize = (width: number, height: number) => Math.min(FIT_WIDTH / width, FIT_HEIGHT / height);
+ * that rank, not only short ones; a card is widened at most to a wide card's width. A top entry's
+ * floor is what it shows (see `entryMinPx`), and rank 1 here is the most that can be. */
+export const MIN_PX: [number, number][] = [[0, 0], [210, 124], [190, 110], [170, 68]];
+/** the map pane, in pixels, when nothing has measured the real one (tests) */
+export const DEFAULT_VIEW: [number, number] = [800, 700];
+/** The map pane the directory level is fitted into, as the map does when it opens (fitBounds with
+ * 4% padding each side). */
+interface Pane {
+  width: number;
+  height: number;
+  /** the zoom that fits a box this big */
+  zoom: (width: number, height: number) => number;
+}
+const paneOf = ([w, h]: [number, number]): Pane => {
+  const width = w * 0.92, height = h * 0.92;
+  return { width, height, zoom: (bw, bh) => Math.min(width / bw, height / bh) };
+};
 /** The zoom that fits these rectangles into the map pane, as the map does when it opens. */
-export function fitZoom(rs: [number, number, number, number][]) {
+export function fitZoom(rs: [number, number, number, number][], view: [number, number] = DEFAULT_VIEW) {
   if (!rs.length) return 1;
   const x = Math.min(...rs.map((r) => r[0])), y = Math.min(...rs.map((r) => r[1]));
   const w = Math.max(...rs.map((r) => r[0] + r[2])) - x, h = Math.max(...rs.map((r) => r[1] + r[3])) - y;
-  return zoomForSize(w, h);
+  return paneOf(view).zoom(w, h);
+}
+
+/* What a top entry shows at the directory level (MapView's Item): a 34px head with its name, a
+ * line of counts, then a list of what it holds, 12px text on 17.4px lines. Widths are estimated
+ * from character counts (English, the wider of the two languages). */
+const ENTRY_HEAD = 34;
+const ENTRY_ROW = 17.4;
+/** rows of the list a top entry has room for at least; a longer list scrolls */
+const ENTRY_ROWS = 3;
+const ENTRY_MIN_WIDTH = 120;
+const textPx = (chars: number, perChar: number) => chars * perChar + 22; // 10px padding and the border each side
+const locChars = (loc: number) => (loc < 1000 ? String(loc).length : 4); // "212", "3.7k"
+
+/** The smallest a top entry may be on screen at the directory level, in pixels: its name, its counts
+ * and its first rows, and never more than MIN_PX[1]. */
+export function entryMinPx(nodes: Map<string, GeoNode>, entry: GeoNode): [number, number] {
+  const isFile = entry.kind === "file";
+  // what it lists, in the list's order: a file its blocks in source order, a directory the files
+  // under it, biggest first
+  const listed: GeoNode[] = [];
+  const collect = (id: string) => {
+    for (const c of nodes.get(id)!.children) {
+      const n = nodes.get(c)!;
+      if (isFile ? n.kind === "block" : n.kind === "file") listed.push(n);
+      else if (n.kind !== "block") collect(c);
+    }
+  };
+  collect(entry.id);
+  if (!isFile) listed.sort((a, b) => b.loc - a.loc);
+  const shown = listed.slice(0, ENTRY_ROWS).map((n) =>
+    isFile ? `xx ${n.label}` : `${n.label}  ${"0".repeat(locChars(n.loc))} lines`);
+  const loc = "0".repeat(locChars(entry.loc));
+  const m = entry.mod;
+  const meta = isFile
+    ? `${loc} lines · ${m?.classes ? `${m.classes} classes · ` : ""}${m?.functions ?? 0} functions`
+    : `${listed.length} items · ${loc} lines`;
+  // a file's docstring takes a line above the list (a longer one scrolls)
+  const docRows = m?.doc ? 1 : 0;
+  const width = Math.max(
+    ENTRY_MIN_WIDTH,
+    textPx(entry.label.length, isFile ? 8 : 7.6) + (isFile ? 30 : 0), // a file's name is monospace, with a language tag
+    textPx(meta.length, 6.6),
+    ...shown.map((r) => textPx(r.length, isFile ? 7 : 6.6)),
+  );
+  const height = ENTRY_HEAD + 6 + ENTRY_ROW * (1 + docRows) + 6 + shown.length * ENTRY_ROW + 6 + 2;
+  return [Math.min(Math.ceil(width), MIN_PX[1][0]), Math.min(Math.ceil(height), MIN_PX[1][1])];
 }
 /** the code level starts where 13px code is readable */
 export const CODE_K = 0.6;
@@ -259,16 +314,14 @@ function arrange(
 }
 
 const ROOT_GAP_PX = 10;
-const ROOT_COLUMNS = Math.floor((FIT_WIDTH + ROOT_GAP_PX) / (MIN_PX[1][0] + ROOT_GAP_PX));
-const ROOT_ROWS = Math.floor((FIT_HEIGHT + ROOT_GAP_PX) / (MIN_PX[1][1] + ROOT_GAP_PX));
 
-function wrapRootColumns(columns: number[][], sizes: [number, number][], zoom: number): Packed {
+function wrapRootColumns(columns: number[][], sizes: [number, number][], zoom: number, pane: Pane): Packed {
   const gap = ROOT_GAP_PX / zoom;
   const pos: [number, number][] = new Array(sizes.length);
   let left = 0, top = 0, right = 0, bottom = 0;
   for (const column of columns) {
     const width = Math.max(...column.map((index) => sizes[index][0]));
-    if (left > 0 && (left + width) * zoom > FIT_WIDTH) {
+    if (left > 0 && (left + width) * zoom > pane.width) {
       left = 0;
       top = bottom + gap;
     }
@@ -284,44 +337,48 @@ function wrapRootColumns(columns: number[][], sizes: [number, number][], zoom: n
   return { pos, Wc: right, Hm: bottom };
 }
 
-function placeRoots(entries: GeoNode[], links: Link[]) {
+/** Place the repo's top entries, each at least its floor (`mins`, in pixels) at the zoom that fits
+ * them all into the pane. */
+function placeRoots(entries: GeoNode[], mins: [number, number][], links: Link[], pane: Pane) {
   if (!entries.length) return;
-  const [minWidth, minHeight] = MIN_PX[1];
+  // how many entries the pane holds side by side and one above another, each at the largest floor
+  const columnsFit = Math.floor((pane.width + ROOT_GAP_PX) / (Math.max(...mins.map((m) => m[0])) + ROOT_GAP_PX));
+  const rowsFit = Math.floor((pane.height + ROOT_GAP_PX) / (Math.max(...mins.map((m) => m[1])) + ROOT_GAP_PX));
   const labels = entries.map((entry) => entry.label);
-  const sizesAt = (zoom: number) => entries.map((entry): [number, number] =>
-    [Math.max(entry.w, minWidth / zoom), Math.max(entry.h, minHeight / zoom)]);
+  const sizesAt = (zoom: number) => entries.map((entry, i): [number, number] =>
+    [Math.max(entry.w, mins[i][0] / zoom), Math.max(entry.h, mins[i][1] / zoom)]);
   const packRoots = (sizes: [number, number][], gap = STYLE.root.gap) =>
     arrange(sizes, labels, links, { ...STYLE.root, gap }, "skyline", 1.4);
   let sizes = sizesAt(Infinity);
   let layout = packRoots(sizes);
-  const zoom = zoomForSize(layout.Wc, layout.Hm);
-  if (sizes.some(([width, height]) => width * zoom < minWidth || height * zoom < minHeight)) {
-    if (entries.length > ROOT_COLUMNS * ROOT_ROWS) {
+  const zoom = pane.zoom(layout.Wc, layout.Hm);
+  if (sizes.some(([width, height], i) => width * zoom < mins[i][0] || height * zoom < mins[i][1])) {
+    if (entries.length > columnsFit * rowsFit) {
       sizes = sizesAt(zoom);
       layout = packRoots(sizes);
-      const fit = zoomForSize(layout.Wc, layout.Hm);
+      const fit = pane.zoom(layout.Wc, layout.Hm);
       if (fit < zoom * 0.97 && fit > zoom * 0.85) {
         sizes = sizesAt(fit);
         layout = packRoots(sizes);
       }
     } else {
-      let low = Math.min(...entries.map((entry) => Math.min(minWidth / entry.w, minHeight / entry.h)));
-      let high = Math.min(...entries.map((entry) => zoomForSize(entry.w, entry.h)));
+      let low = Math.min(...entries.map((entry, i) => Math.min(mins[i][0] / entry.w, mins[i][1] / entry.h)));
+      let high = Math.min(...entries.map((entry) => pane.zoom(entry.w, entry.h)));
       let compact = (scale: number) => packRoots(sizesAt(scale), Math.min(STYLE.root.gap, ROOT_GAP_PX / scale));
       layout = compact(low);
-      if (zoomForSize(layout.Wc, layout.Hm) < low) {
+      if (pane.zoom(layout.Wc, layout.Hm) < low) {
         const strips: number[][] = [];
         for (const column of flowColumns(entries.length, links)) {
-          for (let start = 0; start < column.length; start += ROOT_ROWS) strips.push(column.slice(start, start + ROOT_ROWS));
+          for (let start = 0; start < column.length; start += rowsFit) strips.push(column.slice(start, start + rowsFit));
         }
-        const columns = strips.length <= ROOT_COLUMNS ? strips : strips.flat().map((index) => [index]);
-        compact = (scale) => wrapRootColumns(columns, sizesAt(scale), scale);
+        const columns = strips.length <= columnsFit ? strips : strips.flat().map((index) => [index]);
+        compact = (scale) => wrapRootColumns(columns, sizesAt(scale), scale, pane);
         layout = compact(low);
       }
       while (high - low > low * 0.001) {
         const scale = (low + high) / 2;
         const candidate = compact(scale);
-        if (zoomForSize(candidate.Wc, candidate.Hm) >= scale) {
+        if (pane.zoom(candidate.Wc, candidate.Hm) >= scale) {
           low = scale;
           layout = candidate;
         } else high = scale;
@@ -339,7 +396,8 @@ function placeRoots(entries: GeoNode[], links: Link[]) {
 /* building the map                                                           */
 /* ------------------------------------------------------------------------- */
 
-export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): Geo {
+/** `view`: the map pane in pixels; only the directory level's fit depends on it. */
+export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean, view: [number, number] = DEFAULT_VIEW): Geo {
   const nodes = new Map<string, GeoNode>();
   const mk = (n: Omit<GeoNode, "x" | "y" | "w" | "h" | "children" | "rank">) => {
     const g: GeoNode = { ...n, children: [], x: 0, y: 0, w: 0, h: 0, rank: 0 };
@@ -492,7 +550,8 @@ export function buildGeo(ov: Overview, keepModule: (m: ModuleNode) => boolean): 
     if (node.kind === "file") return [MIN_PX[2][0] / K[2], MIN_PX[2][1] / K[2]];
     return [0, 0];
   });
-  placeRoots(roots.map((id) => nodes.get(id)!), linksOf("", roots));
+  const entries = roots.map((id) => nodes.get(id)!);
+  placeRoots(entries, entries.map((entry) => entryMinPx(nodes, entry)), linksOf("", roots), paneOf(view));
 
   const abs = new Map<string, [number, number, number, number]>();
   const walk = (id: string, offsetX: number, offsetY: number) => {
