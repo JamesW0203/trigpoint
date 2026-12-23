@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type AgentStatus, type AiEvidence, type AiNoteRow, type AiResult, type AiStatus } from "./api";
+import { ConsentTerms } from "./Consent";
 import { t } from "./i18n";
 
 /* AI output is always labelled as such: a purple "AI" tag, the model that wrote it, and for
@@ -139,18 +140,18 @@ export function AiBox({
   if (r.state === "consent") {
     return (
       <div className="ai-box">
-        <p className="small">{ai.what_is_sent}</p>
         {/* one consent for both: what the Q&A sends too, its user's own instructions included */}
-        <p className="small">{agent.what_is_sent}</p>
-        {ai.runtime_note && <p className="muted small">{ai.runtime_note}</p>}
-        <p className="muted small">
-          {t(
-            `和问答共用一个确认，只针对当前仓库；花费和额度算在 ${ai.backend || "agent"} 自己的账号或套餐上。`,
-            `One consent with Q&A, for this repository only; cost and quota go to ${ai.backend || "the agent"}'s own account or plan.`,
-          )}
-        </p>
+        <ConsentTerms
+          agent={agent}
+          full={[
+            ai.what_is_sent,
+            agent.what_is_sent,
+            ai.runtime_note,
+            t(`花费和额度算在 ${ai.backend || "agent"} 自己的账号或套餐上。`, `Cost and quota go to ${ai.backend || "the agent"}'s own account or plan.`),
+          ]}
+        />
         <button className="primary" onClick={() => api.consent().then(onAgent)}>
-          {t("允许发送，开始解释", "Allow sending and explain")}
+          {t("同意并开启问答和 AI 解释", "Agree and turn on Q&A and AI explanations")}
         </button>
       </div>
     );
@@ -199,14 +200,14 @@ export function AiBox({
         <div className="ai-box muted small">
           {id === r.target
             ? t("AI 没有写出这个模块的摘要。", "AI wrote no summary for this module.")
-            : t("这个符号太短，AI 没有单独写摘要；模块的摘要在模块详情里。", "This symbol is too short for its own summary; the module's summary is in the module's details.")}
+            : t("太短，没有单独的摘要。", "Too short for a summary of its own.")}
         </div>
       )}
       {id === r.target && (r.edges ?? 0) > 0 && (
         <p className="small inferred-word">
           {t(
-            `AI 在这个模块里补了 ${r.edges} 条推断边（紫色点线），放大到函数级，鼠标移到块上或选中它就能看到。`,
-            `AI added ${r.edges} inferred edges (dotted purple) in this module: zoom to the function level and hover or select a block to see them.`,
+            `AI 补了 ${r.edges} 条推断边，在函数级可以看到。`,
+            `AI added ${r.edges} inferred edges, shown at the function level.`,
           )}
         </p>
       )}

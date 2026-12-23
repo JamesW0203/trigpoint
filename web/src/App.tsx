@@ -14,7 +14,7 @@ import {
 import { dropDrafts } from "./CodeEditor";
 import { isTestModule, MapView } from "./MapView";
 import type { MapRequest } from "./mapNavigation";
-import { FilePanel, GroupPanel, ModuleSummary, SelectionPanel, SymbolPanel, tierLabel } from "./Panels";
+import { FilePanel, GroupPanel, ModuleSummary, SelectionPanel, StartPanel, SymbolPanel, tierLabel } from "./Panels";
 import { AiBox } from "./Ai";
 import { setLang, t, useLang, type Lang } from "./i18n";
 import { Explorer } from "./Explorer";
@@ -484,19 +484,19 @@ export function App() {
             />
           </ReactFlowProvider>
           <div className="legend">
-            {(["resolved", "ambiguous", "inferred"] as const).map((tier) => (
-              <span key={tier} className={`lg lg-${tier}`}>
-                <i />
-                {tierLabel(tier)}
-              </span>
-            ))}
-            <label className="toggle">
+            <span className="lg lg-resolved" title={t("静态分析确定的", "Proven by static analysis")}>
+              <i />
+              {tierLabel("resolved")}
+            </span>
+            <label className="toggle lg lg-ambiguous" title={t("按名字匹配到的多个候选，可能不准", "Matched by name to several candidates; may be wrong")}>
               <input type="checkbox" checked={showAmbiguous} onChange={(e) => setShowAmbiguous(e.target.checked)} />
-              {t("显示多候选边", "Candidate edges")}
+              <i />
+              {tierLabel("ambiguous")}
             </label>
-            <label className="toggle">
+            <label className="toggle lg lg-inferred" title={t("AI 推断的，点开节点能看到依据的代码行", "Inferred by AI; open a node to see the lines it rests on")}>
               <input type="checkbox" checked={showInferred} onChange={(e) => setShowInferred(e.target.checked)} />
-              {t("显示 AI 推断边", "AI-inferred edges")}
+              <i />
+              {tierLabel("inferred")}
             </label>
             <label className="toggle">
               <input type="checkbox" checked={hideTests} onChange={(e) => setHideTests(e.target.checked)} />
@@ -546,26 +546,7 @@ export function App() {
                     </p>
                   </div>
                 ) : (
-                  <div className="detail muted">
-                    <p>
-                      {t(
-                        "这是一张固定的地图：双指缩放（或 ⌘/Ctrl + 滚轮），过左上角比例尺的刻度时整张图一起换层级，从目录到文件、到类和函数、再到代码；块的位置和形状不变，只换里面的细节。块的大小按代码行数。勾上“固定层级”，缩放就只改比例、不换层级。",
-                        "This is one fixed map: pinch (or ⌘/Ctrl + wheel) to zoom, and when the zoom passes a mark on the scale at the top left the whole map changes level, from folders to files, to classes and functions, to code. Blocks keep their place and shape; only the detail inside changes. A block's size follows its lines of code. Tick “Lock level” to zoom without changing level.",
-                      )}
-                    </p>
-                    <p>
-                      {t(
-                        "点击块查看详情，双击进入下一级。块里放不下的内容，选中这个块后可以在块里滚动。AI 摘要只在你选中时才生成，地图本身不等它。",
-                        "Click a block for details, double-click to go a level deeper. What does not fit in a block scrolls inside it once you select the block. AI summaries are written only for what you select; the map never waits for them.",
-                      )}
-                    </p>
-                    <p>
-                      {t(
-                        "实线是静态分析确定的边；虚线是按名字匹配的多个候选，可能不准；紫色点线是 AI 推断的边，点开节点能看到它依据的代码行。",
-                        "Solid lines are edges static analysis proved; dashed lines are candidates matched by name and may be wrong; dotted purple lines are inferred by AI, and opening a node shows the lines of code they rest on.",
-                      )}
-                    </p>
-                  </div>
+                  overview && <StartPanel overview={overview} keep={(m) => !(hideTests && isTestModule(m.file))} onPick={pick} />
                 ))}
               {/* always there, only hidden: the conversation outlives a look at the details */}
               {status && (
