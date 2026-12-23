@@ -1175,7 +1175,7 @@ function TheMap({
       >
         <Background gap={24} size={1} color="var(--grid)" />
         <MapControls history={history} onStep={restore} onFitView={() => setLanding(null)} />
-        <MiniMap pannable zoomable nodeColor={(n) => (isFrame(n) ? "transparent" : "var(--minimap-node)")} />
+        <MiniMap pannable zoomable maskStrokeColor="var(--accent)" maskStrokeWidth={2} nodeColor={(n) => (isFrame(n) ? "transparent" : "var(--minimap-node)")} />
         <NodeToolbar nodeId={selIds} isVisible={multi && !menu} position={Position.Top} className="sel-bar">
           <span className="sel-count" title={t("选区内部的连线加粗高亮；和选区外相连的连线变淡", "Edges inside the selection are bold; edges leaving it fade")}>
             {t(
@@ -1303,27 +1303,21 @@ function Ladder({ K, level, lock, onPick, onLock }: { K: number[]; level: number
           <button key={i} type="button" className={level === i + 1 ? "on" : ""} title={t(...x.sub)} onClick={() => onPick(i + 1)}>
             <i>{i + 1}</i>
             <span>{t(...x.name)}</span>
-            <small>{t(...x.sub)}</small>
           </button>
         ))}
       </div>
-      <label
-        className="lock"
-        title={t(
-          "像离合器：勾上后缩放只改比例，不换层级；取消后回到当前比例对应的层级（快捷键 L）",
-          "Like a clutch: ticked, zooming changes only the scale, not the level; unticked, the level follows the scale again (key L)",
-        )}
-      >
-        <input type="checkbox" checked={lock !== null} onChange={(e) => onLock(e.target.checked)} />
-        {t("固定层级", "Lock level")}
-        <small>L</small>
-      </label>
-      <div className="cap">
-        <span>
-          {lock !== null
-            ? t("已固定：缩放只改比例，点上面的层级可以换挡", "Locked: zoom changes only the scale; click a level above to shift")
-            : t("双指缩放，过刻度整张图换层级", "Pinch to zoom; past a mark the whole map changes level")}
-        </span>
+      <div className="ladder-foot">
+        <label
+          className="lock"
+          title={t(
+            "像离合器：勾上后缩放只改比例，不换层级；取消后回到当前比例对应的层级（快捷键 L）",
+            "Like a clutch: ticked, zooming changes only the scale, not the level; unticked, the level follows the scale again (key L)",
+          )}
+        >
+          <input type="checkbox" checked={lock !== null} onChange={(e) => onLock(e.target.checked)} />
+          {t("固定层级", "Lock level")}
+          <small>L</small>
+        </label>
         <button
           type="button"
           className={`icon-btn ${pinned ? "on" : ""}`}

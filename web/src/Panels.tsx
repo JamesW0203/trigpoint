@@ -13,6 +13,7 @@ import {
   type Tier,
 } from "./api";
 import { changeLabel } from "./changes";
+import { mostUsedFiles } from "./dependents";
 import { t } from "./i18n";
 
 export const tierLabel = (tier: Tier) =>
@@ -156,7 +157,6 @@ export function ModuleSummary({ mod, onOpen, ai, change, base }: {
       <button className="primary" onClick={onOpen}>
         {t("在地图上放大到这个文件 →", "Zoom to this file on the map →")}
       </button>
-      <p className="muted small">{t("在地图上双击它，会放大到下一级，看到它的类和函数。", "Double-click it on the map to zoom a level deeper, to its classes and functions.")}</p>
     </div>
   );
 }
@@ -226,7 +226,6 @@ export function GroupPanel({ group, overview, onPick, ai }: { group: Group; over
   const subdirs = overview.groups.filter((g) => g.parent === group.id);
   const loc = mods.reduce((a, n) => a + n.loc, 0);
   const langs = [...new Set(mods.map((n) => n.lang))];
-  const biggest = [...mods].sort((a, b) => b.loc - a.loc).slice(0, 6);
   return (
     <div className="detail">
       <div className="kind">{t("目录", "Folder")}</div>
@@ -258,18 +257,68 @@ export function GroupPanel({ group, overview, onPick, ai }: { group: Group; over
       )}
       <section>
         <h4>{t("最大的文件", "Largest files")}</h4>
-        <ul className="nbrs">
-          {biggest.map((n) => (
-            <li key={n.id}>
-              <button className="link" onClick={() => onPick(n.id)} title={n.doc || n.main.join(t("、", ", "))}>
-                {n.file}
-              </button>
-              <span className="muted">{t(`${n.loc} 行`, `${n.loc} lines`)}</span>
-            </li>
-          ))}
-        </ul>
+        <FileList rows={largestFiles(mods, 6)} onPick={onPick} />
       </section>
     </div>
+  );
+}
+
+/** Nothing selected: where to start reading, and how to work the map, folded. */
+export function StartPanel({ overview, keep, onPick }: { overview: Overview; keep: (file: ModuleNode) => boolean; onPick: (id: string) => void }) {
+  const used = mostUsedFiles(overview, keep).slice(0, 6);
+  return (
+    <div className="detail start">
+      {used.length > 0 && (
+        <section>
+          <h4>{t("被用得最多的文件", "Most used files")}</h4>
+          <FileList rows={used.map(({ file, users }) => ({ file, note: t(`${users} 个文件在用`, `used by ${users}`) }))} onPick={onPick} />
+        </section>
+      )}
+      <section>
+        <h4>{t("最大的文件", "Largest files")}</h4>
+        <FileList rows={largestFiles(overview.nodes.filter(keep), 6)} onPick={onPick} />
+      </section>
+      <details className="fold">
+        <summary>{t("操作方法", "Controls")}</summary>
+        <dl className="keys">
+          {[
+            [t("双指捏合，⌘/Ctrl 滚轮", "Pinch, ⌘/Ctrl wheel"), t("缩放，过刻度换一级", "zoom; past a mark, change level")],
+            [t("单击", "Click"), t("看详情", "details")],
+            [t("双击", "Double-click"), t("进入下一级", "go a level deeper")],
+            [t("在选中的块上滚动", "Scroll over a selected block"), t("看块里放不下的内容", "see what does not fit in it")],
+            [t("拖动空白处", "Drag empty space"), t("框选", "select a box")],
+            [t("⇧ 单击", "⇧ click"), t("加入或移出选区", "add to or remove from the selection")],
+            [t("拖动选中的块", "Drag selected blocks"), t("一起移动", "move them together")],
+            [t("右键", "Right-click"), t("更多操作", "more actions")],
+            ["L", t("固定层级", "lock the level")],
+            ["Esc", t("清空选区", "clear the selection")],
+          ].map(([key, action]) => (
+            <Fragment key={key}>
+              <dt>{key}</dt>
+              <dd>{action}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      </details>
+    </div>
+  );
+}
+
+const largestFiles = (files: ModuleNode[], count: number) =>
+  [...files].sort((a, b) => b.loc - a.loc).slice(0, count).map((file) => ({ file, note: t(`${file.loc} 行`, `${file.loc} lines`) }));
+
+function FileList({ rows, onPick }: { rows: { file: ModuleNode; note: string }[]; onPick: (id: string) => void }) {
+  return (
+    <ul className="nbrs">
+      {rows.map(({ file, note }) => (
+        <li key={file.id}>
+          <button className="link" onClick={() => onPick(file.id)} title={file.doc || file.main.join(t("、", ", "))}>
+            {file.file}
+          </button>
+          <span className="muted">{note}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -290,12 +339,6 @@ export function SelectionPanel({ ids, onPick, onAsk }: { ids: string[]; onPick: 
       <button className="primary" onClick={onAsk}>
         {t("问 AI 这几个是什么关系", "Ask AI how these are related")}
       </button>
-      <p className="muted small">
-        {t(
-          "地图上选区内部的连线加粗高亮，和选区外相连的连线变淡。按住选中的任意一块拖动，整组一起移动；右键有缩放到选区、复制路径和放回原处。⇧ 点击加入或移出，Esc 清空。",
-          "On the map, edges inside the selection are drawn bold and edges leaving it fade. Drag any selected block to move the whole group; right-click to zoom to the selection, copy paths or put blocks back. ⇧-click adds or removes, Esc clears.",
-        )}
-      </p>
     </div>
   );
 }

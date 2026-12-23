@@ -7,6 +7,7 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AgentPicker } from "./AgentPicker";
 import { api, type AgentEvent, type AgentStatus, type ChatInfo, type Flow, type FlowHop, type SavedChat } from "./api";
+import { ConsentTerms } from "./Consent";
 import { t } from "./i18n";
 import { ArrowDown, ArrowUp, Check, Chevron, Copy, History, Pencil, Plus, StopSquare, ToolDot, Trash } from "./Icons";
 
@@ -721,18 +722,17 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
       <>
         <div className="picker-bar">{picker}</div>
         <div className="detail">
-          <h3>{t("使用问答前请确认", "Before you use Q&A")}</h3>
-          <p>{status.what_is_sent}</p>
-          <p className="muted">{status.runtime_note}</p>
-          <p className="muted">
-            agent{t("：", ": ")}
-            {status.backend_label}
-            {status.runtime.pi_version ? ` ${status.runtime.pi_version}` : ""}
-            {status.runtime.source === "local" ? t("（本机）", " (local)") : ""} · {t("模型", "model")} {status.model}.{" "}
-            {t("这个确认只针对当前仓库，记录在 ~/.trigpoint/config.json。", "This consent is for this repository only and is kept in ~/.trigpoint/config.json.")}
-          </p>
+          <h3>{t("开启问答和 AI 解释", "Turn on Q&A and AI explanations")}</h3>
+          <ConsentTerms
+            agent={status}
+            full={[
+              status.what_is_sent,
+              status.runtime_note,
+              `agent${t("：", ": ")}${status.backend_label}${status.runtime.pi_version ? ` ${status.runtime.pi_version}` : ""}${status.runtime.source === "local" ? t("（本机）", " (local)") : ""} · ${t("模型", "model")} ${status.model}`,
+            ]}
+          />
           <button className="primary" onClick={() => api.consent().then(onStatus)}>
-            {t("我知道了，开启问答和 AI 解释", "Got it, turn on Q&A and AI explanations")}
+            {t("同意并开启", "Agree and turn on")}
           </button>
         </div>
       </>
@@ -821,12 +821,6 @@ function Conversation({ status, hidden, focus, draft, onDraftUsed, onStatus, lin
         {turns.length === 0 ? (
           <div className="chat-empty">
             <h3>{t("问问这个仓库", "Ask about this repository")}</h3>
-            <p className="muted">
-              {t(
-                `${status.backend_label} 会读代码来回答，读过的每一处都按顺序列在回答里。回答里的名字可以点，点了在地图上定位。`,
-                `${status.backend_label} reads the code to answer, and lists every place it read, in order. Names in the answer are links to the map.`,
-              )}
-            </p>
             <div className="suggestions">
               {suggestions.map((s) => (
                 <button key={s} onClick={() => send(s)}>
