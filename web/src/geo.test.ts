@@ -326,6 +326,33 @@ describe("buildGeo", () => {
     });
   });
 
+  it("splits the flow's columns when keeping them would push entries below their floor", () => {
+    const graph = topLevelFiles();
+    // five callers of three files each: ten columns, twice what the pane holds side by side
+    const callers = Array.from({ length: 5 }, (_, index) => `hub${index}`);
+    graph.edges = callers.flatMap((caller, index) => [0, 1, 2].map((leaf) => resolvedEdge(caller, `leaf${index}${leaf}`)));
+    graph.nodes = [...callers, ...graph.edges.map((edge) => edge.target)].map((id) => mod(id, `${id}.py`, null, 30));
+    const map = buildGeo(graph, () => true);
+    const zoom = fitZoom(map.roots.map((id) => map.abs.get(id)!));
+    for (const id of map.roots) {
+      const [, , width, height] = map.abs.get(id)!;
+      const [minWidth, minHeight] = entryMinPx(map.nodes, map.nodes.get(id)!);
+      expect(width * zoom).toBeGreaterThanOrEqual(minWidth - 0.5);
+      expect(height * zoom).toBeGreaterThanOrEqual(minHeight - 0.5);
+    }
+  });
+
+  it("keeps a large folder prominent among more files than the pane has room for", () => {
+    const graph = topLevelFiles();
+    graph.groups = [{ id: "pkg:src", label: "src", full: "src", parent: null }];
+    graph.nodes = [
+      ...Array.from({ length: 25 }, (_, index) => mod(`src.f${index}`, `src/f${index}.py`, "pkg:src", 300)),
+      ...Array.from({ length: 26 }, (_, index) => mod(`file${index}`, `file${index}.py`, null, 30)),
+    ];
+    const map = buildGeo(graph, () => true);
+    expect(map.abs.get("pkg:src")![2]).toBeGreaterThan(2 * map.abs.get("file0")![2]);
+  });
+
   it("drops hidden files and the directories they leave empty", () => {
     const g = buildGeo(overview(), (m) => !m.file.startsWith("tests/"));
     expect(g.nodes.has("pkg:tests")).toBe(false);
