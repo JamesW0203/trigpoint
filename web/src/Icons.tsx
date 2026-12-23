@@ -74,16 +74,6 @@ export const ArrowDown = () => (
     <path d="M8 3v10M3.5 8.5 8 13l4.5-4.5" />
   </Icon>
 );
-/** a pushpin: filled when the panel is pinned open */
-export const Pin = ({ on }: { on: boolean }) => (
-  <Icon size={14}>
-    <path
-      d="M9.5 2.5 13.5 6.5 11 7.5 8.5 10l.5 3-6-6 3 .5L8.5 5z"
-      fill={on ? "currentColor" : "none"}
-    />
-    <path d="M2.5 13.5 5.5 10.5" />
-  </Icon>
-);
 /** a window with its left (or right) column shaded: that sidebar is pinned when shaded */
 export const Sidebar = ({ side, on }: { side: "left" | "right"; on: boolean }) => (
   <Icon>

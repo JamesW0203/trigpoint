@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Background,
@@ -24,14 +25,12 @@ import { mapChanges } from "./changes";
 import { highlight } from "./highlight";
 import { CODE_PAD, landingIn, placeLinks, type Def, type LinkSpot } from "./links";
 import {
-  CHAT_ZOOM, chatLanding, codeCenter, initialHistory, landingAtZoom, mapShortcut, moveEndAction, recordView, startMove, stepView,
+  blocksAtLevel, centerOnBlock, CHAT_ZOOM, chatLanding, codeCenter, initialHistory, landingAtZoom, mapShortcut, moveEndAction, recordView, startMove, stepView,
   type Landing, type MapRequest, type MovePhase, type ViewHistory,
 } from "./mapNavigation";
 import { t, useLang } from "./i18n";
-import { appId, buildGeo, flowMarks, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
-import { useAutoHide, usePinned } from "./Dock";
+import { appId, buildGeo, flowMarks, CARD_HEAD, CODE_K, levelEdges, isItem, itemRank, LEVELS, levelFor, LINE, MAX_LEVEL, MAX_ZOOM, scalePosition, shownAs, styleOf, TOP, type Geo, type GeoNode } from "./geo";
 import { CodeEditor, EditContext, EditStatus, useCodeEdit, type EditRequest } from "./CodeEditor";
-import { Pin } from "./Icons";
 
 const TEST_PARTS = new Set(["tests", "test", "__tests__", "spec", "__mocks__", "conftest", "e2e"]);
 /** Judge by file path, not id: a Python id drops directories that are not packages
@@ -459,6 +458,8 @@ interface Props {
   /** the steps of a flow from the Q&A, in order: numbered on their blocks while the selection is
    * only blocks that hold its steps */
   flow: string[] | null;
+  /** the bar under the map that holds its controls, so nothing covers the map */
+  controlsBar: HTMLElement | null;
   onSelect: (ids: string[]) => void;
   /** ask the AI about these blocks (switches to the Q&A panel) */
   onAsk: (ids: string[]) => void;
@@ -560,7 +561,7 @@ export function MapView(props: Props) {
 }
 
 function TheMap({
-  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, flow, onSelect: appSelect, onAsk: appAsk, onEdited,
+  geo, overview, showAmbiguous, showInferred, selection: appSelection, storeKey, aiNotes, flyTo, flow, controlsBar, onSelect: appSelect, onAsk: appAsk, onEdited,
 }: Props & { geo: Geo; overview: Overview }) {
   const lang = useLang();
   const onSelect = useCallback((ids: string[]) => appSelect(ids.map(appId)), [appSelect]);
@@ -860,18 +861,24 @@ function TheMap({
     },
     [geo, offsets],
   );
+  // the map's own bounds: nodes off screen are never measured (only visible ones render)
+  const bounds = useMemo(() => {
+    const rs = geo.roots.map((id) => absOf(id)!);
+    const x = Math.min(...rs.map((r) => r[0])), y = Math.min(...rs.map((r) => r[1]));
+    return {
+      x, y,
+      width: Math.max(...rs.map((r) => r[0] + r[2])) - x,
+      height: Math.max(...rs.map((r) => r[1] + r[3])) - y,
+    };
+  }, [geo, absOf]);
+  const wholeMapShown = useStore(
+    useCallback(({ transform: [x, y, zoom], width, height }) =>
+      bounds.x * zoom + x >= 0 && bounds.y * zoom + y >= 0 &&
+      (bounds.x + bounds.width) * zoom + x <= width && (bounds.y + bounds.height) * zoom + y <= height, [bounds]),
+  );
   // ---- fit the whole map once, when it first appears ------------------------
   // (not when a search result was picked while the map loaded: then the map flies there)
-  // fit to the map's own bounds: nodes off screen are never measured (only visible ones render)
-  const fitAll = useCallback(
-    (duration = 0) => {
-      const rs = geo.roots.map((id) => absOf(id)!);
-      const x = Math.min(...rs.map((r) => r[0])), y = Math.min(...rs.map((r) => r[1]));
-      const w = Math.max(...rs.map((r) => r[0] + r[2])) - x, h = Math.max(...rs.map((r) => r[1] + r[3])) - y;
-      return rf.fitBounds({ x, y, width: w, height: h }, { padding: 0.04, duration });
-    },
-    [geo, rf, absOf],
-  );
+  const fitAll = useCallback((duration = 0) => rf.fitBounds(bounds, { padding: 0.04, duration }), [rf, bounds]);
   useEffect(() => {
     if (placed) return;
     if (!flyTo) {
@@ -910,17 +917,26 @@ function TheMap({
     },
     [absOf, geo, rf, beginOverviewJump],
   );
+  /** Zoom to where this level starts, onto a block: one of the selection if it is on screen, else
+   * the one nearest the middle. */
   const zoomToLevel = useCallback(
     (l: number) => {
       beginOverviewJump();
       if (l === 1) return fitAll(400);
-      const { transform } = store.getState();
-      const el = wrap.current;
-      const cx = ((el?.clientWidth ?? 800) / 2 - transform[0]) / transform[2];
-      const cy = ((el?.clientHeight ?? 600) / 2 - transform[1]) / transform[2];
-      rf.setCenter(cx, cy, { zoom: Math.min(geo.K[l] * 1.12, MAX_ZOOM), duration: 400 });
+      const { transform: [tx, ty, from], width, height } = store.getState();
+      const zoom = Math.min(geo.K[l] * 1.12, MAX_ZOOM);
+      const left = -tx / from, top = -ty / from, right = (width - tx) / from, bottom = (height - ty) / from;
+      const boxesOf = (ids: string[]) => ids.map((id) => absOf(id)!);
+      const selected = boxesOf(blocksAtLevel(geo, l, selection.map((id) => geo.blockOf(id) ?? id)))
+        .filter(([x, y, w, h]) => x < right && x + w > left && y < bottom && y + h > top);
+      const center = centerOnBlock(
+        selected.length ? selected : boxesOf(blocksAtLevel(geo, l)),
+        { x: (left + right) / 2, y: (top + bottom) / 2 },
+        { width: width / zoom, height: height / zoom },
+      );
+      rf.setCenter(center.x, center.y, { zoom, duration: 400 });
     },
-    [rf, store, geo, fitAll, beginOverviewJump],
+    [rf, store, geo, absOf, selection, fitAll, beginOverviewJump],
   );
 
   // ---- actions on a selection ---------------------------------------------
@@ -1117,6 +1133,7 @@ function TheMap({
   );
 
   return (
+    <>
     <div ref={wrap} className={`tp-map lv-${level} ${fading ? "fading" : ""}`} style={{ "--code-tab": `${CARD_HEAD * CODE_K}px` } as CSSProperties}>
       <CodeNav.Provider value={nav}>
       <EditContext.Provider value={edit}>
@@ -1174,8 +1191,9 @@ function TheMap({
         proOptions={{ hideAttribution: true }}
       >
         <Background gap={24} size={1} color="var(--grid)" />
-        <MapControls history={history} onStep={restore} onFitView={() => setLanding(null)} />
-        <MiniMap pannable zoomable maskStrokeColor="var(--accent)" maskStrokeWidth={2} nodeColor={(n) => (isFrame(n) ? "transparent" : "var(--minimap-node)")} />
+        {!wholeMapShown && (
+          <MiniMap pannable zoomable maskStrokeColor="var(--accent)" maskStrokeWidth={2} nodeColor={(n) => (isFrame(n) ? "transparent" : "var(--minimap-node)")} />
+        )}
         <NodeToolbar nodeId={selIds} isVisible={multi && !menu} position={Position.Top} className="sel-bar">
           <span className="sel-count" title={t("选区内部的连线加粗高亮；和选区外相连的连线变淡", "Edges inside the selection are bold; edges leaving it fade")}>
             {t(
@@ -1191,13 +1209,6 @@ function TheMap({
       </ReactFlow>
       </EditContext.Provider>
       </CodeNav.Provider>
-      <Ladder
-        K={geo.K}
-        level={level}
-        lock={lock}
-        onPick={(l) => (lock === null ? zoomToLevel(l) : setLock(l))}
-        onLock={(on) => setLock(on ? level : null)}
-      />
       {menu && (
         <div
           className="ctx-menu"
@@ -1249,6 +1260,20 @@ function TheMap({
       )}
       {toast && <div className="map-toast">{toast}</div>}
     </div>
+    {controlsBar && createPortal(
+      <>
+        <MapControls history={history} onStep={restore} onFitView={() => setLanding(null)} />
+        <Scale
+          K={geo.K}
+          level={level}
+          lock={lock}
+          onPick={(l) => (lock === null ? zoomToLevel(l) : setLock(l))}
+          onLock={(on) => setLock(on ? level : null)}
+        />
+      </>,
+      controlsBar,
+    )}
+    </>
   );
 }
 
@@ -1258,7 +1283,7 @@ export function MapControls({ history, onStep, onFitView }: {
   onFitView?: () => void;
 }) {
   return (
-    <Controls showInteractive={false} onFitView={onFitView}>
+    <Controls orientation="horizontal" showInteractive={false} onFitView={onFitView}>
       {(["back", "forward"] as const).map((direction) => {
         const back = direction === "back";
         const label = back ? t("后退", "Back") : t("前进", "Forward");
@@ -1275,63 +1300,31 @@ export function MapControls({ history, onStep, onFitView }: {
   );
 }
 
-/** The scale: a log track from the whole map to the nearest zoom; its marks are where the whole
- * map switches level. Click a level to zoom there. */
-function Ladder({ K, level, lock, onPick, onLock }: { K: number[]; level: number; lock: number | null; onPick: (l: number) => void; onLock: (on: boolean) => void }) {
+/** The scale: where the zoom is, and the marks where the whole map switches level. Click a level to
+ * zoom there. */
+function Scale({ K, level, lock, onPick, onLock }: { K: number[]; level: number; lock: number | null; onPick: (l: number) => void; onLock: (on: boolean) => void }) {
   const zoom = useStore((s) => s.transform[2]);
-  const lo = Math.log(Math.min(K[2] / 4, zoom));
-  const hi = Math.log(MAX_ZOOM);
-  const pos = (k: number) => Math.max(0, Math.min(1, (Math.log(k) - lo) / (hi - lo)));
-  // tucked: only the track and the level numbers, the whole panel while the mouse is on it
-  const [pinned, setPinned] = usePinned("scale");
-  const { open, handlers } = useAutoHide(!pinned);
-  const mini = !pinned && !open;
   return (
-    <div
-      className={`ladder ${lock !== null ? "locked" : ""} ${mini ? "mini" : ""}`}
-      aria-label={t("比例尺和层级", "Scale and level")}
-      {...handlers}
-    >
-      <div className="track">
-        {K.slice(2).map((k, i) => (
-          <div key={i} className="tick" style={{ top: `${pos(k) * 100}%` }} />
-        ))}
-        <div className="knob" style={{ top: `${pos(zoom) * 100}%` }} />
-      </div>
-      <div className="lv">
+    <>
+      <div className="scale" role="group" aria-label={t("比例尺和层级", "Scale and level")}>
         {LEVELS.map((x, i) => (
           <button key={i} type="button" className={level === i + 1 ? "on" : ""} title={t(...x.sub)} onClick={() => onPick(i + 1)}>
-            <i>{i + 1}</i>
-            <span>{t(...x.name)}</span>
+            {t(...x.name)}
           </button>
         ))}
+        <i className="scale-knob" style={{ left: `${scalePosition(K, zoom) * 100}%` }} />
       </div>
-      <div className="ladder-foot">
-        <label
-          className="lock"
-          title={t(
-            "像离合器：勾上后缩放只改比例，不换层级；取消后回到当前比例对应的层级（快捷键 L）",
-            "Like a clutch: ticked, zooming changes only the scale, not the level; unticked, the level follows the scale again (key L)",
-          )}
-        >
-          <input type="checkbox" checked={lock !== null} onChange={(e) => onLock(e.target.checked)} />
-          {t("固定层级", "Lock level")}
-          <small>L</small>
-        </label>
-        <button
-          type="button"
-          className={`icon-btn ${pinned ? "on" : ""}`}
-          aria-pressed={pinned}
-          title={
-            pinned
-              ? t("收成一根刻度条，鼠标移上来时展开", "Tuck it into a slim scale that opens when the mouse is on it")
-              : t("一直展开", "Keep it open")
-          }
-          onClick={() => setPinned(!pinned)}
-        >
-          <Pin on={pinned} />
-        </button>
-      </div>
-    </div>
+      <label
+        className="lock"
+        title={t(
+          "像离合器：勾上后缩放只改比例，不换层级；取消后回到当前比例对应的层级（快捷键 L）",
+          "Like a clutch: ticked, zooming changes only the scale, not the level; unticked, the level follows the scale again (key L)",
+        )}
+      >
+        <input type="checkbox" checked={lock !== null} onChange={(e) => onLock(e.target.checked)} />
+        {t("固定层级", "Lock level")}
+        <small>L</small>
+      </label>
+    </>
   );
 }

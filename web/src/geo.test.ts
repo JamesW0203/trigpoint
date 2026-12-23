@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ModuleNode, Overview, SymbolRow } from "./api";
-import { chatLanding, codeCenter } from "./mapNavigation";
+import { blocksAtLevel, centerOnBlock, chatLanding, codeCenter } from "./mapNavigation";
 import { landingIn } from "./links";
-import { appId, buildGeo, DEFAULT_VIEW, entryMinPx, flowMarks, fitZoom, HYST, MIN_PX, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, shownAs, TOP } from "./geo";
+import { appId, buildGeo, DEFAULT_VIEW, entryMinPx, flowMarks, fitZoom, HYST, MIN_PX, isItem, levelEdges, levelFor, MAX_LEVEL, MAX_ZOOM, scalePosition, shownAs, TOP } from "./geo";
 
 const mod = (id: string, file: string, group: string | null, loc: number): ModuleNode => ({
   id, label: id.split(".").pop()!, group, file, loc, doc: "", main: [], classes: 0, functions: 0,
@@ -432,6 +432,38 @@ describe("levelEdges", () => {
     const g = buildGeo(o, () => true);
     expect(pairs(levelEdges(g, o, 3, (id) => g.nodes.has(id), true, true))).toEqual({ [`app${TOP}>app.models.helper`]: "resolved" });
     expect(shownAs(g, "app" + TOP, 2)).toBe("app");
+  });
+});
+
+describe("going to a level", () => {
+  const geo = buildGeo(overview(), () => true);
+
+  it("gives every level an equal part of the scale, and never leaves the scale", () => {
+    for (let level = 2; level <= MAX_LEVEL; level++) expect(scalePosition(geo.K, geo.K[level])).toBeCloseTo((level - 1) / MAX_LEVEL);
+    const middle = Math.sqrt(geo.K[2] * geo.K[3]);
+    expect(scalePosition(geo.K, middle)).toBeCloseTo(1.5 / MAX_LEVEL);
+    expect(scalePosition(geo.K, geo.K[2] / 1000)).toBe(0);
+    expect(scalePosition(geo.K, MAX_ZOOM)).toBe(1);
+  });
+
+  it("picks the selection's blocks at that level, whether they are inside it or it is inside them", () => {
+    expect(blocksAtLevel(geo, 2).sort()).toEqual(["app", "app.api.views", "app.models", "tests.test_models"]);
+    expect(blocksAtLevel(geo, 2, ["pkg:app/api"])).toEqual(["app.api.views"]);
+    expect(blocksAtLevel(geo, 4, ["app.models"]).sort()).toEqual(["app.models.Order", "app.models.helper"]);
+    expect(blocksAtLevel(geo, 2, ["app.models.helper"])).toEqual(["app.models"]);
+    expect(blocksAtLevel(geo, 3, [])).toEqual([]);
+  });
+
+  it("stays where it is on a block, and goes to the nearest block from an empty spot", () => {
+    const blocks = [[0, 0, 100, 40], [300, 0, 100, 4000], [900, 0, 5000, 40]] as const;
+    const view = { width: 200, height: 100 };
+    const land = (x: number, y: number) => centerOnBlock([...blocks], { x, y }, view);
+    expect(land(350, 2000)).toEqual({ x: 350, y: 2000 });
+    expect(land(120, 60)).toEqual({ x: 50, y: 20 });
+    // bigger than the view: its top, or its left end, just inside the edge
+    expect(land(290, 3000)).toEqual({ x: 350, y: 45 });
+    expect(land(880, 500)).toEqual({ x: 990, y: 20 });
+    expect(centerOnBlock([], { x: 7, y: 8 }, view)).toEqual({ x: 7, y: 8 });
   });
 });
 

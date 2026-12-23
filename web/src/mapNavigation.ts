@@ -1,6 +1,6 @@
 import type { Viewport } from "@xyflow/react";
 import type { SymbolRow } from "./api";
-import { HYST, TOP, type Geo } from "./geo";
+import { HYST, isItem, itemRank, shownAs, TOP, type Geo } from "./geo";
 import { landingIn } from "./links";
 
 export interface MapRequest {
@@ -106,6 +106,37 @@ export function codeCenter(
   const at = landingIn(Math.max(0, Math.min(line, end) - start), height, end - start + 1);
   const x = left + Math.min(width / 2, (viewportWidth / 2 - 40) / zoom);
   return { x, y: top + at.y, zoom };
+}
+
+type Box = readonly [left: number, top: number, width: number, height: number];
+
+/** The blocks drawn at a level; with `within`, only those that show one of these nodes or lie inside one. */
+export function blocksAtLevel(geo: Geo, level: number, within?: string[]): string[] {
+  const blocks = [...geo.nodes.values()].filter((node) => isItem(node, itemRank(level))).map((node) => node.id);
+  if (!within) return blocks;
+  const wanted = new Set(within.map((id) => shownAs(geo, id, level) ?? id));
+  return blocks.filter((block) => {
+    for (let id: string | null = block; id; id = geo.nodes.get(id)?.parent ?? null) if (wanted.has(id)) return true;
+    return false;
+  });
+}
+
+/** Where to centre a view of this size (in map units) so that it shows a block: where it is centred
+ * now if a block is there, else on the nearest block, or on its top left part if it is bigger than the view. */
+export function centerOnBlock(blocks: Box[], center: { x: number; y: number }, view: { width: number; height: number }) {
+  let nearest: Box | undefined;
+  let shortest = Infinity;
+  for (const block of blocks) {
+    const [left, top, width, height] = block;
+    const distance = Math.hypot(
+      Math.max(left - center.x, 0, center.x - left - width),
+      Math.max(top - center.y, 0, center.y - top - height),
+    );
+    if (distance < shortest) [nearest, shortest] = [block, distance];
+  }
+  if (!nearest || shortest === 0) return center;
+  const [left, top, width, height] = nearest;
+  return { x: left + Math.min(width / 2, view.width * 0.45), y: top + Math.min(height / 2, view.height * 0.45) };
 }
 
 export function mapShortcut(event: Pick<KeyboardEvent, "key"> & Partial<KeyboardEvent>) {

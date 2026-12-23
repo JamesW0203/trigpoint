@@ -63,6 +63,7 @@ export function App() {
   const [asked, setAsked] = useState(0); // the map asked a question: a tucked right panel slides out for it
   const [leftPinned, setLeftPinned] = usePinned("files");
   const [rightPinned, setRightPinned] = usePinned("side");
+  const [controlsBar, setControlsBar] = useState<HTMLElement | null>(null); // under the map: MapView draws its controls there
   const [tab, setTab] = useState<Tab>("detail");
   const [hideTests, setHideTests] = useState(true);
   const [showAmbiguous, setShowAmbiguous] = useState(false);
@@ -478,31 +479,12 @@ export function App() {
               aiNotes={aiNotes}
               flyTo={flyTo}
               flow={flow}
+              controlsBar={controlsBar}
               onSelect={setSelection}
               onAsk={ask}
               onEdited={edited}
             />
           </ReactFlowProvider>
-          <div className="legend">
-            <span className="lg lg-resolved" title={t("静态分析确定的", "Proven by static analysis")}>
-              <i />
-              {tierLabel("resolved")}
-            </span>
-            <label className="toggle lg lg-ambiguous" title={t("按名字匹配到的多个候选，可能不准", "Matched by name to several candidates; may be wrong")}>
-              <input type="checkbox" checked={showAmbiguous} onChange={(e) => setShowAmbiguous(e.target.checked)} />
-              <i />
-              {tierLabel("ambiguous")}
-            </label>
-            <label className="toggle lg lg-inferred" title={t("AI 推断的，点开节点能看到依据的代码行", "Inferred by AI; open a node to see the lines it rests on")}>
-              <input type="checkbox" checked={showInferred} onChange={(e) => setShowInferred(e.target.checked)} />
-              <i />
-              {tierLabel("inferred")}
-            </label>
-            <label className="toggle">
-              <input type="checkbox" checked={hideTests} onChange={(e) => setHideTests(e.target.checked)} />
-              {t("隐藏测试", "Hide tests")}
-            </label>
-          </div>
         </div>
 
         <Dock side="right" name="side" label={t("详情和问答栏", "Details and Ask sidebar")} range={SIDE_WIDTH} pinned={rightPinned} reveal={asked}>
@@ -564,6 +546,30 @@ export function App() {
           </aside>
         </Dock>
       </main>
+
+      <footer className="map-bar">
+        <div className="map-controls" ref={setControlsBar} />
+        <div className="legend">
+          <span className="lg lg-resolved" title={t("静态分析确定的", "Proven by static analysis")}>
+            <i />
+            {tierLabel("resolved")}
+          </span>
+          <label className="toggle lg lg-ambiguous" title={t("按名字匹配到的多个候选，可能不准", "Matched by name to several candidates; may be wrong")}>
+            <input type="checkbox" checked={showAmbiguous} onChange={(e) => setShowAmbiguous(e.target.checked)} />
+            <i />
+            {tierLabel("ambiguous")}
+          </label>
+          <label className="toggle lg lg-inferred" title={t("AI 推断的，点开节点能看到依据的代码行", "Inferred by AI; open a node to see the lines it rests on")}>
+            <input type="checkbox" checked={showInferred} onChange={(e) => setShowInferred(e.target.checked)} />
+            <i />
+            {tierLabel("inferred")}
+          </label>
+          <label className="toggle">
+            <input type="checkbox" checked={hideTests} onChange={(e) => setHideTests(e.target.checked)} />
+            {t("隐藏测试", "Hide tests")}
+          </label>
+        </div>
+      </footer>
     </div>
   );
 }
