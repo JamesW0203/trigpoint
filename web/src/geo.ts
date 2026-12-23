@@ -584,6 +584,16 @@ export function levelFor(K: number[], k: number, current: number): number {
   return l;
 }
 
+/** Where a zoom sits on the scale, from 0 to 1: every level takes an equal part of it, and inside
+ * its part the position follows the logarithm of the zoom. */
+export function scalePosition(K: number[], zoom: number): number {
+  const marks = [K[2] / 4, ...K.slice(2, MAX_LEVEL + 1), MAX_ZOOM]; // where each level starts, and the end
+  let part = 0;
+  while (part < MAX_LEVEL - 1 && zoom >= marks[part + 1]) part++;
+  const within = Math.log(zoom / marks[part]) / Math.log(marks[part + 1] / marks[part]);
+  return (part + Math.max(0, Math.min(1, within))) / MAX_LEVEL;
+}
+
 /** Which rank is drawn as solid blocks at a level (the code level draws the blocks' code). */
 export const itemRank = (level: number) => Math.min(level, 3);
 
