@@ -528,27 +528,26 @@ const FADE_MS = 360;
 
 export function MapView(props: Props) {
   const { overview, hideTests } = props;
-  // The pane's size when the map is built: the directory level is fitted into it, so a top entry's
-  // floor is the size it shows at on this screen. Resizing the pane later does not move the map.
+  // The pane's size when the first map is there to build: the directory level is fitted into it, so a
+  // top entry's floor is the size it shows at on this screen. It is measured once: neither resizing
+  // the pane nor reloading the map after that moves the blocks.
   const paneRef = useRef<HTMLDivElement>(null);
   const [pane, setPane] = useState<[number, number] | null>(null);
-  const seen = useRef<[number, number] | null>(null);
+  const hasOverview = overview !== null;
   useLayoutEffect(() => {
     const el = paneRef.current;
-    if (!el) return;
+    if (!el || !hasOverview || pane) return;
     const measure = () => {
-      if (!el.clientWidth || !el.clientHeight) return;
-      seen.current = [el.clientWidth, el.clientHeight];
-      setPane((p) => p ?? seen.current);
+      if (el.clientWidth && el.clientHeight) setPane([el.clientWidth, el.clientHeight]);
     };
     measure();
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(measure); // a pane without a size yet is measured once it has one
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [hasOverview, pane]);
   // the geometry depends on the code only (and on hiding tests), never on zoom, selection or AI notes
   const geo = useMemo(
-    () => (overview && pane ? buildGeo(overview, (m: ModuleNode) => !(hideTests && isTestModule(m.file)), seen.current ?? pane) : null),
+    () => (overview && pane ? buildGeo(overview, (m: ModuleNode) => !(hideTests && isTestModule(m.file)), pane) : null),
     [overview, hideTests, pane],
   );
   return (
