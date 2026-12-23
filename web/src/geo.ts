@@ -337,59 +337,70 @@ function wrapRootColumns(columns: number[][], sizes: [number, number][], zoom: n
   return { pos, Wc: right, Hm: bottom };
 }
 
+/** The top entries' flow columns for `wrapRootColumns`, each cut to the rows the pane holds. If that
+ * makes more columns than fit side by side, every entry becomes its own column and wraps alone. */
+function rootColumnsForWrapping(count: number, links: Link[], columnsFit: number, rowsFit: number): number[][] {
+  const columns: number[][] = [];
+  for (const column of flowColumns(count, links)) {
+    for (let start = 0; start < column.length; start += rowsFit) columns.push(column.slice(start, start + rowsFit));
+  }
+  return columns.length <= columnsFit ? columns : columns.flat().map((index) => [index]);
+}
+
+/** The largest zoom, to 0.1%, at which `fits` holds, given that it holds at `low`. */
+function largestZoom(low: number, high: number, fits: (zoom: number) => boolean): number {
+  while (high - low > low * 0.001) {
+    const middle = (low + high) / 2;
+    if (fits(middle)) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
 /** Place the repo's top entries, each at least its floor (`mins`, in pixels) at the zoom that fits
  * them all into the pane. */
 function placeRoots(entries: GeoNode[], mins: [number, number][], links: Link[], pane: Pane) {
   if (!entries.length) return;
-  // how many entries the pane holds side by side and one above another, each at the largest floor
-  const columnsFit = Math.floor((pane.width + ROOT_GAP_PX) / (Math.max(...mins.map((m) => m[0])) + ROOT_GAP_PX));
-  const rowsFit = Math.floor((pane.height + ROOT_GAP_PX) / (Math.max(...mins.map((m) => m[1])) + ROOT_GAP_PX));
   const labels = entries.map((entry) => entry.label);
   const sizesAt = (zoom: number) => entries.map((entry, i): [number, number] =>
     [Math.max(entry.w, mins[i][0] / zoom), Math.max(entry.h, mins[i][1] / zoom)]);
   const packRoots = (sizes: [number, number][], gap = STYLE.root.gap) =>
     arrange(sizes, labels, links, { ...STYLE.root, gap }, "skyline", 1.4);
-  let sizes = sizesAt(Infinity);
-  let layout = packRoots(sizes);
-  const zoom = pane.zoom(layout.Wc, layout.Hm);
-  if (sizes.some(([width, height], i) => width * zoom < mins[i][0] || height * zoom < mins[i][1])) {
-    if (entries.length > columnsFit * rowsFit) {
-      sizes = sizesAt(zoom);
-      layout = packRoots(sizes);
-      const fit = pane.zoom(layout.Wc, layout.Hm);
-      if (fit < zoom * 0.97 && fit > zoom * 0.85) {
-        sizes = sizesAt(fit);
-        layout = packRoots(sizes);
-      }
-    } else {
-      let low = Math.min(...entries.map((entry, i) => Math.min(mins[i][0] / entry.w, mins[i][1] / entry.h)));
-      let high = Math.min(...entries.map((entry) => pane.zoom(entry.w, entry.h)));
-      let compact = (scale: number) => packRoots(sizesAt(scale), Math.min(STYLE.root.gap, ROOT_GAP_PX / scale));
-      layout = compact(low);
-      if (pane.zoom(layout.Wc, layout.Hm) < low) {
-        const strips: number[][] = [];
-        for (const column of flowColumns(entries.length, links)) {
-          for (let start = 0; start < column.length; start += rowsFit) strips.push(column.slice(start, start + rowsFit));
-        }
-        const columns = strips.length <= columnsFit ? strips : strips.flat().map((index) => [index]);
-        compact = (scale) => wrapRootColumns(columns, sizesAt(scale), scale, pane);
-        layout = compact(low);
-      }
-      while (high - low > low * 0.001) {
-        const scale = (low + high) / 2;
-        const candidate = compact(scale);
-        if (pane.zoom(candidate.Wc, candidate.Hm) >= scale) {
-          low = scale;
-          layout = candidate;
-        } else high = scale;
-      }
-      sizes = sizesAt(low);
-    }
-  }
-  entries.forEach((entry, index) => {
+  const zoomOf = (layout: Packed) => pane.zoom(layout.Wc, layout.Hm);
+  const place = (sizes: [number, number][], layout: Packed) => entries.forEach((entry, index) => {
     [entry.w, entry.h] = sizes[index];
     [entry.x, entry.y] = layout.pos[index];
   });
+
+  const codeSizes = entries.map((entry): [number, number] => [entry.w, entry.h]);
+  const codeLayout = packRoots(codeSizes);
+  const codeZoom = zoomOf(codeLayout);
+  const belowFloor = codeSizes.some(([width, height], i) => width * codeZoom < mins[i][0] || height * codeZoom < mins[i][1]);
+  if (!belowFloor) return place(codeSizes, codeLayout);
+
+  // how many entries the pane holds side by side and one above another, each at the largest floor
+  const columnsFit = Math.floor((pane.width + ROOT_GAP_PX) / (Math.max(...mins.map((m) => m[0])) + ROOT_GAP_PX));
+  const rowsFit = Math.floor((pane.height + ROOT_GAP_PX) / (Math.max(...mins.map((m) => m[1])) + ROOT_GAP_PX));
+  if (entries.length > columnsFit * rowsFit) {
+    // too many to all reach their floor: grow the small ones, and once more if that zoomed out a little
+    const grownSizes = sizesAt(codeZoom);
+    const grownLayout = packRoots(grownSizes);
+    const grownZoom = zoomOf(grownLayout);
+    const growAgain = grownZoom < codeZoom * 0.97 && grownZoom > codeZoom * 0.85;
+    if (!growAgain) return place(grownSizes, grownLayout);
+    const regrownSizes = sizesAt(grownZoom);
+    return place(regrownSizes, packRoots(regrownSizes));
+  }
+
+  // room for all: the closest zoom at which they still fit, every entry at its floor or bigger
+  const packedAt = (zoom: number) => packRoots(sizesAt(zoom), Math.min(STYLE.root.gap, ROOT_GAP_PX / zoom));
+  const columns = rootColumnsForWrapping(entries.length, links, columnsFit, rowsFit);
+  const wrappedAt = (zoom: number) => wrapRootColumns(columns, sizesAt(zoom), zoom, pane);
+  const farthest = Math.min(...entries.map((entry, i) => Math.min(mins[i][0] / entry.w, mins[i][1] / entry.h)));
+  const closest = Math.min(...entries.map((entry) => pane.zoom(entry.w, entry.h)));
+  const layoutAt = zoomOf(packedAt(farthest)) >= farthest ? packedAt : wrappedAt;
+  const zoom = largestZoom(farthest, closest, (candidate) => zoomOf(layoutAt(candidate)) >= candidate);
+  place(sizesAt(zoom), layoutAt(zoom));
 }
 
 /* ------------------------------------------------------------------------- */

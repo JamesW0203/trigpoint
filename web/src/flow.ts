@@ -123,6 +123,19 @@ function acyclicLinks(members: number[], links: Link[]): Link[] {
   return [...dag.values()];
 }
 
+/** a linked child, or an invisible stop on a long call */
+interface Neighbour {
+  id: number;
+  weight: number;
+}
+
+/** The mean position of these neighbours by link weight (the barycenter); `alone` when there are none. */
+function barycenter(neighbours: Neighbour[], positionOf: (id: number) => number, alone: number): number {
+  const weights = neighbours.reduce((total, neighbour) => total + neighbour.weight, 0);
+  if (!weights) return alone;
+  return neighbours.reduce((total, neighbour) => total + positionOf(neighbour.id) * neighbour.weight, 0) / weights;
+}
+
 function orderedColumns(members: number[], edges: Link[]): number[][] {
   const n = members.length;
   const preds: number[][] = members.map(() => []);
@@ -159,8 +172,8 @@ function orderedColumns(members: number[], edges: Link[]): number[][] {
   if (ncol === n) return order;
   const segments = edges.reduce((total, edge) => total + column[edge.to] - column[edge.from], 0);
   const expand = segments <= MAX_EXPANDED_LINKS;
-  const up: { id: number; weight: number }[][] = members.map(() => []);
-  const down: { id: number; weight: number }[][] = members.map(() => []);
+  const up: Neighbour[][] = members.map(() => []);
+  const down: Neighbour[][] = members.map(() => []);
   const link = (a: number, b: number, weight: number) => {
     down[a].push({ id: b, weight });
     up[b].push({ id: a, weight });
@@ -209,11 +222,7 @@ function orderedColumns(members: number[], edges: Link[]): number[][] {
     for (const c of cols) {
       if (o[c].length === 1) continue;
       const key = new Map<number, number>();
-      for (const v of o[c]) {
-        const nb = downward ? up[v] : down[v];
-        const wsum = nb.reduce((a, x) => a + x.weight, 0);
-        key.set(v, wsum ? nb.reduce((a, x) => a + place[x.id] * x.weight, 0) / wsum : place[v]);
-      }
+      for (const v of o[c]) key.set(v, barycenter(downward ? up[v] : down[v], (id) => place[id], place[v]));
       o[c] = o[c].slice().sort((a, b) => key.get(a)! - key.get(b)! || place[a] - place[b]);
       o[c].forEach((v, i) => (place[v] = i));
     }
@@ -288,7 +297,7 @@ function layered(
       top += size[v][1] + gap;
     }
   }
-  const neighbours: { id: number; weight: number }[][] = members.map(() => []);
+  const neighbours: Neighbour[][] = members.map(() => []);
   for (const e of edges) {
     neighbours[e.from].push({ id: e.to, weight: e.weight });
     neighbours[e.to].push({ id: e.from, weight: e.weight });
@@ -297,11 +306,7 @@ function layered(
   for (let pass = 0; pass < ALIGN_PASSES; pass++) {
     const seq = pass % 2 === 0 ? strips : strips.slice().reverse();
     for (const strip of seq) {
-      const want = strip.map((v) => {
-        const nb = neighbours[v];
-        const wsum = nb.reduce((a, x) => a + x.weight, 0);
-        return (wsum ? nb.reduce((a, x) => a + centre(x.id) * x.weight, 0) / wsum : centre(v)) - size[v][1] / 2;
-      });
+      const want = strip.map((v) => barycenter(neighbours[v], centre, centre(v)) - size[v][1] / 2);
       const tops = spaced(want, strip.map((v) => size[v][1]), gap);
       strip.forEach((v, i) => (y[v] = tops[i]));
     }
